@@ -29,6 +29,33 @@ function withoutCost<T extends { costPrice?: unknown; selfDelivery?: unknown }>(
 export class ProductsService {
   constructor(private prisma: PrismaService, private pricing: PricingService) {}
 
+  /**
+   * علامات قسم كبير (بطاقات الدول الأخرى): بطاقة واحدة لكل علامة مع عدد بطاقاتها، المعروفة (لها صورة)
+   * أولًا ثم الأكثر بطاقات. البحث في اسم العلامة وأسماء بطاقاتها (فـ«تركيا» يجد علامات لها بطاقات تركية).
+   */
+  async cardBrands(query: QueryCatalogDto) {
+    const slug = query.category ?? 'intl-cards';
+    const words = (query.search ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 5).map((w) => `%${w.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
+    const match = words.length
+      ? Prisma.sql`AND ${Prisma.join(words.map((w) => Prisma.sql`(p."nameAr" ILIKE ${w} OR p."nameEn" ILIKE ${w} OR p.metadata->'cardBrand'->>'ar' ILIKE ${w} OR p.metadata->'cardBrand'->>'en' ILIKE ${w})`), ' AND ')}`
+      : Prisma.empty;
+    const from = Prisma.sql`
+      FROM products p JOIN categories c ON c.id = p."categoryId"
+      WHERE c.slug = ${slug} AND p."deletedAt" IS NULL AND p."isActive" = true AND p.metadata ? 'cardBrand' ${match}`;
+    const [rows, totals] = await Promise.all([
+      this.prisma.$queryRaw<Array<{ key: string; nameAr: string; nameEn: string; imageUrl: string | null; count: number }>>`
+        SELECT p.metadata->'cardBrand'->>'key' AS key, max(p.metadata->'cardBrand'->>'ar') AS "nameAr",
+               max(p.metadata->'cardBrand'->>'en') AS "nameEn", max(p."imageUrl") AS "imageUrl", count(*)::int AS count
+        ${from}
+        GROUP BY 1
+        ORDER BY (max(p."imageUrl") IS NULL), count(*) DESC, 1
+        LIMIT ${query.limit} OFFSET ${query.skip}`,
+      this.prisma.$queryRaw<Array<{ total: number }>>`SELECT count(DISTINCT p.metadata->'cardBrand'->>'key')::int AS total ${from}`,
+    ]);
+    const total = totals[0]?.total ?? 0;
+    return { data: rows, meta: { page: query.page, limit: query.limit, total, pages: Math.ceil(total / query.limit) } };
+  }
+
   /** Storefront listing — every product priced in the requested currency. */
   async findAllPublic(query: QueryCatalogDto) {
     const currency = query.currency ?? this.pricing.baseCurrency;
@@ -40,6 +67,7 @@ export class ProductsService {
       ...(query.categoryId && { categoryId: query.categoryId }),
       ...(query.category && { category: { slug: query.category } }),
       ...(query.excludeCategory && { NOT: { category: { slug: { in: query.excludeCategory.split(',') } } } }),
+      ...(query.brand && { metadata: { path: ['cardBrand', 'key'], equals: query.brand } }),
       ...(query.gameId && { gameId: query.gameId }),
       ...(query.type && { type: query.type }),
       ...(query.isFeatured !== undefined && { isFeatured: query.isFeatured }),
@@ -51,7 +79,8 @@ export class ProductsService {
         where,
         skip: query.skip,
         take: query.limit,
-        orderBy: [{ sortOrder: 'asc' }, { nameEn: 'asc' }],
+        // بطاقات علامة واحدة: مرتبة بالاسم (الدولة والفئة فيه) ثم السعر
+        orderBy: query.brand ? [{ nameAr: 'asc' }, { sellPrice: 'asc' }] : [{ sortOrder: 'asc' }, { nameEn: 'asc' }],
         include: {
           category: { select: { id: true, slug: true, nameAr: true, nameEn: true } },
           game: { select: { id: true, slug: true, nameAr: true, nameEn: true, inputSchema: true } },

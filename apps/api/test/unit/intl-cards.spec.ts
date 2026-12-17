@@ -1,4 +1,4 @@
-import { intlNames, intlPlan, isIntlCard } from '../../src/modules/providers/intl-cards';
+import { cardBrand, intlNames, intlPlan, isIntlCard } from '../../src/modules/providers/intl-cards';
 import type { CensusOffer } from '../../src/modules/providers/catalog-census';
 
 /** بطاقات الدول الأخرى: ما يُضاف، وأسماؤه بالعربية مع الدولة. */
@@ -35,5 +35,15 @@ describe('intl cards', () => {
     ], new Set(['4']), 2);
     expect(plan.offers.map((o) => o.offerId)).toEqual(['3', '2']);
     expect(plan).toMatchObject({ total: 4, remaining: 1 });
+  });
+
+  it('a brand for each card, without its country or value, so the shop shows one tile per brand', () => {
+    const b = (productName: string) => cardBrand({ productName, offerName: productName });
+    expect(b('Adidas Gift Card US')).toEqual({ key: 'adidas', ar: 'بطاقة أديداس', en: 'adidas gift card' });
+    expect(b('Rewarble Netflix').key).toBe('netflix-rewarble');
+    expect(b('Google Play USD 10 US').key).toBe('google-play');
+    // علامة غير معروفة: اسم المورّد دون الدولة والفئة
+    expect(b('Foo Market Gift Card Germany')).toEqual({ key: 'foo-market', ar: 'Foo Market', en: 'Foo Market' });
+    expect(b('Foo Market eGift United Kingdom £25').key).toBe('foo-market');
   });
 });

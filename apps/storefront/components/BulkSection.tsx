@@ -3,11 +3,11 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { catalog } from '@/lib/api';
+import { catalog, type CardBrand } from '@/lib/api';
 import { bulkSection, type BulkSection } from '@/lib/bulk';
 import { useCurrency } from '@/lib/currency';
 import { money } from '@/lib/format';
-import { useT } from '@/lib/i18n';
+import { useLang, useT } from '@/lib/i18n';
 import type { Product } from '@/lib/types';
 import { CloseIcon, SearchIcon } from './icons';
 
@@ -26,8 +26,15 @@ const MIN_SEARCH = 2;
 /** Typed text inside a sentence keeps its own direction (Latin in Arabic keeps the «» on the right sides). */
 const isolate = (s: string) => `⁨${s}⁩`;
 
+/** صف في القائمة: علامة (في قسم مجمَّع) أو منتج. */
+type Row = Product | CardBrand;
+const isBrand = (r: Row): r is CardBrand => 'count' in r && 'key' in r;
+
+/** رمز علامة صالح في العنوان (?brand=). */
+const BRAND_RE = /^[a-z0-9-]{1,80}$/;
+
 type List = {
-  items: Product[];
+  items: Row[];
   page: number;
   pages: number;
   total: number;
@@ -86,6 +93,30 @@ function ItemCard({ p, section }: { p: Product; section: BulkSection }) {
   );
 }
 
+/** بطاقة علامة: تفتح كل بطاقاتها (كل الفئات والدول) بدل تكرارها في القائمة. */
+function BrandCard({ b, section }: { b: CardBrand; section: BulkSection }) {
+  const t = useT();
+  return (
+    <Link href={`${section.path}?brand=${encodeURIComponent(b.key)}`} className="group flex min-w-0 flex-col gap-2">
+      <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-[rgb(var(--surface-2))] shadow-card transition group-hover:shadow-float">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={b.imageUrl || section.fallbackImage}
+          alt=""
+          loading="lazy"
+          className={`h-full w-full ${b.imageUrl ? 'object-contain p-2' : 'object-cover opacity-80'}`}
+        />
+      </div>
+      <div className="px-0.5">
+        <div className="line-clamp-2 text-[13px] font-bold leading-[1.25] [overflow-wrap:anywhere] sm:text-sm">
+          <bdi>{b.nameAr}</bdi>
+        </div>
+        <div className="mt-1 text-xs text-muted">{b.count === 1 ? t(section.countOne) : t(section.countMany, { n: b.count })}</div>
+      </div>
+    </Link>
+  );
+}
+
 function ItemCardSkeleton() {
   return (
     // شكل البطاقة نفسه: الصورة، سطرا الاسم، السعر
@@ -100,9 +131,12 @@ function ItemCardSkeleton() {
 
 const GRID = 'grid grid-cols-2 gap-x-3 gap-y-5 min-[480px]:grid-cols-3 md:grid-cols-4 lg:grid-cols-5';
 
-function BulkInner({ section }: { section: BulkSection }) {
+function BulkInner({ section, brand }: { section: BulkSection; brand: string | null }) {
   const t = useT();
+  const lang = useLang();
   const params = useSearchParams();
+  // قسم مجمَّع بلا علامة مختارة: تُعرض العلامات، والبحث فيها
+  const brandsView = section.grouped && !brand;
   const currency = useCurrency();
   const [search, setSearch] = useState(params.get('q') ?? '');
   const [query, setQuery] = useState(() => {
@@ -133,9 +167,11 @@ function BulkInner({ section }: { section: BulkSection }) {
   }, [query]);
 
   const fetchPage = useCallback(
-    (page: number) =>
-      catalog.products({ category: section.category, search: query || undefined, currency, page, limit: PER_PAGE }),
-    [section.category, query, currency],
+    (page: number): Promise<{ data: Row[]; meta: { page: number; pages: number; total: number } }> =>
+      brandsView
+        ? catalog.cardBrands({ category: section.category, search: query || undefined, page, limit: PER_PAGE })
+        : catalog.products({ category: section.category, brand: brand ?? undefined, search: query || undefined, currency, page, limit: PER_PAGE }),
+    [brandsView, brand, section.category, query, currency],
   );
 
   // الصفحة الأولى من جديد عند تغيّر البحث أو العملة
@@ -162,9 +198,10 @@ function BulkInner({ section }: { section: BulkSection }) {
         if (id !== seq.current) return;
         setList((l) => {
           // منتج ظهر في الصفحة السابقة (تغيّر الترتيب بين الطلبين) لا يتكرر
-          const seen = new Set(l.items.map((p) => p.id));
+          const idOf = (x: Row) => (isBrand(x) ? x.key : x.id);
+          const seen = new Set(l.items.map(idOf));
           return {
-            items: [...l.items, ...r.data.filter((p) => !seen.has(p.id))],
+            items: [...l.items, ...r.data.filter((x) => !seen.has(idOf(x)))],
             page: r.meta.page,
             pages: r.meta.pages,
             total: r.meta.total,
@@ -182,11 +219,29 @@ function BulkInner({ section }: { section: BulkSection }) {
   const loading = list.status === 'loading';
   const failed = list.status === 'error';
   const typed = search.trim();
+  // اسم العلامة المختارة من أول بطاقة لها
+  const first = list.items.find((x): x is Product => !isBrand(x));
+  const named = (first?.metadata as { cardBrand?: { ar?: string; en?: string } } | null | undefined)?.cardBrand;
+  const brandName = brand ? (lang === 'ar' ? named?.ar : named?.en || named?.ar) : undefined;
 
   return (
     <div className="mx-auto max-w-page px-4 py-8">
-      <h1 className="text-2xl font-extrabold">{t(section.title)}</h1>
-      <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">{t(section.intro)}</p>
+      {brand ? (
+        <>
+          <Link href={section.path} className="inline-flex min-h-10 items-center text-sm font-bold text-teal hover:underline">
+            {t('كل {section}', { section: t(section.title) })}
+          </Link>
+          <h1 className="text-2xl font-extrabold">{brandName ? <bdi>{brandName}</bdi> : t(section.title)}</h1>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
+            {t(section.groupIntro)}
+          </p>
+        </>
+      ) : (
+        <>
+          <h1 className="text-2xl font-extrabold">{t(section.title)}</h1>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">{t(section.intro)}</p>
+        </>
+      )}
 
       <form
         role="search"
@@ -201,7 +256,7 @@ function BulkInner({ section }: { section: BulkSection }) {
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder={t(section.placeholder)}
+          placeholder={brand ? t(section.groupPlaceholder) : t(section.placeholder)}
           aria-label={t(section.searchIn)}
           enterKeyHint="search"
           autoComplete="off"
@@ -221,7 +276,11 @@ function BulkInner({ section }: { section: BulkSection }) {
 
       {/* عدد النتائج، حتى لا تُظن قائمة مضيّقة أنها كل القسم */}
       <p className="mt-4 min-h-5 text-xs font-semibold text-muted" aria-live="polite">
-        {!loading && !failed && list.total > 0 ? t('النتائج: {n}', { n: list.total }) : null}
+        {!loading && !failed && list.total > 0
+          ? brandsView
+            ? t(section.groupsCount, { n: list.total })
+            : t('النتائج: {n}', { n: list.total })
+          : null}
       </p>
 
       {failed && (
@@ -237,7 +296,9 @@ function BulkInner({ section }: { section: BulkSection }) {
         <div className={`mt-2 ${GRID}`}>
           {loading
             ? Array.from({ length: 10 }).map((_, i) => <ItemCardSkeleton key={i} />)
-            : list.items.map((p) => <ItemCard key={p.id} p={p} section={section} />)}
+            : list.items.map((x) =>
+                isBrand(x) ? <BrandCard key={x.key} b={x} section={section} /> : <ItemCard key={x.id} p={x} section={section} />,
+              )}
           {list.status === 'more' && Array.from({ length: 5 }).map((_, i) => <ItemCardSkeleton key={`more-${i}`} />)}
         </div>
       )}
@@ -290,6 +351,13 @@ function BulkInner({ section }: { section: BulkSection }) {
   );
 }
 
+/** key: الانتقال بين القسمين أو بين العلامات يبدأ بحثًا وقائمة جديدين. */
+function BulkKeyed({ section }: { section: BulkSection }) {
+  const raw = useSearchParams().get('brand');
+  const brand = section.grouped && raw && BRAND_RE.test(raw) ? raw : null;
+  return <BulkInner key={`${section.id}:${brand ?? ''}`} section={section} brand={brand} />;
+}
+
 export default function BulkSectionPage({ id }: { id: BulkSection['id'] }) {
   const t = useT();
   const section = bulkSection(id);
@@ -309,8 +377,7 @@ export default function BulkSectionPage({ id }: { id: BulkSection['id'] }) {
         </div>
       }
     >
-      {/* key: الانتقال بين القسمين يبدأ بحثًا وقائمة جديدين */}
-      <BulkInner key={section.id} section={section} />
+      <BulkKeyed section={section} />
     </Suspense>
   );
 }

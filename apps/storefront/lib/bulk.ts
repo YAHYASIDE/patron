@@ -27,6 +27,15 @@ export type BulkSection = {
   fallbackImage: string;
   /** صور المورّد للبطاقات بأشكال مختلفة: تُعرض كاملة بدل قصّها. */
   imageFit: 'cover' | 'contain';
+  /** القسم يُعرض علامات (بطاقة لكل علامة أو لعبة) ثم منتجات العلامة المختارة (?brand=). */
+  grouped: boolean;
+  /** صفحة العلامة المختارة: سطر الشرح، ونص البحث، وعدد المنتجات تحت بطاقة العلامة. */
+  groupIntro: string;
+  groupPlaceholder: string;
+  countOne: string;
+  countMany: string;
+  /** عدد العلامات أعلى القائمة. */
+  groupsCount: string;
 };
 
 export const BULK_SECTIONS: BulkSection[] = [
@@ -47,6 +56,12 @@ export const BULK_SECTIONS: BulkSection[] = [
     tileImage: '/art/pc-key.svg',
     fallbackImage: '/art/pc-key.svg',
     imageFit: 'cover',
+    grouped: true,
+    groupIntro: 'كل مفاتيح هذه اللعبة على كل المنصات والمناطق. المنطقة مكتوبة في اسم المفتاح؛ إن لم يكن بلدك منها فقد تحتاج VPN عند التفعيل.',
+    groupPlaceholder: 'ابحث بالمنصة أو المنطقة: ستيم، أوروبا…',
+    countOne: 'مفتاح واحد',
+    countMany: '{n} مفتاح',
+    groupsCount: 'الألعاب: {n}',
   },
   {
     id: 'cards',
@@ -65,6 +80,12 @@ export const BULK_SECTIONS: BulkSection[] = [
     tileImage: '/art/brand/intl-cards.svg',
     fallbackImage: '/art/intl-card.svg',
     imageFit: 'contain',
+    grouped: true,
+    groupIntro: 'كل فئات هذه البطاقة ودولها. كل بطاقة تعمل بحساب من دولتها؛ تحقّق قبل الشراء.',
+    groupPlaceholder: 'ابحث بالدولة أو القيمة: تركيا، 50…',
+    countOne: 'بطاقة واحدة',
+    countMany: '{n} بطاقة',
+    groupsCount: 'العلامات: {n}',
   },
 ];
 
