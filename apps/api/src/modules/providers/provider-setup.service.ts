@@ -8,7 +8,7 @@ import { ProviderRegistry } from './provider-registry.service';
 import { ProviderEngine } from './provider-engine.service';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { BRAND_SEARCH_PAGES, brandKeyOf, brandSearchTerm, draftFingerprint, draftPlan } from './gamesdrop-draft-plan';
-import { activationFingerprint, activationStatus, afterDiscount, mapLimit, type OfferNow } from './gamesdrop-activation';
+import { activationStatus, afterDiscount, mapLimit, type OfferNow } from './gamesdrop-activation';
 import { hasCatalog, type CatalogOffer } from './adapters/provider-adapter.interface';
 import { ProviderHttpError } from './adapters/base-http.adapter';
 import { ConnectProviderDto, LinkProductDto, ProviderLimitsDto } from './dto/provider-setup.dto';
@@ -305,17 +305,20 @@ export class ProviderSetupService {
     return { created: plan.offers.length };
   }
 
+  /** مهلة الانتظار قبل كل إعادة سؤال للمورّد عن عرض لم يُجب عنه (تُقصَّر في الاختبارات). */
+  retryDelaysMs = [1500, 4000];
+
   /**
    * «تفعيل كل المتوفّر»: يفحص كل منتج مربوط بالمورّد بسعره وتوفّره الآن (قراءة فقط)،
    * ويقول لكل واحد هل يُفعَّل أم لماذا لا. لا يكتب شيئًا ولا يشتري.
    */
-  async activationPlan(providerId: string) {
+  async activationPlan(providerId: string, onlyLinkIds?: string[]) {
     const { adapter, creds } = await this.registry.credentialsFor(providerId);
     if (!(adapter instanceof GamesDropAdapter)) {
       throw new BadRequestException('التفعيل الجماعي متاح لحساب GamesDrop فقط.');
     }
     const rows = await this.prisma.productProvider.findMany({
-      where: { providerId, product: { deletedAt: null } },
+      where: { providerId, product: { deletedAt: null }, ...(onlyLinkIds && { id: { in: onlyLinkIds } }) },
       select: {
         id: true, providerSku: true, providerCost: true, isActive: true,
         product: {
@@ -329,7 +332,8 @@ export class ProviderSetupService {
     });
     const rates = await this.usdRates([...new Set(rows.flatMap((r) => r.product.prices.map((p) => p.currencyCode)))]);
 
-    const items = await mapLimit(rows, 4, async (r) => {
+    // اثنان في الوقت نفسه فقط: المورّد يرفض الطلبات الكثيرة المتزامنة
+    const items = await mapLimit(rows, 2, async (r) => {
       const p = r.product;
       const autoDelivery = p.delivery === DeliveryMode.AUTO_PROVIDER;
       // أقل ما يدفعه الزبون بالدولار: السعر الأساسي وكل سعر ثابت بعملة أخرى، بعد الخصم
@@ -343,14 +347,8 @@ export class ProviderSetupService {
         linkActive: r.isActive, productActive: p.isActive, autoDelivery,
         maxCost: Number(r.providerCost), lowestSellUsd: Math.min(...sells), productCurrency: p.currency,
       };
-      let offer: OfferNow | null = null;
-      if (!(r.isActive && autoDelivery && p.isActive)) {
-        try {
-          offer = await adapter.quoteOffer(creds, r.providerSku);
-        } catch {
-          offer = { ok: false, reason: 'error' };
-        }
-      }
+      const checked = r.isActive && autoDelivery && p.isActive ? null : await this.quoteWithRetry(adapter, creds, r.providerSku);
+      const offer = checked?.offer ?? null;
       return {
         linkId: r.id,
         productId: p.id,
@@ -362,44 +360,63 @@ export class ProviderSetupService {
         price: offer?.ok ? offer.price : null,
         lowestSellUsd: Math.round(input.lowestSellUsd * 100) / 100,
         status: activationStatus(input, offer),
+        /** سبب عدم الإجابة (مثل 429 أو timeout)، دون أي سر. */
+        detail: checked?.detail ?? null,
       };
     });
     const counts = items.reduce<Record<string, number>>((m, i) => ({ ...m, [i.status]: (m[i.status] ?? 0) + 1 }), {});
-    const ready = items.filter((i) => i.status === 'ready').map((i) => [i.linkId, i.price]);
-    return { counts, items, fingerprint: activationFingerprint({ providerId, ready }) };
+    return { counts, items };
+  }
+
+  /** يسأل عن عرض واحد، ويعيد السؤال مرتين بعد مهلة إن لم يُجب المورّد (ازدحام أو انقطاع). */
+  private async quoteWithRetry(adapter: GamesDropAdapter, creds: Parameters<GamesDropAdapter['quoteOffer']>[0], sku: string) {
+    let last: unknown;
+    for (let attempt = 0; attempt <= this.retryDelaysMs.length; attempt++) {
+      try {
+        return { offer: (await adapter.quoteOffer(creds, sku)) as OfferNow, detail: null };
+      } catch (err) {
+        last = err;
+        const wait = this.retryDelaysMs[attempt];
+        if (wait !== undefined) await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+    const problem = connectionProblem(last);
+    return { offer: { ok: false, reason: 'error' } as OfferNow, detail: problem.code ?? problem.reason };
   }
 
   /**
-   * يُظهر كل منتج «جاهز» ويشغّل شراءه التلقائي من المورّد. يعيد الفحص أولًا: إن تغيّر سعر
-   * أو توفّر منذ المعاينة يرفض ويطلب معاينة جديدة. لا يشتري شيئًا الآن؛ الشراء يحدث فقط
-   * بعد أن يدفع زبون وتُؤكَّد دفعته، وبحدّ «أقصى تكلفة» لكل منتج.
+   * يُظهر ويشغّل الشراء التلقائي لما رآه المالك «جاهزًا». يعيد فحص هذه المنتجات وحدها
+   * الآن، ويفعّل منها ما بقي جاهزًا فقط (سعر المورّد ضمن أقصى التكلفة وتحت سعر البيع)،
+   * ويعيد ما تُرك مع سببه. لا يشتري شيئًا الآن؛ الشراء بعد تأكيد دفع زبون فقط.
    */
-  async activateAvailable(providerId: string, fingerprint: string, actorId: string) {
+  async activateAvailable(providerId: string, linkIds: string[], actorId: string) {
     const provider = await this.prisma.provider.findUnique({ where: { id: providerId }, select: { isActive: true } });
     if (!provider) throw new NotFoundException({ error: 'PROVIDER_NOT_FOUND', message: 'Unknown provider' });
     if (!provider.isActive) throw new BadRequestException({ error: 'PROVIDER_INACTIVE', message: 'شغّل المورّد أولًا.' });
-    const plan = await this.activationPlan(providerId);
-    if (plan.fingerprint !== fingerprint) {
-      throw new ConflictException('تغيّرت الأسعار أو التوفّر منذ الفحص. افحص مجددًا ثم فعّل.');
-    }
+    const plan = await this.activationPlan(providerId, linkIds);
     const ready = plan.items.filter((i) => i.status === 'ready');
-    if (!ready.length) return { activated: 0 };
-    await this.prisma.$transaction(async (tx) => {
-      for (const item of ready) {
-        await tx.productProvider.update({ where: { id: item.linkId }, data: { isActive: true } });
-        await tx.product.update({
-          where: { id: item.productId },
-          data: { delivery: DeliveryMode.AUTO_PROVIDER, isActive: true },
+    const skipped = plan.items.filter((i) => i.status !== 'ready' && i.status !== 'already');
+    if (ready.length) {
+      await this.prisma.$transaction(async (tx) => {
+        for (const item of ready) {
+          await tx.productProvider.update({ where: { id: item.linkId }, data: { isActive: true } });
+          await tx.product.update({
+            where: { id: item.productId },
+            data: { delivery: DeliveryMode.AUTO_PROVIDER, isActive: true },
+          });
+        }
+        await tx.auditLog.create({
+          data: {
+            userId: actorId, action: 'providers.activate_available', entityType: 'Provider', entityId: providerId,
+            after: { activated: ready.length, skus: ready.map((i) => i.sku), skipped: skipped.length },
+          },
         });
-      }
-      await tx.auditLog.create({
-        data: {
-          userId: actorId, action: 'providers.activate_available', entityType: 'Provider', entityId: providerId,
-          after: { activated: ready.length, skus: ready.map((i) => i.sku) },
-        },
-      });
-    }, { timeout: 30_000 });
-    return { activated: ready.length };
+      }, { timeout: 30_000 });
+    }
+    return {
+      activated: ready.length,
+      skipped: skipped.map((i) => ({ sku: i.sku, name: i.name, status: i.status })),
+    };
   }
 
   /** سعر الدولار الحالي بكل عملة (كم وحدة منها في الدولار). */

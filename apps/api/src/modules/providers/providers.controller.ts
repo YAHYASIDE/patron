@@ -110,10 +110,10 @@ export class ProvidersController {
     return this.setup.activationPlan(id);
   }
 
-  /** إظهار كل «جاهز» وتشغيل شرائه التلقائي، بعد مطابقة الفحص. */
+  /** إظهار ما رآه المالك «جاهزًا» وتشغيل شرائه التلقائي، بعد فحصه من جديد. */
   @RequirePermissions('providers.write', 'catalog.write') @HttpCode(200) @Post(':id/activate-available')
   activateAvailable(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ActivateAvailableDto, @CurrentUser('id') actorId: string) {
-    return this.setup.activateAvailable(id, dto.fingerprint, actorId);
+    return this.setup.activateAvailable(id, dto.linkIds, actorId);
   }
 
   /** The supplier's documented test purchase (GamesDrop offer 999): no real stock, no real money. */

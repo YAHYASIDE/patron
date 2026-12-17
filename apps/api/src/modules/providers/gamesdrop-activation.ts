@@ -1,5 +1,3 @@
-import { createHash } from 'crypto';
-
 /**
  * «تفعيل كل المتوفّر من GamesDrop» (طلب المالك، 17 ديسمبر 2026): كل منتج مربوط بعرض
  * متوفّر الآن، بسعر لا يتجاوز أقصى تكلفة حدّدها الربط ولا يقل عن سعر بيعنا، يُظهر للزبائن
@@ -45,8 +43,6 @@ export function activationStatus(input: ActivationInput, offer: OfferNow | null)
 /** سعر البيع بعد الخصم. */
 export const afterDiscount = (price: number, discountPercent: number | null | undefined) =>
   discountPercent && discountPercent > 0 ? price * (1 - discountPercent / 100) : price;
-
-export const activationFingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 /** يشغّل `fn` على العناصر بعدد محدود في الوقت نفسه، محافظًا على ترتيبها. */
 export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {

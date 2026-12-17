@@ -72,7 +72,7 @@ const ACTIVATION_LABEL: Record<ActivationStatus, string> = {
   not_found: 'لم يعد عند المورّد',
   blocked: 'لا يعمل في بلد الحساب',
   currency: 'عملة مختلفة، راجعه يدويًا',
-  error: 'لم يُجب المورّد، أعد الفحص',
+  error: 'لم يُجب المورّد، افحص مجددًا',
 };
 const ACTIVATION_ORDER: ActivationStatus[] = ['ready', 'already', 'price_rose', 'below_cost', 'out_of_stock', 'not_found', 'blocked', 'currency', 'error'];
 
@@ -105,8 +105,10 @@ function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: str
     setBusy(true);
     setNotice(null);
     try {
-      const { activated } = await suppliers.activateAvailable(providerId, plan.fingerprint);
-      setNotice({ ok: true, text: `فُعّل ${activated} منتجًا: ظاهرة للزبائن وتُشترى من المورّد تلقائيًا بعد تأكيد الدفع.` });
+      const readyIds = plan.items.filter((i) => i.status === 'ready').map((i) => i.linkId);
+      const { activated, skipped } = await suppliers.activateAvailable(providerId, readyIds);
+      const left = skipped.length ? ` لم يُفعَّل ${skipped.length} لأن سعره أو توفّره تغيّر منذ الفحص؛ تجده في الجدول بسببه.` : '';
+      setNotice({ ok: true, text: `فُعّل ${activated} منتجًا: ظاهرة للزبائن وتُشترى من المورّد تلقائيًا بعد تأكيد الدفع.${left}` });
       setPlan(await suppliers.activationPlan(providerId));
     } catch (e) {
       setNotice({ ok: false, text: errText(e) });
@@ -134,7 +136,7 @@ function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: str
       )}
       <div className="flex flex-wrap gap-2">
         <button className={pageButton} disabled={busy} onClick={() => void check()}>
-          {busy && !plan ? 'جارٍ الفحص… (قد يستغرق دقيقة)' : plan ? 'افحص مجددًا' : 'افحص المتوفّر الآن'}
+          {busy ? 'جارٍ الفحص… (قد يستغرق دقيقة أو اثنتين)' : plan ? 'افحص مجددًا' : 'افحص المتوفّر الآن'}
         </button>
         {plan && (
           <button className="min-h-11 rounded-xl bg-teal px-4 font-bold text-white disabled:opacity-50"
