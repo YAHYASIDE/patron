@@ -9,6 +9,7 @@ import { safeNext } from '@/lib/safe-next';
 import { refreshMe } from '@/lib/session';
 import { useLang, useT } from '@/lib/i18n';
 import { authField, FormError, PasswordInput } from '@/components/auth/ContactField';
+import { cleanName } from '@/lib/person-name';
 
 /**
  * Sign-up. The WhatsApp number stays the default (one step, no password, on
@@ -36,7 +37,7 @@ function RegisterInner() {
     setBusy(true);
     setError(null);
     try {
-      await accounts.register({ email: email.trim().toLowerCase(), password, fullName: fullName.trim(), locale: lang });
+      await accounts.register({ email: email.trim().toLowerCase(), password, fullName: cleanName(fullName), locale: lang });
       refreshMe();
       router.replace(`/verify-email?next=${encodeURIComponent(next)}`);
     } catch (err) {
