@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useLive } from '@/lib/hooks';
 import { useRouter } from 'next/navigation';
 import { isAuthed, me } from '@/lib/api';
 import type { AppNotification } from '@/lib/types';
@@ -72,6 +73,22 @@ export default function NotificationsPage() {
   useEffect(() => {
     if (isAuthed()) load(1);
   }, [load]);
+
+  // إشعار جديد يظهر وحده أعلى القائمة دون مؤشر تحميل
+  const refreshTop = useCallback(async () => {
+    if (!isAuthed()) return;
+    try {
+      const r = await me.notifications(1, LIMIT);
+      setItems((prev) => {
+        const fresh = new Set(r.data.map((x) => x.id));
+        const next = [...r.data, ...prev.filter((x) => !fresh.has(x.id))];
+        return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+      });
+    } catch {
+      /* يُعاد في الدورة التالية */
+    }
+  }, []);
+  useLive(refreshTop);
 
   function markLocal(ids?: string[]) {
     setItems((list) => list.map((n) => (!ids || ids.includes(n.id) ? { ...n, isRead: true } : n)));

@@ -148,17 +148,6 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // ما دام المورّد يعمل على بند، تُحدَّث الصفحة وحدها كل 10 ثوانٍ حتى يُسلَّم أو يفشل
-  const supplierWorking =
-    !!order &&
-    DELIVERABLE_ORDER.includes(order.status) &&
-    order.items.some((it) => it.product?.delivery === 'AUTO_PROVIDER' && ['PENDING', 'PROCESSING'].includes(it.status));
-  useEffect(() => {
-    if (!supplierWorking) return;
-    const t = setInterval(() => reload(), 10_000);
-    return () => clearInterval(t);
-  }, [supplierWorking, reload]);
-
   async function act(key: string, fn: () => Promise<unknown>) {
     setBusy(key);
     setActionError(null);

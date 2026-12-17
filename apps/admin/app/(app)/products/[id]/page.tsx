@@ -11,7 +11,7 @@ import CodeStock from '@/components/CodeStock';
 export default function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
-  const list = useFetch<ProductInput>(`/admin/catalog/products/${id}`);
+  const list = useFetch<ProductInput>(`/admin/catalog/products/${id}`, { live: false });
   const product = list.data;
   const [deleting, setDeleting] = useState(false);
   const [cloning, setCloning] = useState(false);

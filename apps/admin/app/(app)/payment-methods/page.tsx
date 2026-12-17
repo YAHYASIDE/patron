@@ -227,7 +227,7 @@ function AccountCard({
  * which countries see it, its logo, and whether it is on.
  */
 export default function PaymentMethodsPage() {
-  const { data, error, loading } = useFetch<Instructions>('/admin/payments/manual-accounts');
+  const { data, error, loading } = useFetch<Instructions>('/admin/payments/manual-accounts', { live: false });
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [note, setNote] = useState('');
   const [region, setRegion] = useState('MR');

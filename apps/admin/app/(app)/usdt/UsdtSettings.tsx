@@ -19,7 +19,7 @@ const latin = (s: string) => s.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦
  * legal approval first (docs/USDT_COMPLIANCE.md); the API refuses otherwise.
  */
 export default function UsdtSettings() {
-  const cfg = useFetch<UsdtConfig>('/admin/usdt/config');
+  const cfg = useFetch<UsdtConfig>('/admin/usdt/config', { live: false });
   const currencies = useFetch<Currency[]>('/catalog/currencies');
   const [form, setForm] = useState<UsdtConfig | null>(null);
   const [ack, setAck] = useState(false);
