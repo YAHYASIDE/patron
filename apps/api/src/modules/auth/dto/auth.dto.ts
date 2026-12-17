@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsEmail, IsIn, IsObject, IsOptional, IsString, IsUUID, Length, Matches, MinLength, ValidateIf,
 } from 'class-validator';
+import { CleanPersonName } from '../../../common/validation/person-name';
 
 const PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{10,}$/;
 const PASSWORD_MSG = 'Password needs 10+ chars with upper, lower and a digit';
@@ -18,7 +19,7 @@ export class RegisterDto {
   password!: string;
 
   @ApiProperty({ example: 'Amina Sy', minLength: 2, maxLength: 80 })
-  @IsString() @Length(2, 80) fullName!: string;
+  @CleanPersonName() @IsString() @Length(2, 80) fullName!: string;
 
   @ApiPropertyOptional({ example: '+22212345678', description: 'E.164 format' })
   @IsOptional() @IsString() @Matches(/^\+[1-9]\d{7,14}$/, { message: 'Phone must be E.164, e.g. +22212345678' })
@@ -48,7 +49,7 @@ export class PhoneStartDto {
   @IsString() @Matches(E164, { message: E164_MSG }) phone!: string;
 
   @ApiPropertyOptional({ example: 'سيدي أحمد', description: 'Required for a new number; ignored for an existing account' })
-  @IsOptional() @IsString() @Length(2, 80) @Matches(FULL_NAME, { message: FULL_NAME_MSG }) fullName?: string;
+  @IsOptional() @CleanPersonName() @IsString() @Length(2, 80) @Matches(FULL_NAME, { message: FULL_NAME_MSG }) fullName?: string;
 
   @ApiPropertyOptional({ enum: ['ar', 'fr', 'en'] })
   @IsOptional() @IsIn(['ar', 'fr', 'en']) locale?: string;
@@ -149,7 +150,7 @@ export class RecoveryRequestDto {
   @IsString() @Length(3, 254) contact!: string;
 
   @ApiProperty({ example: 'سيدي أحمد' })
-  @IsString() @Length(2, 80) fullName!: string;
+  @CleanPersonName() @IsString() @Length(2, 80) fullName!: string;
 
   @ApiProperty({ example: 'Last order PTN-20261001-000123, 500 MRU, PUBG UC', description: 'What proves the account is yours' })
   @IsString() @Length(10, 1000) proof!: string;

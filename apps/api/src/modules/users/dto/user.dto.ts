@@ -3,6 +3,7 @@ import { Transform, Type } from 'class-transformer';
 import {
   IsArray, IsBoolean, IsEmail, IsIn, IsISO31661Alpha2, IsOptional, IsString, IsUUID, Length, Matches,
 } from 'class-validator';
+import { CleanPersonName } from '../../../common/validation/person-name';
 import { PaginationDto } from '../../../common/dto/pagination.dto';
 
 export class CreateUserDto {
@@ -13,7 +14,7 @@ export class CreateUserDto {
   @IsString() @Length(10, 128) password!: string;
 
   @ApiProperty({ example: ' Moussa Ba', minLength: 2, maxLength: 80 })
-  @IsString() @Length(2, 80) fullName!: string;
+  @CleanPersonName() @IsString() @Length(2, 80) fullName!: string;
 
   @ApiPropertyOptional({ example: '+22212345678' })
   @IsOptional() @IsString() @Matches(/^\+[1-9]\d{7,14}$/) phone?: string;
@@ -30,7 +31,7 @@ const PROFILE_CURRENCIES = ['USD', 'EUR', 'MRU', 'XOF', 'DZD'];
 
 export class UpdateUserDto {
   @ApiPropertyOptional({ minLength: 2, maxLength: 80 })
-  @IsOptional() @IsString() @Length(2, 80) fullName?: string;
+  @IsOptional() @CleanPersonName() @IsString() @Length(2, 80) fullName?: string;
 
   @ApiPropertyOptional({ example: '+22212345678' })
   @IsOptional() @IsString() @Matches(/^\+[1-9]\d{7,14}$/) phone?: string;

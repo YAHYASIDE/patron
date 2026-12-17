@@ -9,6 +9,7 @@ import { refreshMe } from '@/lib/session';
 import { useT } from '@/lib/i18n';
 import ContactField, { authField, CodeInput, FormError, PasswordInput, type ContactValue } from '@/components/auth/ContactField';
 import { CheckIcon, ShieldIcon } from '@/components/icons';
+import { cleanName } from '@/lib/person-name';
 
 /**
  * «طلب مساعدة لاستعادة حسابي»: for a customer who lost their number, email or
@@ -44,7 +45,7 @@ export default function RecoverPage() {
     try {
       await accounts.requestRecovery({
         contact: contact.value,
-        fullName: fullName.trim(),
+        fullName: cleanName(fullName),
         proof: proof.trim(),
         ...(lostContact && newContact.value ? { newContact: newContact.value } : {}),
       });

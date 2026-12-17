@@ -15,6 +15,7 @@ import { browseAsGuest } from '@/lib/guest';
 import { ShieldIcon } from '@/components/icons';
 import ContactField, { FormError, PasswordInput, type ContactValue } from '@/components/auth/ContactField';
 import PasskeyButton from '@/components/auth/PasskeyButton';
+import { cleanName } from '@/lib/person-name';
 
 // Same rule as the API: Arabic or Latin (French) letters, spaces and name punctuation.
 const NAME = /^[\p{Script=Arabic}\p{Script=Latin}][\p{Script=Arabic}\p{Script=Latin}\p{M}\s'’.-]{1,79}$/u;
@@ -75,11 +76,12 @@ function LoginInner() {
     e.preventDefault();
     const problem = nationalNumberProblem(country, number);
     if (problem) return setError(problem);
-    if (!NAME.test(name.trim())) return setError(t('اكتب اسمك الكامل بحروف عربية أو فرنسية.'));
+    const fullName = cleanName(name);
+    if (!NAME.test(fullName)) return setError(t('اكتب اسمك الكامل بحروف عربية أو فرنسية.'));
     setBusy(true);
     setError(null);
     try {
-      const status = await auth.phoneStart({ phone, fullName: name.trim() });
+      const status = await auth.phoneStart({ phone, fullName });
       if (status === 'SIGNED_IN') return done();
       setStep('code');
     } catch (err) {
