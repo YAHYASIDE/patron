@@ -1,4 +1,4 @@
-import { isGameKey, keyNames, keysPlan, keysPriceCheck, keyTitle, PLATFORMS } from '../../src/modules/providers/game-keys';
+import { isGameKey, keyNames, keysPlan, keysPriceCheck, keysPrune, keyTitle, PLATFORMS } from '../../src/modules/providers/game-keys';
 import type { CensusOffer } from '../../src/modules/providers/catalog-census';
 
 /** مفاتيح الألعاب: الاختيار والأسماء والدفعات وفحص الأسعار من الكتالوج. */
@@ -31,17 +31,32 @@ describe('game keys', () => {
     expect(keyNames({ offerName: 'Halo Infinite XBOX One CD Key', region: 'Global' }, xbox).nameAr).toBe('مفتاح إكس بوكس: Halo Infinite');
   });
 
-  it('a batch: dearest first, one offer per platform, game and region (the cheapest), never one added before', () => {
+  it('a batch: best-known games first, one offer per platform, game and region (the cheapest), never one added before', () => {
     const plan = keysPlan([
       key('1', 'Cheap Game Steam CD Key', { price: 1 }),
       key('2', 'Big Game Steam CD Key', { price: 40 }),
       key('3', 'Big Game Steam Key', { price: 35 }),
       key('4', 'Big Game XBOX One CD Key', { price: 30, platform: 'Xbox' }),
-      key('5', 'Old Game Steam CD Key', { price: 50 }),
+      key('5', 'Old Game Steam CD Key', { price: 20 }),
     ], new Set(['5']), 2);
     expect(plan.offers.map((o) => o.sku)).toEqual(['KEY-STEAM-3', 'KEY-XBOX-4']);
     expect(plan.offers[0]).toMatchObject({ cost: 35, sell: 38.5 });
     expect(plan).toMatchObject({ total: 5, remaining: 1 });
+  });
+
+  it('quality: no random keys, no unknown game at a high price, no price far above the same game elsewhere', () => {
+    const rows = [
+      key('1', '€100 (full game) Steam CD Key', { price: 70 }),
+      key('2', '1 Moment Of Time: Silentville Steam CD Key', { price: 178 }),
+      key('3', 'Tiny Indie Steam CD Key', { price: 4 }),
+      key('4', 'Elden Ring Steam CD Key', { price: 30 }),
+      key('5', 'Elden Ring Deluxe Edition Steam CD Key', { region: 'EU', price: 45 }),
+      key('6', 'Elden Ring RU/CIS Steam CD Key', { region: 'RU', price: 120 }),
+    ];
+    expect(keysPlan(rows, new Set(), 10).offers.map((o) => o.offerId).sort()).toEqual(['3', '4', '5']);
+    // ما أُضيف قبل الفحص يُخفى؛ ما أخفاه المالك بنفسه لا يُلمس
+    const link = (id: string, isActive = true, pausedByUs = false) => ({ productId: 'p' + id, providerSku: id, maxCost: 999, isActive, pausedByUs });
+    expect(keysPrune(rows, [link('1'), link('2', false, true), link('3'), link('6', false), link('9')])).toEqual(['p1', 'p2']);
   });
 
   it('price check from the catalog: pause what ran out or went above max cost, bring back only what it paused', () => {

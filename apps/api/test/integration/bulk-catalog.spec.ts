@@ -24,6 +24,7 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     providerId = (await prisma.provider.create({ data: { code: 'gamesdrop', name: 'GamesDrop', baseUrl: 'https://x', apiKeyEnc: 'enc' } })).id;
     rows = [
       key('11', 'Elden Ring Steam CD Key', { price: 40, region: 'EU' }), key('12', 'Portal 2 Steam CD Key', { price: 2 }),
+      key('13', 'Elden Ring XBOX One CD Key', { platform: 'Xbox', price: 45 }),
       key('21', 'Google Play USD 10 US', { productName: 'Google Play US', category: 'Gift Cards', platform: undefined, region: 'US' }),
     ];
   });
@@ -36,7 +37,7 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
 
   it('adds a batch linked to the supplier, then pauses and brings back by the catalog price, once a day', async () => {
     const { svc, staff, census } = service();
-    expect(await svc.run('boot')).toMatchObject({ keys: { created: 2, remaining: 0 }, intl: { created: 1, remaining: 0 } });
+    expect(await svc.run('boot')).toMatchObject({ keys: { created: 3, remaining: 0 }, intl: { created: 1, remaining: 0 } });
     const gp = await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-21' }, include: { category: true, providers: true } });
     expect(gp).toMatchObject({ nameAr: 'بطاقة جوجل بلاي 10$ (الولايات المتحدة)', type: 'GIFT_CARD', isActive: true });
     expect(gp.category.slug).toBe('intl-cards');
@@ -54,6 +55,8 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
 
     expect(await svc.run('schedule')).toEqual({ skipped: 'recent' });
     expect(census.brandChecks).toHaveBeenCalledTimes(1);
+    expect(census.readCatalog).toHaveBeenCalledTimes(1);
+    expect(await prisma.systemSetting.findUnique({ where: { key: 'supplier.keys_quality.v1' } })).not.toBeNull();
 
     // فحص علامات جديد لم يُجرَ بعد: يُقرأ الكتالوج للفحص وحده حتى في فترة الانتظار
     census.hasPendingChecks.mockResolvedValueOnce(true);
@@ -63,13 +66,13 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     // اليوم التالي: Elden Ring غلا فوق أقصى تكلفة، والمالك أخفى Portal 2 بنفسه
     await prisma.systemSetting.update({ where: { key: 'supplier.bulk_catalog' }, data: { value: { at: '2026-01-01T00:00:00Z' } } });
     await prisma.product.update({ where: { sku: 'KEY-STEAM-12' }, data: { isActive: false } });
-    rows = [key('11', 'Elden Ring Steam CD Key', { price: 50, region: 'EU' }), key('12', 'Portal 2 Steam CD Key', { price: 2 }), rows[2]];
+    rows = [key('11', 'Elden Ring Steam CD Key', { price: 50, region: 'EU' }), key('12', 'Portal 2 Steam CD Key', { price: 2 }), rows[2], rows[3]];
     expect(await svc.run('schedule')).toMatchObject({ keys: { created: 0 }, paused: 1, resumed: 0 });
     expect(await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } })).toMatchObject({ isActive: false, metadata: expect.objectContaining({ keyPaused: true }) });
 
     // رجع السعر: يعود ما أوقفه الفحص، وما أخفاه المالك يبقى مخفيًا
     await prisma.systemSetting.update({ where: { key: 'supplier.bulk_catalog' }, data: { value: { at: '2026-01-01T00:00:00Z' } } });
-    rows = [key('11', 'Elden Ring Steam CD Key', { price: 39, region: 'EU' }), key('12', 'Portal 2 Steam CD Key', { price: 2 }), rows[2]];
+    rows = [key('11', 'Elden Ring Steam CD Key', { price: 39, region: 'EU' }), key('12', 'Portal 2 Steam CD Key', { price: 2 }), rows[2], rows[3]];
     expect(await svc.run('schedule')).toMatchObject({ resumed: 1 });
     const back = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } });
     expect(back.isActive).toBe(true);
