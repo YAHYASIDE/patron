@@ -3,6 +3,7 @@ import {
   applyBinancePack,
   applySupplierPack,
   ceilCents,
+  fixStarsGuide,
   floorPrice,
   GAMESDROP_LINKS,
   GAMESDROP_NEW,
@@ -11,6 +12,7 @@ import {
   showNewSupplierProducts,
   SUPPLIER_PACK_KEY,
 } from '../../src/bootstrap/supplier-pack';
+import { GUIDES } from '../../src/bootstrap/catalog-guides';
 
 /**
  * The GamesDrop links pack on a real Postgres: it waits for the supplier to be
@@ -191,6 +193,38 @@ describe('GamesDrop supplier pack (Postgres)', () => {
       false,
     );
   });
+  it('Telegram Stars: a new product gets the Stars guide, and the once-fix replaces only the untouched Premium guide', async () => {
+    const premium = { before: GUIDES.telegram.before, after: GUIDES.telegram.after, warning: GUIDES.telegram.warning };
+    expect(await fixStarsGuide(prisma)).toBeNull(); // the links pack has not run
+    await provider();
+    await product('SUB-TGPREMIUM-3M', 14, { metadata: { durationDays: 90, guide: premium } });
+    await applySupplierPack(prisma);
+
+    const created = await prisma.product.findUniqueOrThrow({ where: { sku: 'SUB-TGSTARS-100' } });
+    const meta = created.metadata as { durationDays: number; guide: typeof premium };
+    expect(meta.guide.after![0].ar).toBe(GUIDES.telegramStars.after![0].ar);
+    expect(JSON.stringify(meta.guide)).not.toContain('Premium');
+    expect(meta.durationDays).toBe(90); // the rest of the copied metadata stays
+
+    // a database made before this change: two Stars products still carry the Premium guide, one the owner rewrote
+    await prisma.product.update({ where: { sku: 'SUB-TGSTARS-100' }, data: { metadata: { guide: premium } } });
+    await prisma.product.update({ where: { sku: 'SUB-TGSTARS-250' }, data: { metadata: { guide: premium } } });
+    const own = { after: [{ ar: 'نص المالك', fr: 'x', en: 'x' }] };
+    await prisma.product.update({ where: { sku: 'SUB-TGSTARS-500' }, data: { metadata: { guide: own } } });
+
+    expect(await fixStarsGuide(prisma)).toBe(2);
+    for (const sku of ['SUB-TGSTARS-100', 'SUB-TGSTARS-250']) {
+      const g = ((await prisma.product.findUniqueOrThrow({ where: { sku } })).metadata as { guide: typeof premium }).guide;
+      expect(g.after![0].ar).toBe(GUIDES.telegramStars.after![0].ar);
+    }
+    const kept = (await prisma.product.findUniqueOrThrow({ where: { sku: 'SUB-TGSTARS-500' } })).metadata as { guide: typeof own };
+    expect(kept.guide).toEqual(own);
+    // the Premium product itself is not touched, and the fix runs once
+    const prem = (await prisma.product.findUniqueOrThrow({ where: { sku: 'SUB-TGPREMIUM-3M' } })).metadata as { guide: typeof premium };
+    expect(prem.guide.after![0].ar).toBe(GUIDES.telegram.after![0].ar);
+    expect(await fixStarsGuide(prisma)).toBeNull();
+  });
+
   it('Binance cards: linked, priced above cost, shown, described as a code; only the 1 USDT card buys automatically — once', async () => {
     await product('GC-BINANCE-10', 10.6, { isActive: false, type: 'GIFT_CARD', description: 'old' });
     expect(await applyBinancePack(prisma)).toBeNull(); // waits for GamesDrop

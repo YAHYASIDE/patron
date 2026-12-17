@@ -24,6 +24,7 @@
  * every raised price is recorded in the marker so it can be reviewed.
  */
 import { DeliveryMode, Prisma, PrismaClient, ProductType } from '@prisma/client';
+import { GUIDES } from './catalog-guides';
 
 export const SUPPLIER_PACK_KEY = 'supplier.pack.gamesdrop.v1';
 export const PROVIDER_CODE = 'gamesdrop';
@@ -463,7 +464,7 @@ async function apply(prisma: Prisma.TransactionClient): Promise<Record<string, u
             currency: like.currency,
             maxPerOrder: like.maxPerOrder,
             etaMinutes: like.etaMinutes,
-            metadata: (like.metadata ?? undefined) as Prisma.InputJsonValue | undefined,
+            metadata: metadataFor(n.sku, like.metadata),
             categoryId: like.categoryId,
             gameId: like.gameId,
             isActive: false, // hidden until the owner reviews the price and shows it
@@ -489,6 +490,59 @@ async function apply(prisma: Prisma.TransactionClient): Promise<Record<string, u
       JSON.stringify({ ...done, changes: changes.length }),
     );
     return value;
+  }
+}
+
+/** نجوم تيليجرام تُنشأ من منتج Premium؛ يُستبدل إرشاده بإرشاد النجوم كي لا يُقال للزبون «يتفعّل Premium». */
+const STARS_PREFIX = 'SUB-TGSTARS-';
+function starsGuide() {
+  const g = GUIDES.telegramStars;
+  return { before: g.before, after: g.after, warning: g.warning };
+}
+function metadataFor(sku: string, like: Prisma.JsonValue | null): Prisma.InputJsonValue | undefined {
+  if (!sku.startsWith(STARS_PREFIX)) return (like ?? undefined) as Prisma.InputJsonValue | undefined;
+  const base = like && typeof like === 'object' && !Array.isArray(like) ? (like as Record<string, unknown>) : {};
+  return { ...base, guide: starsGuide() } as Prisma.InputJsonValue;
+}
+
+export const SUPPLIER_STARS_GUIDE_KEY = 'supplier.pack.gamesdrop.stars-guide.v1';
+
+/**
+ * تصحيح لمرة واحدة (17 ديسمبر 2026): منتجات النجوم التي أنشأتها حزمة المورّد ما زال إرشادها
+ * إرشاد Premium. يُستبدل فقط حيث بقي نص Premium كما هو، فلا يُمس إرشاد عدّله المالك.
+ */
+export async function fixStarsGuide(client?: PrismaClient): Promise<number | null> {
+  const prisma = client ?? new PrismaClient();
+  try {
+    if (await prisma.systemSetting.findUnique({ where: { key: SUPPLIER_STARS_GUIDE_KEY } })) return null;
+    if (!(await prisma.systemSetting.findUnique({ where: { key: SUPPLIER_PACK_KEY } }))) return null; // لم تُنشأ بعد
+    const premiumAfter = GUIDES.telegram.after?.[0]?.ar;
+    let fixed = 0;
+    for (const row of await prisma.product.findMany({ where: { sku: { startsWith: STARS_PREFIX } } })) {
+      const meta = (row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata) ? row.metadata : {}) as Record<
+        string,
+        unknown
+      >;
+      const guide = meta.guide as { after?: Array<{ ar?: string }> } | undefined;
+      if (!guide || guide.after?.[0]?.ar !== premiumAfter) continue;
+      await prisma.product.update({
+        where: { id: row.id },
+        data: { metadata: { ...meta, guide: starsGuide() } as Prisma.InputJsonValue },
+      });
+      fixed++;
+    }
+    await prisma.systemSetting.create({
+      data: {
+        key: SUPPLIER_STARS_GUIDE_KEY,
+        group: 'catalog',
+        description: 'Telegram Stars products: Premium guide replaced with the Stars guide (once).',
+        value: { appliedAt: new Date().toISOString(), fixed } as Prisma.InputJsonValue,
+      },
+    });
+    console.log(`supplier pack: stars guide fixed on ${fixed} products`);
+    return fixed;
+  } finally {
+    if (!client) await prisma.$disconnect();
   }
 }
 
