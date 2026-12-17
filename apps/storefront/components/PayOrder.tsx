@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { shop, ApiError } from '@/lib/api';
 import { money } from '@/lib/format';
 import { gatewayLabel, useUsableMethods, PAYMENT_WINDOW_MIN } from '@/lib/payments';
-import { REGIONS, REGION_LABEL, servesRegion, setRegion, useRegion } from '@/lib/regions';
+import { activeRegions, regionLabel, servesRegion, setRegion, useRegion } from '@/lib/regions';
 import { compressImage } from '@/lib/image';
 import { useMe } from '@/lib/session';
 import { useT, tNow } from '@/lib/i18n';
@@ -23,6 +23,7 @@ function friendly(err: unknown, fallback: string) {
   if (/not awaiting payment/i.test(err.message)) return tNow('انتهت مهلة الدفع لهذا الطلب. أنشئ طلبًا جديدًا.');
   if (/already been reviewed/i.test(err.message)) return tNow('راجع المتجر هذا التحويل مسبقًا.');
   if (err.code === 'PROOF_REQUIRED') return tNow('أرفق صورة التحويل.');
+  if (err.code === 'CURRENCY_NOT_OFFERED') return tNow('هذا الطلب بعملة لا نقبلها الآن. أنشئ طلبًا جديدًا من السلة.');
   return err.message;
 }
 
@@ -317,7 +318,7 @@ function TransferForm({
     <form onSubmit={submit} className="mt-4 flex flex-col gap-5">
       <div className="surface-2 flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-sm">
         <span>
-          {t('تدفع من:')} <b>{t(REGION_LABEL[region])}</b>
+          {t('تدفع من:')} <b>{t(regionLabel(region))}</b>
         </span>
         <select
           value={region}
@@ -328,9 +329,9 @@ function TransferForm({
           aria-label={t('بلد الدفع')}
           className="rounded-lg bg-transparent text-sm font-bold text-teal outline-none"
         >
-          {REGIONS.map((r) => (
+          {activeRegions().map((r) => (
             <option key={r.id} value={r.id}>
-              {t(REGION_LABEL[r.id])}
+              {t(regionLabel(r.id))}
             </option>
           ))}
         </select>

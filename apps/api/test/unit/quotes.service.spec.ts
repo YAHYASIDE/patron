@@ -59,6 +59,8 @@ describe('QuotesService', () => {
       },
       coupon: { findUnique: jest.fn() },
       order: { count: jest.fn().mockResolvedValue(0) },
+      // لا دولة مفعّلة: كل عملة مقبولة كما قبل
+      marketCountry: { findMany: jest.fn().mockResolvedValue([]) },
       checkoutQuote: {
         findUnique: jest.fn(),
         update: jest.fn().mockResolvedValue({}),
@@ -86,6 +88,29 @@ describe('QuotesService', () => {
   });
 
   describe('create', () => {
+    describe('only the currencies of enabled countries', () => {
+      beforeEach(() => prisma.marketCountry.findMany.mockResolvedValue([{ code: 'MR', currency: 'MRU', currencies: ['MRU'] }]));
+
+      it('refuses a currency no enabled country uses, before pricing anything', async () => {
+        await expect(service.create('u1', dto({ currency: 'USD' }))).rejects.toMatchObject({
+          response: { error: 'CURRENCY_NOT_OFFERED' },
+        });
+        expect(pricing.assertSupported).not.toHaveBeenCalled();
+        expect(tx.checkoutQuote.create).not.toHaveBeenCalled();
+      });
+
+      it("prices in the home country's currency when the customer's default is not offered", async () => {
+        await service.create('u1', dto());
+        expect(pricing.assertSupported).toHaveBeenCalledWith('MRU');
+        expect(tx.checkoutQuote.create.mock.calls[0][0].data.currency).toBe('MRU');
+      });
+
+      it('accepts the offered currency', async () => {
+        await service.create('u1', dto({ currency: 'mru' }));
+        expect(tx.checkoutQuote.create.mock.calls[0][0].data.currency).toBe('MRU');
+      });
+    });
+
     it('refuses a customer whose WhatsApp number is not verified yet', async () => {
       prisma.user.findFirstOrThrow.mockResolvedValueOnce({ id: 'u1', defaultCurrency: 'USD', phoneVerifiedAt: null });
       await expect(service.create('u1', dto())).rejects.toMatchObject({

@@ -10,18 +10,18 @@ import type { Rates } from '@/lib/types';
 import { COUNTRIES, searchCountries, type Country } from '@/lib/countries';
 import {
   OTHER_REGION,
-  REGIONS,
-  REGION_LABEL,
+  activeRegions,
   adoptAccountCountry,
   currenciesFor,
+  regionLabel,
   regionOf,
   setCountry,
   useCountry,
+  useServedMarkets,
 } from '@/lib/regions';
+import { loadMarkets } from '@/lib/markets';
 
 const FLAG: Record<string, string> = { MR: '🇲🇷', ML: '🇲🇱', DZ: '🇩🇿', NE: '🇳🇪', XX: '🌍' };
-// the countries with their own payment methods, always on top of the list
-const MAIN = REGIONS.map((r) => r.id).filter((id) => id !== OTHER_REGION);
 const countryOf = (iso: string | null) => COUNTRIES.find((c) => c.iso === iso) ?? null;
 // the Arabic label is the dictionary key; it is translated where it is shown
 const label = (code: string) => CURRENCIES.find((c) => c.code === code)?.label ?? code;
@@ -47,6 +47,9 @@ export default function CurrencySwitch() {
   const lang = useLang();
   const currency = useCurrency();
   const { me } = useMe();
+  useServedMarkets();
+  // الدول المفعّلة من لوحة الإدارة، في أعلى القائمة دائمًا
+  const MAIN = activeRegions().map((r) => r.id).filter((id) => id !== OTHER_REGION);
   const country = useCountry(me);
   const region = regionOf(country);
   const allowed = currenciesFor(region);
@@ -57,6 +60,11 @@ export default function CurrencySwitch() {
   // the rate line: the chosen currency, or the country's own when paying in dollars
   const quoted = currency !== 'USD' ? currency : (allowed.find((c) => c !== 'USD') ?? 'MRU');
   const rate = Number(rates?.rates?.[quoted] ?? 0);
+
+  // قائمة الدول المفعّلة: تضيّق اختيار البلد والعملة على ما يقبله الخادم
+  useEffect(() => {
+    loadMarkets().catch(() => undefined);
+  }, []);
 
   // a new account (or a sign-in on this device) brings its own country
   useEffect(() => {
@@ -80,8 +88,8 @@ export default function CurrencySwitch() {
 
   const nameOf = (c: Country) => (lang === 'fr' ? c.fr : lang === 'en' ? c.en : c.ar);
   const labelOf = (iso: string | null) => {
-    const c = iso && iso !== OTHER_REGION && !MAIN.includes(iso as (typeof MAIN)[number]) ? countryOf(iso) : null;
-    return c ? nameOf(c) : t(REGION_LABEL[regionOf(iso)]);
+    const c = iso && iso !== OTHER_REGION && !MAIN.includes(iso) ? countryOf(iso) : null;
+    return c ? nameOf(c) : t(regionLabel(regionOf(iso)));
   };
   const flagOf = (iso: string | null) => countryOf(iso)?.flag ?? FLAG[regionOf(iso)];
 
@@ -96,7 +104,7 @@ export default function CurrencySwitch() {
   const q = query.trim();
   const choices: string[] = q
     ? searchCountries(q).map((c) => c.iso)
-    : [...MAIN, ...(country && country !== OTHER_REGION && !MAIN.includes(country as (typeof MAIN)[number]) ? [country] : []), OTHER_REGION];
+    : [...MAIN, ...(country && country !== OTHER_REGION && !MAIN.includes(country) ? [country] : []), OTHER_REGION];
 
   useEffect(() => {
     if (!open) return;

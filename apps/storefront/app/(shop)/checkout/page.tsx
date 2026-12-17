@@ -9,7 +9,8 @@ import { useCart } from '@/lib/hooks';
 import { money } from '@/lib/format';
 import type { Order, Quote } from '@/lib/types';
 import { gatewayLabel, useUsableMethods } from '@/lib/payments';
-import { getCurrency, repriceCart } from '@/lib/currency';
+import { getCurrency, repriceCart, setCurrency } from '@/lib/currency';
+import { servedCurrencies } from '@/lib/regions';
 import { dropUnavailable, removeProduct, takeRemovedNotice } from '@/lib/cart-check';
 import { useT, useLang, tNow } from '@/lib/i18n';
 import { CheckIcon, BoltIcon, CloseIcon } from '@/components/icons';
@@ -131,6 +132,15 @@ export default function CheckoutPage() {
       if (err instanceof ApiError && err.code === 'PHONE_NOT_VERIFIED') {
         setStep('verify');
         return;
+      }
+      // عملة لم يعد المتجر يقبلها (دولة جُمّدت): ننتقل مرة واحدة إلى عملة الدولة المفعّلة
+      if (err instanceof ApiError && err.code === 'CURRENCY_NOT_OFFERED' && attempt < 1) {
+        const home = servedCurrencies()[0];
+        if (home && home !== getCurrency()) {
+          await setCurrency(home).catch(() => undefined);
+          setFixes((f) => [...f, tNow('نقبل الدفع الآن بعملة واحدة، فحدّثنا الأسعار بها. راجع الإجمالي ثم أكمل.')]);
+          return buildQuote(couponCode, attempt + 1);
+        }
       }
       // a refused coupon must not block the order: say why, and price the cart without it
       const problem = couponCode && err instanceof ApiError ? couponProblem(err) : null;
