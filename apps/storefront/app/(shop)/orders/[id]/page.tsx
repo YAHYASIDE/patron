@@ -37,6 +37,18 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   const [again, setAgain] = useState<{ busy: boolean; note: string | null }>({ busy: false, note: null });
   const [problem, setProblem] = useState(false);
 
+  // طلب مدفوع لم يُسلَّم بعد (مثل شحن من المورّد): تتحدّث الصفحة وحدها كل 15 ثانية
+  const waiting =
+    !!order &&
+    ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED'].includes(order.status) &&
+    order.items.some((it) => ['PENDING', 'PROCESSING'].includes(it.status));
+  const { reload } = res;
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(reload, 15_000);
+    return () => clearInterval(t);
+  }, [waiting, reload]);
+
   // items already reviewed; null until known (and while the reviews service is unreachable, no form shows)
   const [reviewed, setReviewed] = useState<Set<string> | null>(null);
   useEffect(() => {

@@ -13,6 +13,8 @@ export const JOBS = {
   FULFIL_ORDER: 'fulfil-order',
   FULFIL_ITEM: 'fulfil-item',
   POLL_ITEM: 'poll-item',
+  // كل دقيقة: يسأل المورّد عن البنود التي قَبِلها ولم يسلّمها بعد
+  POLL_PENDING: 'poll-pending',
 
   // notifications
   SEND_NOTIFICATION: 'send-notification',

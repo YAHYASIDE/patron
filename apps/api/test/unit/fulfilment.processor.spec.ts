@@ -15,7 +15,7 @@ describe('FulfilmentProcessor', () => {
   beforeEach(() => {
     prisma = {
       order: { findUniqueOrThrow: jest.fn() },
-      orderItem: { findUniqueOrThrow: jest.fn() },
+      orderItem: { findUniqueOrThrow: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     };
     engine = {
       fulfilItem: jest.fn().mockResolvedValue({ ok: true }),
@@ -194,6 +194,47 @@ describe('FulfilmentProcessor', () => {
       expect(engine.pollItem).toHaveBeenCalledWith('i5');
       expect(result).toEqual({ polled: true });
       expect(orders.syncStatus).toHaveBeenCalledWith('o3');
+    });
+  });
+
+  describe('poll-pending', () => {
+    it('asks only about accepted, still-processing items of paid orders, oldest first', async () => {
+      await processor.process(job(JOBS.POLL_PENDING));
+
+      const args = prisma.orderItem.findMany.mock.calls[0][0];
+      expect(args.where.status).toBe('PROCESSING');
+      expect(args.where.fulfilledByProviderId).toEqual({ not: null });
+      expect(args.where.order.is.status.in).toEqual(['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED']);
+      expect(args.where.updatedAt.lt).toBeInstanceOf(Date);
+      expect(args.where.updatedAt.gt).toBeInstanceOf(Date);
+      expect(args.orderBy).toEqual({ updatedAt: 'asc' });
+      expect(args.take).toBe(50);
+    });
+
+    it('polls each item, syncs its order, and counts what the supplier finished', async () => {
+      prisma.orderItem.findMany.mockResolvedValue([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue({ orderId: 'o1' });
+      engine.pollItem
+        .mockResolvedValueOnce({ status: 'DELIVERED' })
+        .mockResolvedValueOnce({ status: 'PROCESSING' })
+        .mockResolvedValueOnce({ status: 'FAILED' });
+
+      const result = await processor.process(job(JOBS.POLL_PENDING));
+
+      expect(engine.pollItem.mock.calls.map((c: unknown[]) => c[0])).toEqual(['a', 'b', 'c']);
+      expect(orders.syncStatus).toHaveBeenCalledTimes(3);
+      expect(result).toEqual({ checked: 3, delivered: 1, failed: 1 });
+    });
+
+    it('keeps going when one item cannot be checked', async () => {
+      prisma.orderItem.findMany.mockResolvedValue([{ id: 'a' }, { id: 'b' }]);
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue({ orderId: 'o1' });
+      engine.pollItem.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ status: 'DELIVERED' });
+
+      const result = await processor.process(job(JOBS.POLL_PENDING));
+
+      expect(engine.pollItem).toHaveBeenCalledTimes(2);
+      expect(result).toEqual({ checked: 2, delivered: 1, failed: 0 });
     });
   });
 

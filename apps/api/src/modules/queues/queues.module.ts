@@ -89,6 +89,7 @@ import { IntelligenceModule } from '../intelligence/intelligence.module';
 export class QueuesModule implements OnModuleInit {
   constructor(
     @InjectQueue(QUEUES.MAINTENANCE) private maintenance: Queue,
+    @InjectQueue(QUEUES.FULFILMENT) private fulfilment: Queue,
     @InjectQueue(WATCHES_QUEUE) private watches: Queue,
     @InjectQueue(BACKUPS_QUEUE) private backups: Queue,
     @InjectQueue(INTELLIGENCE_QUEUE) private intelligence: Queue,
@@ -126,6 +127,14 @@ export class QueuesModule implements OnModuleInit {
         removeOnFail: { count: 200 },
       });
     }
+
+    // متابعة طلبات المورّد التي قَبِلها ولم يسلّمها بعد، كل دقيقة
+    await this.fulfilment.add(JOBS.POLL_PENDING, {}, {
+      repeat: { pattern: '* * * * *' },
+      jobId: `cron-${JOBS.POLL_PENDING}`,
+      removeOnComplete: { count: 50 },
+      removeOnFail: { count: 200 },
+    });
 
     // Price-drop and back-in-stock alerts, hourly; off the hour so it does not
     // land on the FX sync.

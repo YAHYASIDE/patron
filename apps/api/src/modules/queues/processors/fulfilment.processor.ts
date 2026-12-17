@@ -17,6 +17,11 @@ import { RequestContextStore } from '../../../common/context/request-context';
  * Concurrency is deliberately modest: each job may spend real money, and
  * providers rate-limit.
  */
+/** ننتظر 20 ثانية بعد قبول المورّد قبل أول سؤال، ونتوقف بعد 3 أيام، و50 بندًا في كل دورة. */
+const POLL_AFTER_MS = 20_000;
+const POLL_FOR_MS = 3 * 24 * 3_600_000;
+const POLL_BATCH = 50;
+
 @Processor(QUEUES.FULFILMENT, { concurrency: 5 })
 export class FulfilmentProcessor extends WorkerHost {
   private readonly logger = new Logger(FulfilmentProcessor.name);
@@ -47,6 +52,8 @@ export class FulfilmentProcessor extends WorkerHost {
                 return this.fulfilItem(job.data.orderItemId, job.data.providerId);
               case JOBS.POLL_ITEM:
                 return this.pollItem(job.data.orderItemId);
+              case JOBS.POLL_PENDING:
+                return this.pollPending();
               default:
                 throw new Error(`Unknown job "${job.name}"`);
             }
@@ -96,6 +103,39 @@ export class FulfilmentProcessor extends WorkerHost {
     });
     await this.orders.syncStatus(item.orderId);
     return result;
+  }
+
+  /**
+   * طلبات المورّد غير الفورية (مثل نجوم تيليجرام) يقبلها ثم يسلّمها بعد دقائق.
+   * بدون هذا المسح كان البند يبقى «قيد المعالجة» إلى الأبد. السؤال قراءة فقط
+   * عند المورّد، والتسليم شرطي (البند ما زال PROCESSING) فلا يُسلَّم مرتين.
+   */
+  private async pollPending(now = new Date()) {
+    const items = await this.prisma.orderItem.findMany({
+      where: {
+        status: 'PROCESSING',
+        fulfilledByProviderId: { not: null },
+        // مهلة قصيرة بعد القبول، ولا نسأل إلى الأبد عن بند قديم جدًا
+        updatedAt: { lt: new Date(now.getTime() - POLL_AFTER_MS), gt: new Date(now.getTime() - POLL_FOR_MS) },
+        order: { is: { status: { in: ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'] } } },
+      },
+      select: { id: true },
+      orderBy: { updatedAt: 'asc' },
+      take: POLL_BATCH,
+    });
+
+    const counts = { checked: items.length, delivered: 0, failed: 0 };
+    for (const { id } of items) {
+      try {
+        const result = await this.pollItem(id);
+        if (result.status === 'DELIVERED') counts.delivered++;
+        if (result.status === 'FAILED') counts.failed++;
+      } catch (err) {
+        // بند واحد متعثّر لا يوقف الباقي
+        this.logger.error(`Polling item ${id} failed: ${(err as Error).message}`);
+      }
+    }
+    return counts;
   }
 
   private async pollItem(orderItemId: string) {
