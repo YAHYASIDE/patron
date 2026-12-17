@@ -7,6 +7,7 @@ import { ProviderRegistry } from './provider-registry.service';
 import { ProviderSetupService } from './provider-setup.service';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { afterDiscount, mapLimit } from './gamesdrop-activation';
+import { KEY_SKU_PREFIX } from './steam-keys';
 import { PRICE_WATCH_KEY, readSettings, watchDecision, type PriceWatchSettings } from './price-watch';
 
 export const PRICE_WATCH_LAST_KEY = 'supplier.price_watch.last_run';
@@ -103,7 +104,8 @@ export class PriceWatchService {
       const links = await this.prisma.productProvider.findMany({
         where: {
           providerId: provider.id, isActive: true,
-          product: { deletedAt: null, isActive: true, delivery: DeliveryMode.AUTO_PROVIDER },
+          // مفاتيح ستيم (آلاف العروض) تُفحص من الكتالوج نفسه في SteamKeysService، لا واحدًا واحدًا
+          product: { deletedAt: null, isActive: true, delivery: DeliveryMode.AUTO_PROVIDER, NOT: { sku: { startsWith: KEY_SKU_PREFIX } } },
         },
         select: {
           id: true, providerSku: true, providerCost: true,

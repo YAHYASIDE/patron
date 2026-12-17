@@ -38,6 +38,8 @@ export class ProductsService {
       deletedAt: null,
       isActive: true,
       ...(query.categoryId && { categoryId: query.categoryId }),
+      ...(query.category && { category: { slug: query.category } }),
+      ...(query.excludeCategory && { NOT: { category: { slug: query.excludeCategory } } }),
       ...(query.gameId && { gameId: query.gameId }),
       ...(query.type && { type: query.type }),
       ...(query.isFeatured !== undefined && { isFeatured: query.isFeatured }),

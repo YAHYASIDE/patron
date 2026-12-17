@@ -11,6 +11,7 @@ describe('MaintenanceProcessor', () => {
   let rollup: any;
   let retention: any;
   let priceWatch: any;
+  let steamKeys: any;
   let processor: MaintenanceProcessor;
 
   const job = (name: string): any => ({ name, data: {}, id: '1', attemptsMade: 0 });
@@ -31,8 +32,9 @@ describe('MaintenanceProcessor', () => {
       tableSizes: jest.fn().mockResolvedValue([]),
     };
     priceWatch = { run: jest.fn().mockResolvedValue({ checked: 5, frozen: 1 }) };
+    steamKeys = { run: jest.fn().mockResolvedValue({ created: 3 }) };
     processor = new MaintenanceProcessor(
-      quotes, orders, fx, providers, wallet, idempotency, rollup, retention, priceWatch,
+      quotes, orders, fx, providers, wallet, idempotency, rollup, retention, priceWatch, steamKeys,
     );
   });
 
@@ -123,6 +125,11 @@ describe('MaintenanceProcessor', () => {
   it('runs the daily supplier price watch as a scheduled run', async () => {
     expect(await processor.process(job(JOBS.PRICE_WATCH))).toEqual({ checked: 5, frozen: 1 });
     expect(priceWatch.run).toHaveBeenCalledWith('schedule');
+  });
+
+  it('runs the daily Steam keys batch (price check from the catalog, then new keys)', async () => {
+    expect(await processor.process(job(JOBS.STEAM_KEYS))).toEqual({ created: 3 });
+    expect(steamKeys.run).toHaveBeenCalledWith('schedule');
   });
 
   it('throws on an unknown maintenance job so BullMQ retries/parks it', async () => {

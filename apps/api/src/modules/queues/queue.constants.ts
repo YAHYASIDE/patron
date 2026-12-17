@@ -31,6 +31,7 @@ export const JOBS = {
   TABLE_SIZES: 'table-sizes',
   // مرة في اليوم: فحص أسعار المورّد، تنبيه عند الغلاء وتجميد ما ضعف ربحه
   PRICE_WATCH: 'price-watch',
+  STEAM_KEYS: 'steam-keys',
 } as const;
 
 /**

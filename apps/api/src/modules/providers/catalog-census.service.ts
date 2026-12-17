@@ -71,8 +71,11 @@ export class CatalogCensusService implements OnApplicationBootstrap {
     return result;
   }
 
-  /** كتالوج GamesDrop كاملًا لبلد الحساب (قراءة فقط)، كل عرض مرة واحدة مع فئته. */
-  async readCatalog(categories: ReadonlyArray<string | null> = [...CATEGORIES, null]) {
+  /**
+   * كتالوج GamesDrop كاملًا لبلد الحساب (قراءة فقط)، كل عرض مرة واحدة مع فئته.
+   * @param maxPages حدّ الصفحات لكل فئة (1000 عرض للصفحة)؛ مفاتيح ستيم تحتاج القائمة كلها.
+   */
+  async readCatalog(categories: ReadonlyArray<string | null> = [...CATEGORIES, null], maxPages = MAX_PAGES) {
     const provider = await this.prisma.provider.findFirst({ where: { code: 'gamesdrop', isActive: true }, select: { id: true } });
     if (!provider) return null;
     const { adapter, creds } = await this.registry.credentialsFor(provider.id);
@@ -82,7 +85,7 @@ export class CatalogCensusService implements OnApplicationBootstrap {
     const reported: Record<string, number> = {};
     for (const category of categories) {
       const label = category ?? 'all';
-      for (let page = 1; page <= MAX_PAGES; page++) {
+      for (let page = 1; page <= maxPages; page++) {
         const res = await adapter.searchCatalog(creds, { page, limit: PAGE, strict: true, ...(category && { category }) });
         if (page === 1) reported[label] = res.total;
         // «الكل» يُقرأ لمعرفة ما ليس في الفئتين فقط
