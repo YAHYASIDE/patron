@@ -81,6 +81,8 @@ export interface CatalogOffer {
   region?: string;
   /** Activation in the shop's country: allowed | blocked | unverified | not_checked. */
   countryCompatibility?: string;
+  /** المنصة كما يسمّيها المورّد (Steam، PlayStation، Mobile…). */
+  platform?: string;
 }
 
 export interface ProviderAdapterCatalog {
