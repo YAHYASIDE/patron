@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Notice from '@/components/Notice';
 import { Chip, ConfirmDialog, Empty, Sheet, Skeleton } from '@/components/IntelBits';
 import {
-  money, suppliers, type CatalogOffer, type ProductHit, type SupplierLink, type SupplierStatus,
+  money, suppliers, type CatalogOffer, type DraftBrand, type GamesDropDraftPreview, type ProductHit, type SupplierLink, type SupplierStatus,
 } from '@/lib/suppliers';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'حدث خطأ. حاول مجددا.');
@@ -54,10 +54,141 @@ export default function SuppliersPage() {
       {status && (
         <>
           <StatusCard s={status} onChange={setStatus} />
+          <DraftImport providerId={status.id} />
           <LinksSection providerId={status.id} active={status.isActive} />
         </>
       )}
     </div>
+  );
+}
+
+function DraftImport({ providerId }: { providerId: string }) {
+  const [brands, setBrands] = useState<DraftBrand[] | null>(null);
+  const [brand, setBrand] = useState('');
+  const [preview, setPreview] = useState<GamesDropDraftPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  async function loadBrands() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const list = await suppliers.draftBrands(providerId);
+      setBrands(list);
+      setBrand(list[0]?.key ?? '');
+      if (!list.length) setNotice({ ok: false, text: 'لا توجد علامات مرتبطة بهذا المورّد بعد. اربط منتجًا واحدًا على الأقل من العلامة.' });
+    } catch (e) {
+      setNotice({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function load() {
+    if (!brand) return;
+    setBusy(true);
+    setNotice(null);
+    setPreview(null);
+    setSaved(false);
+    try {
+      setPreview(await suppliers.draftPreview(providerId, brand));
+    } catch (e) {
+      setNotice({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save() {
+    if (!preview || saved) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const outcome = await suppliers.saveDrafts(providerId, preview.brand, preview.fingerprint);
+      setSaved(true);
+      setNotice({ ok: true, text: `مسودات مخفية محفوظة: ${outcome.created}. راجع الاسم والسعر في صفحة المنتجات قبل إظهارها.` });
+    } catch (e) {
+      setNotice({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const pageButton = 'min-h-11 rounded-xl border border-line px-4 font-semibold disabled:opacity-50';
+  return (
+    <section className="surface flex flex-col gap-4 p-5">
+      <div>
+        <h2 className="text-lg font-extrabold">فئات ناقصة من GamesDrop</h2>
+        <p className="text-sm text-muted">
+          اختر علامة تبيعها (مثل ببجي)، فنعرض فئاتها المتوفرة لدى المورّد وغير الموجودة في متجرك، بسعر التكلفة + 10٪ على الأقل.
+          تُحفظ مخفية مع خانات اللعبة نفسها، ولا يُفعّل الشراء التلقائي ولا يُشترى شيء.
+        </p>
+      </div>
+      {!brands ? (
+        <button className={pageButton} disabled={busy} onClick={() => void loadBrands()}>
+          {busy ? 'جارٍ التحميل…' : 'اختيار علامة'}
+        </button>
+      ) : brands.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex min-w-0 flex-1 flex-col gap-1 text-sm">
+            العلامة
+            <select className="min-h-11 w-full min-w-0 rounded-xl border border-line bg-transparent px-3"
+              value={brand} disabled={busy} onChange={(e) => { setBrand(e.target.value); setPreview(null); setSaved(false); }}>
+              {brands.map((b) => (
+                <option key={b.key} value={b.key}>{b.label} ({b.linked} مربوط)</option>
+              ))}
+            </select>
+          </label>
+          <button className={pageButton} disabled={busy || !brand} onClick={() => void load()}>
+            {busy && !preview ? 'جارٍ جلب العروض…' : 'معاينة'}
+          </button>
+        </div>
+      )}
+      {preview && (
+        <>
+          <p className="text-sm">
+            فئات جديدة: {preview.offers.length}، موجودة مسبقًا: {preview.duplicates}،
+            {' '}مستبعدة: {preview.excluded} (غير متوفرة أو غير مسموحة في بلد الحساب أو بلا سعر صالح).
+          </p>
+          {preview.anchors === 0 && (
+            <p className="text-sm text-bad">لم نجد منتجاتك المرتبطة في نتائج المورّد لهذه العلامة، فلا نقترح شيئًا احتياطًا.</p>
+          )}
+          {preview.offers.length > 0 && (
+            <div className="max-h-96 overflow-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr>
+                    {['الفئة', 'التكلفة $', 'البيع $', 'بالأوقية', 'بالدينار'].map((h) => (
+                      <th key={h} className="p-2 text-start">{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.offers.map((o) => (
+                    <tr key={o.offerId} className="border-t border-line">
+                      <td className="p-2"><bdi>{o.title}</bdi> <span className="text-muted">#{o.offerId}</span></td>
+                      <td className="p-2">{money(o.cost)}</td>
+                      <td className="p-2">{money(o.sell)}</td>
+                      <td className="p-2">{o.local.MRU ?? '—'}</td>
+                      <td className="p-2">{o.local.DZD ?? '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button className={pageButton} disabled={busy} onClick={() => void load()}>تحديث المعاينة</button>
+            <button className="min-h-11 rounded-xl bg-teal px-4 font-bold text-white disabled:opacity-50"
+              disabled={busy || saved || !preview.offers.length} onClick={() => void save()}>
+              {saved ? 'حُفظت المسودات' : 'حفظ كمسودات مخفية'}
+            </button>
+          </div>
+        </>
+      )}
+      {notice && <p role={notice.ok ? 'status' : 'alert'} className={notice.ok ? 'text-teal' : 'text-bad'}>{notice.text}</p>}
+    </section>
   );
 }
 

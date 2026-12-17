@@ -46,3 +46,15 @@ export class LinkProductDto {
 export class AutoDeliveryDto {
   @ApiProperty() @IsBoolean() enabled!: boolean;
 }
+
+/** مفتاح علامة كما يحسبه المتجر: g-pubg أو gc-apple-us. */
+const BRAND_KEY = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+export class DraftBrandQueryDto {
+  @ApiProperty({ example: 'g-pubg' }) @IsString() @Length(2, 60) @Matches(BRAND_KEY) brand!: string;
+}
+
+export class SaveGamesDropDraftsDto {
+  @ApiProperty({ example: 'g-pubg' }) @IsString() @Length(2, 60) @Matches(BRAND_KEY) brand!: string;
+  @ApiProperty() @Matches(/^[a-f0-9]{64}$/) fingerprint!: string;
+}

@@ -68,6 +68,8 @@ export interface ProviderAdapter {
 export interface CatalogOffer {
   /** What goes into product_providers.providerSku. */
   sku: string;
+  /** منتج المورّد الذي تتجمّع تحته الفئات، إن أعطاه المورّد. */
+  productId?: string;
   productName: string;
   offerName: string;
   price: number;

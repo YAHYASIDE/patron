@@ -1,5 +1,7 @@
 import { randomUUID } from 'crypto';
 import { ProviderSetupService, connectionProblem } from '../../src/modules/providers/provider-setup.service';
+import { Prisma } from '@prisma/client';
+import { GamesDropAdapter } from '../../src/modules/providers/adapters/gamesdrop.adapter';
 import { ProviderHttpError } from '../../src/modules/providers/adapters/base-http.adapter';
 
 describe('ProviderSetupService', () => {
@@ -50,6 +52,67 @@ describe('ProviderSetupService', () => {
     crypto = { encrypt: jest.fn((v: string) => `enc(${v.length})`) };
     engine = { spentToday: jest.fn().mockResolvedValue(12.5) };
     service = new ProviderSetupService(prisma, registry, crypto, engine);
+  });
+
+  describe('استيراد فئات ناقصة لعلامة يبيعها المتجر', () => {
+    const pubg = {
+      id: 'p-60', sku: 'TOP-PUBG-60', nameAr: 'ببجي موبايل 60 شدة', nameEn: 'PUBG Mobile 60 UC', type: 'GAME_TOPUP',
+      imageUrl: 'https://store/art/top-pubg-60.svg', categoryId: 'cat-games', gameId: 'game-pubg', currency: 'USD',
+      maxPerOrder: 10, etaMinutes: 15, game: { slug: 'pubg', nameAr: 'ببجي موبايل', nameEn: 'PUBG Mobile' },
+    };
+    const row = (sku: string, patch: Record<string, unknown> = {}) => ({
+      sku, productId: '7', productName: 'PUBG Mobile UC', offerName: `${sku} UC`, price: 0.9, currency: 'USD',
+      inStock: true, needsPlayerId: true, needsServer: false, countryCompatibility: 'allowed', ...patch,
+    });
+
+    beforeEach(() => {
+      Object.setPrototypeOf(adapter, GamesDropAdapter.prototype);
+      prisma.productProvider.findMany = jest.fn().mockImplementation((q: { select: Record<string, unknown> }) =>
+        Promise.resolve(q.select.product ? [{ providerSku: '101', product: pubg }] : [{ providerSku: '101' }]));
+      adapter.searchCatalog.mockResolvedValue({
+        total: 4,
+        offers: [
+          row('101'), // المرساة: مرتبطة بمنتجنا
+          row('202', { price: 4.5 }),
+          row('303', { productId: '8', productName: 'PUBG PC' }), // منتج آخر لا نبيعه
+          row('404', { countryCompatibility: 'blocked' }),
+        ],
+      });
+      prisma.product.findMany = jest.fn().mockResolvedValue([]);
+      prisma.product.create = jest.fn();
+      prisma.currency = { findUnique: jest.fn().mockResolvedValue({ isActive: true, decimals: 0, roundingStep: new Prisma.Decimal(1) }) };
+      prisma.fxRate = { findFirst: jest.fn().mockImplementation((q: { where: { quoteCurrency: string } }) =>
+        Promise.resolve({ rate: new Prisma.Decimal(q.where.quoteCurrency === 'MRU' ? 40 : 133) })) };
+    });
+
+    it('يعرض العلامات التي نبيعها عبر المورّد مع كلمة البحث', async () => {
+      await expect(service.draftBrands('prov-1')).resolves.toEqual([
+        { key: 'g-pubg', label: 'ببجي موبايل', linked: 1, search: 'PUBG Mobile' },
+      ]);
+    });
+
+    it('يعاين بلد الحساب فقط دون كتابة، ثم يحفظ مسودة مخفية بلعبة العلامة وصورتها', async () => {
+      const plan = await service.previewDrafts('prov-1', 'g-pubg');
+      expect(adapter.searchCatalog).toHaveBeenCalledWith(expect.anything(), { search: 'PUBG Mobile', page: 1, strict: true });
+      expect(plan).toMatchObject({ anchors: 1, excluded: 1, duplicates: 0 });
+      expect(plan.offers).toEqual([expect.objectContaining({
+        offerId: '202', cost: 4.5, sell: 4.95, maxCost: 4.64, local: { MRU: '198', DZD: '659' },
+      })]);
+      expect(prisma.product.create).not.toHaveBeenCalled();
+
+      await expect(service.saveDrafts('prov-1', 'g-pubg', plan.fingerprint, 'owner')).resolves.toEqual({ created: 1 });
+      expect(prisma.product.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+        sku: 'GD-202', isActive: false, delivery: 'MANUAL', sellPrice: 4.95, costPrice: 4.5,
+        gameId: 'game-pubg', categoryId: 'cat-games', type: 'GAME_TOPUP', imageUrl: pubg.imageUrl,
+        providers: { create: { providerId: 'prov-1', providerSku: '202', providerCost: 4.64, isActive: false } },
+      }) });
+    });
+
+    it('لا يحفظ عند اختلاف بصمة المعاينة، ويرفض علامة لا نبيعها', async () => {
+      await expect(service.saveDrafts('prov-1', 'g-pubg', 'a'.repeat(64), 'owner')).rejects.toThrow('تغيّرت');
+      await expect(service.previewDrafts('prov-1', 'g-freefire')).rejects.toThrow('غير مرتبطة');
+      expect(prisma.product.create).not.toHaveBeenCalled();
+    });
   });
 
   it('connect stores the token encrypted and never returns it', async () => {
