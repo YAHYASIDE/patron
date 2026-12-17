@@ -72,10 +72,9 @@ export type ActivationStatus =
 
 export type ActivationPlan = {
   counts: Partial<Record<ActivationStatus, number>>;
-  fingerprint: string;
   items: Array<{
     linkId: string; productId: string; sku: string; name: string; visible: boolean; offerId: string;
-    maxCost: number; price: number | null; lowestSellUsd: number; status: ActivationStatus;
+    maxCost: number; price: number | null; lowestSellUsd: number; status: ActivationStatus; detail: string | null;
   }>;
 };
 
@@ -96,8 +95,10 @@ export const suppliers = {
   saveDrafts: (id: string, brand: string, fingerprint: string) =>
     api.post<{ created: number }>(`/admin/providers/${id}/draft-import`, { brand, fingerprint }),
   activationPlan: (id: string) => api.get<ActivationPlan>(`/admin/providers/${id}/activate-available`),
-  activateAvailable: (id: string, fingerprint: string) =>
-    api.post<{ activated: number }>(`/admin/providers/${id}/activate-available`, { fingerprint }),
+  activateAvailable: (id: string, linkIds: string[]) =>
+    api.post<{ activated: number; skipped: Array<{ sku: string; name: string; status: ActivationStatus }> }>(
+      `/admin/providers/${id}/activate-available`, { linkIds },
+    ),
   links: (id: string) => api.get<SupplierLink[]>(`/admin/providers/${id}/links`),
   link: (id: string, body: { productId: string; providerSku: string; providerCost: number }) =>
     api.post<SupplierLink>(`/admin/providers/${id}/links`, body),

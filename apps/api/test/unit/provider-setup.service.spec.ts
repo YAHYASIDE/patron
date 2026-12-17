@@ -231,14 +231,17 @@ describe('ProviderSetupService', () => {
           '3': { ok: false, reason: 'out_of_stock' },
           '5': { ok: true, price: 1, currency: 'USD' },
         } as Record<string, unknown>)[sku] ?? { ok: false, reason: 'not_found' }));
-      prisma.productProvider.findMany = jest.fn().mockResolvedValue([
+      const all = [
         link('link-1'),
         link('link-2'), // سعر المورّد فوق أقصى تكلفة
         link('link-3'), // نفد
         link('link-4', { isActive: true }, { isActive: true, delivery: 'AUTO_PROVIDER' }), // مفعّل من قبل
         link('link-5', {}, { prices: [{ currencyCode: 'MRU', sellPrice: '30' }] }), // سعره بالأوقية لا يغطي التكلفة
-      ]);
+      ];
+      prisma.productProvider.findMany = jest.fn((q: { where: { id?: { in: string[] } } }) =>
+        Promise.resolve(q.where.id ? all.filter((l) => q.where.id!.in.includes(l.id)) : all));
       prisma.fxRate = { findMany: jest.fn().mockResolvedValue([{ quoteCurrency: 'MRU', rate: new Prisma.Decimal(39.8) }]) };
+      service.retryDelaysMs = [0, 0];
     });
 
     it('checks each link at today\'s supplier price without buying, and says why each one is not ready', async () => {
@@ -253,34 +256,72 @@ describe('ProviderSetupService', () => {
     });
 
     it('shows and switches on only the ready ones, with an audit entry', async () => {
-      const { fingerprint } = await service.activationPlan('prov-1');
-      expect(await service.activateAvailable('prov-1', fingerprint, 'owner')).toEqual({ activated: 1 });
+      expect(await service.activateAvailable('prov-1', ['link-1'], 'owner')).toEqual({ activated: 1, skipped: [] });
+      expect(prisma.productProvider.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ id: { in: ['link-1'] } }),
+      }));
       expect(prisma.productProvider.update).toHaveBeenCalledTimes(1);
       expect(prisma.productProvider.update).toHaveBeenCalledWith({ where: { id: 'link-1' }, data: { isActive: true } });
       expect(prisma.product.update).toHaveBeenCalledWith({ where: { id: 'p-link-1' }, data: { delivery: 'AUTO_PROVIDER', isActive: true } });
       expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
-        data: expect.objectContaining({ action: 'providers.activate_available', after: { activated: 1, skus: ['SKU-link-1'] } }),
+        data: expect.objectContaining({ action: 'providers.activate_available', after: { activated: 1, skus: ['SKU-link-1'], skipped: 0 } }),
       }));
     });
 
-    it('refuses when prices moved since the check', async () => {
-      const { fingerprint } = await service.activationPlan('prov-1');
-      adapter.quoteOffer.mockImplementation(() => Promise.resolve({ ok: true, price: 0.5, currency: 'USD' }));
-      await expect(service.activateAvailable('prov-1', fingerprint, 'owner')).rejects.toMatchObject({ status: 409 });
-      expect(prisma.productProvider.update).not.toHaveBeenCalled();
+    it('a product whose price rose since the check is left off and reported, the rest still switch on', async () => {
+      const res = await service.activateAvailable('prov-1', ['link-1', 'link-2', 'link-3'], 'owner');
+      expect(res.activated).toBe(1);
+      expect(res.skipped.map((x) => x.status)).toEqual(['price_rose', 'out_of_stock']);
+      expect(prisma.productProvider.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('nothing ready: no write at all', async () => {
+      adapter.quoteOffer.mockImplementation(() => Promise.resolve({ ok: false, reason: 'out_of_stock' }));
+      expect((await service.activateAvailable('prov-1', ['link-1'], 'owner')).activated).toBe(0);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     it('refuses while the supplier is switched off', async () => {
       prisma.provider.findUnique.mockResolvedValue({ isActive: false });
-      await expect(service.activateAvailable('prov-1', 'f'.repeat(64), 'owner')).rejects.toMatchObject({ response: { error: 'PROVIDER_INACTIVE' } });
+      await expect(service.activateAvailable('prov-1', ['link-1'], 'owner')).rejects.toMatchObject({ response: { error: 'PROVIDER_INACTIVE' } });
     });
 
-    it('a supplier that does not answer for one offer leaves only that one off', async () => {
+    it('a supplier that keeps not answering for one offer leaves only that one off, with the reason', async () => {
       adapter.quoteOffer.mockImplementation((_c: unknown, sku: string) =>
-        sku === '1' ? Promise.reject(new Error('timeout')) : Promise.resolve({ ok: true, price: 1, currency: 'USD' }));
+        sku === '1'
+          ? Promise.reject(new ProviderHttpError('GamesDropAdapter 429', 429, { error: 'TOO_MANY_REQUESTS' }, true))
+          : Promise.resolve({ ok: true, price: 1, currency: 'USD' }));
       const plan = await service.activationPlan('prov-1');
-      expect(plan.items.find((i) => i.linkId === 'link-1')?.status).toBe('error');
+      expect(plan.items.find((i) => i.linkId === 'link-1')).toMatchObject({ status: 'error', detail: 'TOO_MANY_REQUESTS' });
       expect(plan.items.find((i) => i.linkId === 'link-2')?.status).toBe('ready');
+      expect(adapter.quoteOffer.mock.calls.filter(([, sku]: [unknown, string]) => sku === '1')).toHaveLength(3); // سؤال + إعادتان
+    });
+
+    it('a supplier that answers on the retry counts as answered', async () => {
+      let first = true;
+      adapter.quoteOffer.mockImplementation((_c: unknown, sku: string) => {
+        if (sku === '1' && first) {
+          first = false;
+          return Promise.reject(new Error('busy'));
+        }
+        return Promise.resolve({ ok: true, price: 1, currency: 'USD' });
+      });
+      const plan = await service.activationPlan('prov-1');
+      expect(plan.items.find((i) => i.linkId === 'link-1')?.status).toBe('ready');
+    });
+
+    it('never asks the supplier about more than two offers at once', async () => {
+      let running = 0;
+      let peak = 0;
+      adapter.quoteOffer.mockImplementation(async () => {
+        running++;
+        peak = Math.max(peak, running);
+        await new Promise((r) => setTimeout(r, 5));
+        running--;
+        return { ok: true, price: 1, currency: 'USD' };
+      });
+      await service.activationPlan('prov-1');
+      expect(peak).toBeLessThanOrEqual(2);
     });
   });
 });

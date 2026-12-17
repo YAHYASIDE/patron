@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
-  IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min,
+  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min,
 } from 'class-validator';
 
 /** Suppliers the owner can connect from the dashboard (each has an adapter). */
@@ -60,6 +60,6 @@ export class SaveGamesDropDraftsDto {
 }
 
 export class ActivateAvailableDto {
-  /** بصمة آخر فحص: يُرفض التفعيل إن تغيّر شيء منذه. */
-  @ApiProperty() @Matches(/^[a-f0-9]{64}$/) fingerprint!: string;
+  /** المنتجات المربوطة التي رآها المالك «جاهزة»: تُفحص من جديد ويُفعَّل ما بقي جاهزًا فقط. */
+  @ApiProperty({ type: [String] }) @IsArray() @ArrayMinSize(1) @ArrayMaxSize(500) @IsUUID('all', { each: true }) linkIds!: string[];
 }
