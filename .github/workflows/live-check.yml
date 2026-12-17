@@ -1,8 +1,9 @@
 name: Live shop check
 
-# Smoke-checks the LIVE shop on Render (store, dashboard, API) with a real
+# يفحص المتجر الحيّ على Northflank (المتجر، لوحة التحكم، الخادم) بمتصفح حقيقي.
+# Smoke-checks the LIVE shop (store, dashboard, API) with a real
 # browser: tests/live/check.mjs. It is a check of what customers see, not of
-# the code, so it runs after every push to the deploy branch (Render deploys
+# the code, so it runs after every push to the deploy branch (Northflank deploys
 # that branch on its own), every morning, and on demand. GitHub only runs the
 # schedule and the "Run workflow" button from the default branch, so those two
 # start working once this file is merged into main; the push trigger works now.
@@ -27,9 +28,9 @@ concurrency:
 
 env:
   DEPLOY_BRANCH: claude/patron-monorepo-setup-1o2gl7
-  STORE_URL: https://etssadagha-store.onrender.com
-  ADMIN_URL: https://etssadagha-shop.onrender.com
-  API_URL: https://etssadagha-api.onrender.com/api/v1
+  STORE_URL: https://p01--patron-store--z68dcsf5my2d.code.run
+  ADMIN_URL: https://p01--patron-admin--z68dcsf5my2d.code.run
+  API_URL: https://p01--patron-api--z68dcsf5my2d.code.run/api/v1
 
 jobs:
   live:
@@ -43,10 +44,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # a push is not live yet: Render builds and deploys the branch on its
-      # own, which takes several minutes on the free plan. Give it time so we
-      # check the new version, not the previous one.
-      - name: Wait for Render to deploy
+      # الدفعة لا تصبح حيّة فورًا: Northflank يبني الفرع وينشره وحده خلال دقائق.
+      # ننتظر حتى نفحص النسخة الجديدة لا السابقة.
+      - name: Wait for Northflank to deploy
         if: github.event_name == 'push'
         working-directory: .
         run: sleep 720
@@ -61,9 +61,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
 
-      # Render deploys only after every check on a commit passes. After a push
-      # this checks the version still live, so failing here would also hold
-      # back the fix: on a push it reports (comment below) without failing.
+      # بعد الدفعة يُبلّغ هذا الفحص (تعليق أدناه) دون أن يُفشل التشغيل، حتى لا
+      # يحجب إصلاحًا ينتظر النشر.
       - name: Check the live shop
         id: check
         continue-on-error: ${{ github.event_name == 'push' }}

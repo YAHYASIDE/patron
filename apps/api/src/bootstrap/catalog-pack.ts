@@ -246,7 +246,7 @@ const RAZER_SKUS = ['GC-RAZER-10', 'GC-RAZER-25', 'GC-RAZER-50'];
 
 /** Every pack SKU has generated art at <storefront>/art/<sku lowercase>.svg (apps/storefront/public/art). */
 export function artUrl(sku: string): string {
-  const base = (process.env.STOREFRONT_URL ?? 'https://etssadagha-store.onrender.com').replace(/\/+$/, '');
+  const base = (process.env.STOREFRONT_URL ?? 'https://p01--patron-store--z68dcsf5my2d.code.run').replace(/\/+$/, '');
   return `${base}/art/${sku.toLowerCase()}.svg`;
 }
 

@@ -12,11 +12,11 @@ class AppSettings extends ChangeNotifier {
   /// `flutter build apk --dart-define=PATRON_API_URL=https://…/api/v1`.
   static const defaultApiUrl = String.fromEnvironment(
     'PATRON_API_URL',
-    defaultValue: 'https://etssadagha-api.onrender.com/api/v1',
+    defaultValue: 'https://p01--patron-api--z68dcsf5my2d.code.run/api/v1',
   );
   static const defaultDashboardUrl = String.fromEnvironment(
     'PATRON_DASHBOARD_URL',
-    defaultValue: 'https://etssadagha-shop.onrender.com',
+    defaultValue: 'https://p01--patron-admin--z68dcsf5my2d.code.run',
   );
 
   static const _kApi = 'settings.apiUrl';

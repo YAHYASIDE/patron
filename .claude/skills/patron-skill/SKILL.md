@@ -480,6 +480,26 @@ The user asked that everything I say be governed by this skill. So, on Patron:
 
 ## 10. Deployment
 
+- **الإنتاج الآن على Northflank (منذ 17 ديسمبر 2026)، منطقة هولندا، مشروع `default`،
+  فريق `patron-shops-team`.** قاعدة بيانات Render المجانية انتهت مهلتها وحُذفت (لم
+  يكن فيها زبائن)، فبُني كل شيء من جديد:
+  - `patron-db` (PostgreSQL 16، `nf-compute-20`، 4GB، نسخة احتياطية `dump` يومية
+    الساعة 03:17 UTC تُحفظ 14 يومًا)، `patron-kv` (Redis 7، `noeviction`).
+  - الخدمات المجمّعة `patron-api` و`patron-store` و`patron-admin` تُبنى من الفرع
+    `claude/patron-monorepo-setup-1o2gl7` بملف Dockerfile كل تطبيق، وتُعاد بناؤها عند
+    تغيّر مجلد تطبيقها فقط (`isAllowList`). تنبيه: Northflank لا ينتظر نجاح فحوص CI
+    قبل النشر، بخلاف `checksPass` في Render.
+  - الروابط: `https://p01--patron-store--z68dcsf5my2d.code.run` (المتجر)،
+    `https://p01--patron-admin--z68dcsf5my2d.code.run` (اللوحة)،
+    `https://p01--patron-api--z68dcsf5my2d.code.run/api/v1` (الخادم).
+  - أسرار الخادم في مجموعة `patron-api-secrets` (مقيّدة بـ`patron-api`): تربط
+    `DATABASE_URL` من `POSTGRES_URI` و`REDIS_HOST/PORT/PASSWORD` من Redis، ومفاتيح
+    `ENCRYPTION_KEY` و`JWT_*` و`METRICS_TOKEN` وُلّدت داخلها ولا تُكتب في أي مكان آخر.
+  - البريد المدير: `SEED_ADMIN_EMAIL` = بريد المتجر. `SEED_ON_BOOT=false` بعد الإنشاء،
+    ومتغيّر كلمة السر حُذف بعده. حزم المنتجات تعمل عند كل إقلاع (`CATALOG_PACK=true`)
+    وتنتظر اتصال GamesDrop؛ بعد ربطه أُعيد تشغيل الخادم فرُبط 80 منتجًا.
+  - Render أصبح قديمًا: `render.yaml` باقٍ للتاريخ فقط حتى يحذف المالك الـBlueprint.
+
 - **Render (easiest, IaC):** `render.yaml` at the repo root provisions the whole
   stack in one Blueprint — `patron-db` (free Postgres), `patron-kv` (free Key
   Value / Redis, `maxmemoryPolicy: noeviction` for BullMQ), `etssadagha-api`

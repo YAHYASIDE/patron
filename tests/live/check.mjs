@@ -13,9 +13,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const trim = (u) => u.replace(/\/+$/, '');
-const STORE = trim(process.env.STORE_URL ?? 'https://etssadagha-store.onrender.com');
-const ADMIN = trim(process.env.ADMIN_URL ?? 'https://etssadagha-shop.onrender.com');
-const API = trim(process.env.API_URL ?? 'https://etssadagha-api.onrender.com/api/v1');
+const STORE = trim(process.env.STORE_URL ?? 'https://p01--patron-store--z68dcsf5my2d.code.run');
+const ADMIN = trim(process.env.ADMIN_URL ?? 'https://p01--patron-admin--z68dcsf5my2d.code.run');
+const API = trim(process.env.API_URL ?? 'https://p01--patron-api--z68dcsf5my2d.code.run/api/v1');
 const WAKE_TIMEOUT = Number(process.env.WAKE_TIMEOUT_MS ?? 240_000);
 // The starter catalog pack seeds exactly 20 brands; fewer means the catalog is broken.
 const MIN_GAMES = Number(process.env.MIN_GAMES ?? 20);

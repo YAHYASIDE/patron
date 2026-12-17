@@ -83,7 +83,7 @@ export const VOID_REASON: Record<string, string> = {
 /** The store link an agent shares. */
 export function storeLink(code: string, shareLink?: string | null): string {
   if (shareLink) return shareLink;
-  const store = (process.env.NEXT_PUBLIC_STORE_URL ?? 'https://etssadagha-store.onrender.com').replace(/\/+$/, '');
+  const store = (process.env.NEXT_PUBLIC_STORE_URL ?? 'https://p01--patron-store--z68dcsf5my2d.code.run').replace(/\/+$/, '');
   return `${store}/?ref=${encodeURIComponent(code)}`;
 }
 
