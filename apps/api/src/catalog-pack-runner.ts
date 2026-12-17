@@ -8,11 +8,12 @@
  */
 import { applyCatalogPack } from './bootstrap/catalog-pack';
 import { applyMicrosoftPack } from './bootstrap/microsoft-pack';
-import { applyBinancePack, applySupplierPack, showNewSupplierProducts } from './bootstrap/supplier-pack';
+import { applyBinancePack, applySupplierPack, fixStarsGuide, showNewSupplierProducts } from './bootstrap/supplier-pack';
 
 applyCatalogPack()
   .then(() => applySupplierPack())
   .then(() => showNewSupplierProducts())
+  .then(() => fixStarsGuide())
   .then(() => applyBinancePack())
   .then(() => applyMicrosoftPack())
   .then(() => process.exit(0))

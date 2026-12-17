@@ -507,6 +507,43 @@ export const GUIDES: Record<string, BrandGuide> = {
       en: 'A wrong username sends the gift to someone else, with no refund.',
     },
   },
+  // نجوم تيليجرام: كان إرشادها منسوخًا من Premium فيقول «يتفعّل Premium» (17 ديسمبر 2026)
+  telegramStars: {
+    before: [
+      {
+        ar: 'اكتب اسم المستخدم (يبدأ بـ @) وليس رقم الهاتف.',
+        fr: "Saisissez votre nom d'utilisateur (avec @), pas votre numéro de téléphone.",
+        en: 'Enter your @username, not your phone number.',
+      },
+      {
+        ar: 'تأكد أن اسم المستخدم مفعّل في الإعدادات وراجعه قبل الدفع.',
+        fr: "Vérifiez qu'il est bien activé dans les paramètres et relisez-le avant de payer.",
+        en: 'Make sure it is set in Settings and check it before paying.',
+      },
+      {
+        ar: 'لا نحتاج كلمة المرور ولا رمز الدخول أبداً.',
+        fr: "Nous n'avons jamais besoin de votre mot de passe ni de votre code de connexion.",
+        en: 'We never need your password or login code.',
+      },
+    ],
+    after: [
+      {
+        ar: 'تصلك النجوم هدية في محادثة «Telegram» الرسمية خلال دقائق، وقد تظهر من «مستخدم غير معروف»؛ هذا طبيعي.',
+        fr: "Les étoiles arrivent en cadeau dans la conversation officielle « Telegram » en quelques minutes, parfois d'un « utilisateur inconnu » : c'est normal.",
+        en: 'The Stars arrive as a gift in the official "Telegram" chat within minutes, sometimes from an "unknown user": that is normal.',
+      },
+      {
+        ar: 'تجد رصيدك في الإعدادات ← نجوم تيليجرام. لا يوجد كود تُدخله.',
+        fr: 'Votre solde est dans Paramètres → Étoiles Telegram. Aucun code à saisir.',
+        en: 'Your balance is in Settings → Telegram Stars. There is no code to enter.',
+      },
+    ],
+    warning: {
+      ar: 'اسم مستخدم خاطئ يرسل النجوم لشخص آخر ولا يمكن استرجاعها.',
+      fr: "Un nom d'utilisateur erroné envoie les étoiles à quelqu'un d'autre, sans remboursement possible.",
+      en: 'A wrong username sends the Stars to someone else, with no refund.',
+    },
+  },
   discord: {
     help: {},
     before: [
