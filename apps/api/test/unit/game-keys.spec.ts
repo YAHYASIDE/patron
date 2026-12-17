@@ -1,0 +1,62 @@
+import { isGameKey, keyNames, keysPlan, keysPriceCheck, keyTitle, PLATFORMS } from '../../src/modules/providers/game-keys';
+import type { CensusOffer } from '../../src/modules/providers/catalog-census';
+
+/** مفاتيح الألعاب: الاختيار والأسماء والدفعات وفحص الأسعار من الكتالوج. */
+describe('game keys', () => {
+  const key = (sku: string, offerName: string, patch: Partial<CensusOffer> = {}): CensusOffer => ({
+    sku, productName: offerName, offerName, price: 10, currency: 'USD', inStock: true, needsPlayerId: false, needsServer: false,
+    countryCompatibility: 'blocked', region: 'Global', platform: 'Steam', category: 'other', ...patch,
+  });
+  const xbox = PLATFORMS.find((p) => p.code === 'XBOX')!;
+
+  it('takes Steam, Xbox, EA and Ubisoft keys from any region (owner: customers use a VPN); never wallets, prepaid cards or adult games', () => {
+    expect(isGameKey(key('1', 'Cyberpunk 2077 Steam CD Key'))).toBe(true);
+    expect(isGameKey(key('2', 'Atomic Heart XBOX One / Xbox Series X|S CD Key', { platform: 'Xbox' }))).toBe(true);
+    expect(isGameKey(key('3', 'FIFA 23 Origin CD Key', { platform: 'EA App' }))).toBe(true);
+    expect(isGameKey(key('4', 'Steam Wallet USD 5', { category: 'Gift Cards' }))).toBe(false);
+    expect(isGameKey(key('5', 'XBOX Live €30 Prepaid Card', { platform: 'Xbox' }))).toBe(false);
+    expect(isGameKey(key('6', 'Hentai Girls Steam CD Key'))).toBe(false);
+    expect(isGameKey(key('7', 'Elden Ring Steam CD Key', { inStock: false }))).toBe(false);
+    expect(isGameKey(key('8', 'Some Game Key', { platform: 'Meta Quest' }))).toBe(false);
+  });
+
+  it('names: Arabic first, the platform and the region spelled out, a clear note for VPN', () => {
+    expect(keyTitle('Cyberpunk 2077 Steam CD Key GLB')).toBe('Cyberpunk 2077');
+    expect(keyTitle('Call of Duty: Modern Warfare 3 (2011) PC Steam CD Key')).toBe('Call of Duty: Modern Warfare 3 (2011)');
+    expect(keyTitle('Call of Duty: Advanced Warfare Gold Edition AR XBOX One CD Key', xbox)).toBe('Call of Duty: Advanced Warfare Gold Edition');
+    const n = keyNames({ offerName: 'Elden Ring Steam CD Key', region: 'EU' });
+    expect(n.nameAr).toBe('مفتاح ستيم: Elden Ring (أوروبا)');
+    expect(n.nameEn).toBe('Elden Ring — Steam key (EU)');
+    expect(n.description).toContain('VPN');
+    expect(keyNames({ offerName: 'Halo Infinite XBOX One CD Key', region: 'Global' }, xbox).nameAr).toBe('مفتاح إكس بوكس: Halo Infinite');
+  });
+
+  it('a batch: dearest first, one offer per platform, game and region (the cheapest), never one added before', () => {
+    const plan = keysPlan([
+      key('1', 'Cheap Game Steam CD Key', { price: 1 }),
+      key('2', 'Big Game Steam CD Key', { price: 40 }),
+      key('3', 'Big Game Steam Key', { price: 35 }),
+      key('4', 'Big Game XBOX One CD Key', { price: 30, platform: 'Xbox' }),
+      key('5', 'Old Game Steam CD Key', { price: 50 }),
+    ], new Set(['5']), 2);
+    expect(plan.offers.map((o) => o.sku)).toEqual(['KEY-STEAM-3', 'KEY-XBOX-4']);
+    expect(plan.offers[0]).toMatchObject({ cost: 35, sell: 38.5 });
+    expect(plan).toMatchObject({ total: 5, remaining: 1 });
+  });
+
+  it('price check from the catalog: pause what ran out or went above max cost, bring back only what it paused', () => {
+    const res = keysPriceCheck(
+      [key('1', 'A', { price: 10 }), key('2', 'B', { price: 20 }), key('3', 'C', { inStock: false }), key('5', 'E', { price: 5 }), key('6', 'F', { price: 5 })],
+      [
+        { productId: 'p1', providerSku: '1', maxCost: 10.3, isActive: true, pausedByUs: false },
+        { productId: 'p2', providerSku: '2', maxCost: 10.3, isActive: true, pausedByUs: false },
+        { productId: 'p3', providerSku: '3', maxCost: 10.3, isActive: true, pausedByUs: false },
+        { productId: 'p4', providerSku: '4', maxCost: 10.3, isActive: true, pausedByUs: false },
+        { productId: 'p5', providerSku: '5', maxCost: 10.3, isActive: false, pausedByUs: true },
+        { productId: 'p6', providerSku: '6', maxCost: 10.3, isActive: false, pausedByUs: false },
+      ],
+    );
+    expect(res.pause).toEqual(['p2', 'p3', 'p4']);
+    expect(res.resume).toEqual(['p5']);
+  });
+});

@@ -127,11 +127,19 @@ describe('CatalogImportService: الإضافة التلقائية بعد الن�
     run.mockResolvedValueOnce({ created: 100, remaining: 35 } as any).mockResolvedValueOnce({ created: 35, remaining: 0 } as any);
     await service.autoOnce();
     expect(run).toHaveBeenCalledTimes(2);
-    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(2);
+    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(3); // v1 وv2 وv3
+  });
+
+  it('v3 (Rewarble service vouchers accepted): runs once more after the first two', async () => {
+    const { prisma, service, run } = setup(['supplier.catalog_import', 'supplier.catalog_import.auto.v1', 'supplier.catalog_import.auto.v2']);
+    run.mockResolvedValueOnce({ created: 40, remaining: 0 } as any);
+    await service.autoOnce();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(1);
   });
 
   it('already done: nothing runs', async () => {
-    const { service, run } = setup(['supplier.catalog_import', 'supplier.catalog_import.auto.v1', 'supplier.catalog_import.auto.v2']);
+    const { service, run } = setup(['supplier.catalog_import', 'supplier.catalog_import.auto.v1', 'supplier.catalog_import.auto.v2', 'supplier.catalog_import.auto.v3']);
     expect(await service.autoOnce()).toBeNull();
     expect(run).not.toHaveBeenCalled();
   });

@@ -57,6 +57,7 @@ export const NOTICE_TYPES: Record<string, string> = {
   'supplier.price_rose': 'ارتفع سعر المورّد',
   'supplier.product_frozen': 'منتج جُمِّد لضعف ربحه',
   'supplier.catalog_import': 'منتجات جديدة من المورّد',
+  'supplier.bulk_catalog': 'مفاتيح ستيم وبطاقات الدول الأخرى',
 };
 export const typeLabel = (type: string) => NOTICE_TYPES[type] ?? type;
 

@@ -7,12 +7,13 @@ import { CatalogCensusService, CATEGORIES } from './catalog-census.service';
 import { IMPORT_KEY, importPlan, type ImportGroup } from './catalog-import';
 import { CENSUS_KEY } from './catalog-census';
 import { artUrl } from '../../bootstrap/catalog-pack';
-import { supplierBrand, supplierNames } from '../../bootstrap/supplier-names';
+import { brandOf, supplierBrand, supplierNames } from '../../bootstrap/supplier-names';
 
 /** أقصى ما يُضاف في دفعة واحدة؛ الباقي في الدفعة التالية. */
 export const IMPORT_BATCH = 500;
 /** علامات الإضافة التلقائية بعد النشر، كل واحدة مرة. */
-export const AUTO_KEYS = ['supplier.catalog_import.auto.v1', 'supplier.catalog_import.auto.v2'];
+// v3: بعد قبول قسائم Rewarble للخدمات (Spotify، ChatGPT…) تُضاف مرة واحدة
+export const AUTO_KEYS = ['supplier.catalog_import.auto.v1', 'supplier.catalog_import.auto.v2', 'supplier.catalog_import.auto.v3'];
 /** أقصى دفعات متتالية في إضافة تلقائية واحدة. */
 const MAX_AUTO_BATCHES = 5;
 /** منتجات تُكتب في معاملة واحدة. */
@@ -130,11 +131,13 @@ export class CatalogImportService implements OnApplicationBootstrap {
           await this.prisma.$transaction(async (tx) => {
             for (const offer of chunk) {
               const names = supplierNames(base.brand, base.label, offer.title);
+              const nameAr = `${names.nameAr}${base.note}`.slice(0, 200);
+              const nameEn = `${names.nameEn}${base.note ? ' (Rewarble voucher)' : ''}`.slice(0, 200);
               await tx.product.create({
                 data: {
                   sku: base.skuPrefix ? `${base.skuPrefix}-GD${offer.offerId}` : 'GD-' + offer.offerId,
-                  nameAr: names.nameAr,
-                  nameEn: names.nameEn,
+                  nameAr,
+                  nameEn,
                   type: base.type,
                   categoryId: base.categoryId,
                   gameId: base.gameId,
@@ -200,7 +203,7 @@ export class CatalogImportService implements OnApplicationBootstrap {
    * وصورتها، أو (علامة لا نعرفها) لعبة جديدة باسمها عند المورّد.
    */
   private async baseFor(group: ImportGroup, categoryId: ReadonlyMap<string, string>) {
-    const brand = supplierBrand(group.productName);
+    const { brand, note } = brandOf(group.productName);
     if (group.modelProductId) {
       const m = await this.prisma.product.findUnique({
         where: { id: group.modelProductId },
@@ -211,7 +214,7 @@ export class CatalogImportService implements OnApplicationBootstrap {
       });
       if (m) {
         return {
-          newGame: false, brand: brand ?? (m.game ? supplierBrand(m.game.nameEn) : null), label: m.game?.nameAr ?? group.productName,
+          newGame: false, brand: brand ?? (m.game ? supplierBrand(m.game.nameEn) : null), note, label: m.game?.nameAr ?? group.productName,
           type: m.type, categoryId: m.categoryId, gameId: m.gameId, imageUrl: m.imageUrl, maxPerOrder: m.maxPerOrder, etaMinutes: m.etaMinutes,
           // بلا لعبة يجمع المتجر البطاقات برمزها: «GC-ROBLOX-10» ← «GC-ROBLOX-GD<رقم العرض>»
           skuPrefix: m.gameId ? null : m.sku.split('-').slice(0, -1).join('-') || null,
@@ -232,7 +235,7 @@ export class CatalogImportService implements OnApplicationBootstrap {
       select: { id: true },
     });
     return {
-      newGame: !existing, brand, label: group.productName, type: TYPE_FOR[group.category] ?? ProductType.GAME_TOPUP, categoryId: cat,
+      newGame: !existing, brand, note, label: group.productName, type: TYPE_FOR[group.category] ?? ProductType.GAME_TOPUP, categoryId: cat,
       gameId: game.id, imageUrl: brand ? artUrl(slug) : null, maxPerOrder: 5, etaMinutes: 5, skuPrefix: null,
     };
   }

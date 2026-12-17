@@ -77,7 +77,18 @@ const TABLES: TableSpec[] = [
   // parents before their sub-categories
   { model: 'category', orderBy: [{ parentId: { sort: 'asc', nulls: 'first' } }, { sortOrder: 'asc' }] },
   { model: 'game', orderBy: { sortOrder: 'asc' } },
-  { model: 'product', orderBy: { createdAt: 'asc' } },
+  // آلاف مفاتيح الألعاب وبطاقات الدول الأخرى تُعاد من المورّد تلقائيًا (BulkCatalogService)، فلا تدخل
+  // النسخة إلا إن ارتبط بها شيء (طلب، تنبيه سعر، تقييم، مخزون، سعر يدوي): الخادم ذاكرته 512MB
+  {
+    model: 'product',
+    orderBy: { createdAt: 'asc' },
+    where: {
+      NOT: {
+        category: { slug: { in: ['pc-keys', 'intl-cards'] } },
+        orderItems: { none: {} }, watches: { none: {} }, reviews: { none: {} }, codes: { none: {} }, prices: { none: {} },
+      },
+    },
+  },
   { model: 'productPrice' },
   { model: 'user', omit: ['passwordHash', 'twoFaSecretEnc'], deferred: ['referredByAgentId'], orderBy: { createdAt: 'asc' } },
   { model: 'userRole' },

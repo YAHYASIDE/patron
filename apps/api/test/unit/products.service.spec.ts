@@ -75,6 +75,13 @@ describe('ProductsService', () => {
       ] }]);
     });
 
+    it('a category by its slug, or everything but one (the shop loads the catalog without the Steam keys)', async () => {
+      await service.findAllPublic(query({ category: 'pc-keys' }));
+      expect(prisma.product.findMany.mock.calls[0][0].where).toMatchObject({ category: { slug: 'pc-keys' } });
+      await service.findAllPublic(query({ excludeCategory: 'pc-keys,intl-cards' }));
+      expect(prisma.product.findMany.mock.calls[1][0].where).toMatchObject({ NOT: { category: { slug: { in: ['pc-keys', 'intl-cards'] } } } });
+    });
+
     it('strips cost, prices the page and reports stock', async () => {
       prisma.product.findMany.mockResolvedValue([product({ selfDelivery: false })]);
       // a MANUAL product linked to an active supplier

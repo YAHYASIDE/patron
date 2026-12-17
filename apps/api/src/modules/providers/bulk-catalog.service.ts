@@ -1,0 +1,179 @@
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { DeliveryMode, Prisma, ProductType } from '@prisma/client';
+
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { artUrl } from '../../bootstrap/catalog-pack';
+import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
+import { CatalogCensusService, CATEGORIES } from './catalog-census.service';
+import { INTL_CATEGORY, INTL_PER_DAY, intlPlan } from './intl-cards';
+import { KEY_SKU_PREFIX, KEYS_CATEGORY, KEYS_PER_DAY, keysPlan, keysPriceCheck } from './game-keys';
+
+export const BULK_KEY = 'supplier.bulk_catalog';
+/** أقسام آلاف المنتجات: تُفحص أسعارها من الكتالوج يوميًا، ولا يحمّلها المتجر كاملة. */
+export const BULK_CATEGORIES = [KEYS_CATEGORY.slug, INTL_CATEGORY.slug];
+/** صفحات الكتالوج الكامل (1000 عرض للصفحة): GamesDrop يعرض قرابة 100 ألف عرض. */
+const ALL_PAGES = 150;
+/** منتجات تُكتب في استعلام واحد. */
+const CHUNK = 500;
+/** لا يعمل مرتين في أقل من هذا (إعادة تشغيل الخدمة + المهمة اليومية). */
+const MIN_GAP_MS = 20 * 3600_000;
+
+type NewProduct = {
+  offerId: string; sku: string; nameAr: string; nameEn: string; description: string; imageUrl: string | null;
+  type: ProductType; cost: number; sell: number; maxCost: number; metadata: Prisma.InputJsonValue;
+};
+
+/**
+ * أقسام المورّد الكبيرة (مفاتيح الألعاب، بطاقات الدول الأخرى). كل يوم يُقرأ كتالوج المورّد مرة:
+ * يُفحص سعر كل منتج مضاف من القائمة نفسها (يُوقف ما نفد أو غلا فوق أقصى تكلفة ويعيد ما رجع)،
+ * ثم تُضاف دفعة جديدة من كل قسم حتى تكتمل. لا يشتري شيئًا: الشراء بعد دفع زبون فقط، وبفحص
+ * السعر الحي قبله.
+ */
+@Injectable()
+export class BulkCatalogService implements OnApplicationBootstrap {
+  private readonly log = new Logger(BulkCatalogService.name);
+  private running = false;
+
+  constructor(
+    private prisma: PrismaService,
+    private census: CatalogCensusService,
+    private staff: StaffNotificationsService,
+  ) {}
+
+  /** أول دفعة بعد النشر دون انتظار المهمة اليومية، بعد إحصاء الكتالوج والإضافات الأخرى. */
+  onApplicationBootstrap() {
+    if (process.env.NODE_ENV === 'test') return;
+    setTimeout(() => {
+      void this.run('boot').catch((e) => this.log.error(`bulk catalog failed: ${(e as Error).message}`));
+    }, 8 * 60_000).unref();
+  }
+
+  async run(source: 'boot' | 'schedule', limits = { keys: KEYS_PER_DAY, intl: INTL_PER_DAY }) {
+    if (this.running) return { skipped: 'running' as const };
+    this.running = true;
+    try {
+      const last = await this.prisma.systemSetting.findUnique({ where: { key: BULK_KEY } });
+      const at = (last?.value as { at?: string } | null)?.at;
+      if (at && Date.now() - Date.parse(at) < MIN_GAP_MS) return { skipped: 'recent' as const };
+      return await this.runOnce(source, limits);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async runOnce(source: string, limits: { keys: number; intl: number }) {
+    const read = await this.census.readCatalog([...CATEGORIES, null], ALL_PAGES);
+    if (!read) return { skipped: 'no_provider' as const };
+    const { provider, unique } = read;
+    const at = new Date().toISOString();
+
+    // 1) أسعار ما أُضيف في الأقسام الكبيرة
+    const links = await this.prisma.productProvider.findMany({
+      where: { providerId: provider.id, product: { deletedAt: null, category: { slug: { in: BULK_CATEGORIES } } } },
+      select: { productId: true, providerSku: true, providerCost: true, product: { select: { isActive: true, metadata: true } } },
+    });
+    const check = keysPriceCheck(unique, links.map((l) => ({
+      productId: l.productId, providerSku: l.providerSku, maxCost: Number(l.providerCost), isActive: l.product.isActive,
+      pausedByUs: !!(l.product.metadata as { keyPaused?: unknown } | null)?.keyPaused,
+    })));
+    for (let i = 0; i < check.pause.length; i += CHUNK) {
+      const ids = check.pause.slice(i, i + CHUNK);
+      await this.prisma.$executeRaw`
+        UPDATE products SET "isActive" = false, metadata = COALESCE(metadata, '{}'::jsonb) || '{"keyPaused": true}'::jsonb, "updatedAt" = now()
+        WHERE id = ANY(${ids}::uuid[])`;
+    }
+    for (let i = 0; i < check.resume.length; i += CHUNK) {
+      const ids = check.resume.slice(i, i + CHUNK);
+      await this.prisma.$executeRaw`
+        UPDATE products SET "isActive" = true, metadata = metadata - 'keyPaused', "updatedAt" = now()
+        WHERE id = ANY(${ids}::uuid[])`;
+    }
+
+    // 2) دفعات جديدة؛ ما أُضيف مرة لا يعود ولو حُذف
+    const skus = await this.prisma.product.findMany({
+      where: { OR: [{ sku: { startsWith: 'GD-' } }, { sku: { contains: '-GD' } }, { sku: { startsWith: KEY_SKU_PREFIX } }] },
+      select: { sku: true },
+    });
+    const takenKeys = new Set(skus.filter((p) => p.sku.startsWith(KEY_SKU_PREFIX)).map((p) => p.sku.slice(p.sku.lastIndexOf('-') + 1)));
+    const takenCards = new Set(skus.filter((p) => !p.sku.startsWith(KEY_SKU_PREFIX)).map((p) => /(?:^|-)GD-?(.+)$/.exec(p.sku)?.[1]).filter((x): x is string => !!x));
+
+    const keys = keysPlan(unique, takenKeys, limits.keys);
+    const keyImage = artUrl('pc-key');
+    const keysCreated = await this.create(provider.id, KEYS_CATEGORY, keys.offers.map((o) => ({
+      offerId: o.offerId, sku: o.sku, nameAr: o.nameAr, nameEn: o.nameEn, description: o.description,
+      imageUrl: keyImage, type: ProductType.LICENSE, cost: o.cost, sell: o.sell, maxCost: o.maxCost,
+      metadata: { gamesdropKey: { region: o.region, at } },
+    })));
+
+    const intl = intlPlan(unique, takenCards, limits.intl);
+    const intlCreated = await this.create(provider.id, INTL_CATEGORY, intl.offers.map((o) => ({
+      offerId: o.offerId, sku: 'GD-' + o.offerId, nameAr: o.nameAr, nameEn: o.nameEn, description: o.description,
+      imageUrl: o.brandSlug ? artUrl(`sup-${o.brandSlug}`) : null, type: ProductType.GIFT_CARD,
+      cost: o.cost, sell: o.sell, maxCost: o.maxCost, metadata: { gamesdropImport: { region: o.region, intl: true, at } },
+    })));
+
+    const summary = {
+      at, source,
+      keys: { created: keysCreated, total: keys.total, remaining: keys.remaining },
+      intl: { created: intlCreated, total: intl.total, remaining: intl.remaining },
+      paused: check.pause.length, resumed: check.resume.length, checked: links.length,
+    };
+    await this.prisma.systemSetting.upsert({
+      where: { key: BULK_KEY },
+      create: { key: BULK_KEY, group: 'providers', value: summary as Prisma.InputJsonValue, description: 'أقسام المورّد الكبيرة: مفاتيح الألعاب وبطاقات الدول الأخرى' },
+      update: { value: summary as Prisma.InputJsonValue },
+    });
+    await this.prisma.auditLog.create({
+      data: { userId: null, action: 'providers.bulk_catalog', entityType: 'Provider', entityId: provider.id, after: summary as Prisma.InputJsonValue },
+    });
+    const created = keysCreated + intlCreated;
+    if (created || check.pause.length) {
+      const remaining = keys.remaining + intl.remaining;
+      await this.staff.notify({
+        type: 'supplier.bulk_catalog',
+        priority: 'NORMAL',
+        title: created ? `أُضيف ${created} منتجًا من المورّد (مفاتيح الألعاب وبطاقات الدول الأخرى)` : `أُوقف ${check.pause.length} منتجًا من المورّد`,
+        body:
+          (created ? `مفاتيح الألعاب: ${keysCreated}، بطاقات الدول الأخرى: ${intlCreated}. ظاهرة وتُشترى تلقائيًا بعد الدفع، بسعر المورّد + 10%. ` : '') +
+          (remaining ? `بقي ${remaining} تُضاف في الأيام التالية. ` : '') +
+          (check.pause.length ? `أُوقف ${check.pause.length} منتجًا نفد أو غلا سعره عند المورّد، ويعود وحده إن رجع.` : ''),
+        link: '/products',
+        dedupeKey: `supplier.bulk_catalog:${at.slice(0, 10)}`,
+        data: summary as Prisma.InputJsonValue,
+      });
+    }
+    this.log.log(`bulk catalog ${JSON.stringify(summary)}`);
+    return summary;
+  }
+
+  /** يكتب المنتجات وروابطها بالمورّد بالجملة، 500 في كل معاملة. */
+  private async create(providerId: string, cat: typeof KEYS_CATEGORY, rows: NewProduct[]) {
+    if (!rows.length) return 0;
+    const category = await this.prisma.category.upsert({ where: { slug: cat.slug }, create: cat, update: {}, select: { id: true } });
+    let created = 0;
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const chunk = rows.slice(i, i + CHUNK);
+      await this.prisma.$transaction(async (tx) => {
+        const res = await tx.product.createMany({
+          data: chunk.map((o) => ({
+            sku: o.sku, nameAr: o.nameAr, nameEn: o.nameEn, description: o.description, type: o.type, categoryId: category.id,
+            imageUrl: o.imageUrl, currency: 'USD', maxPerOrder: 5, etaMinutes: 5, delivery: DeliveryMode.AUTO_PROVIDER,
+            costPrice: o.cost, sellPrice: o.sell, isActive: true, selfDelivery: false, sortOrder: 1000, metadata: o.metadata,
+          })),
+          skipDuplicates: true,
+        });
+        const ids = await tx.product.findMany({ where: { sku: { in: chunk.map((o) => o.sku) } }, select: { id: true, sku: true } });
+        const bySku = new Map(chunk.map((o) => [o.sku, o]));
+        await tx.productProvider.createMany({
+          data: ids.map((p) => {
+            const o = bySku.get(p.sku)!;
+            return { productId: p.id, providerId, providerSku: o.offerId, providerCost: o.maxCost, isActive: true };
+          }),
+          skipDuplicates: true,
+        });
+        created += res.count;
+      }, { timeout: 120_000 });
+    }
+    return created;
+  }
+}

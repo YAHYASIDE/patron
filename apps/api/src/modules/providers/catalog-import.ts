@@ -15,12 +15,13 @@ export const PER_GROUP = 30;
 /**
  * لا تُضاف (قرار 17 ديسمبر 2026 بعد إحصاء الكتالوج): بطاقات مواقع البالغين، وقسائم الدفع وتحويل
  * المال (أدوات دفع لا منتجات)، وقسائم العملات الرقمية (قسم «العملات الرقمية» مخفي حتى يقرّر المالك).
+ * قسائم Rewarble لخدمة (Spotify، ChatGPT، Discord…) تُضاف؛ ما كان منها لتحويل المال يُستبعد باسمه.
  */
 export const EXCLUDED = new RegExp(
   '\\b(' + [
     'onlyfans', 'fansly', 'chaturbate', 'stripchat', 'camsoda', 'myfreecams', 'nutaku', 'frekkem\\S*', 'dating', 'adult', 'xxx', 'porn\\S*', 'escort',
     'binance', 'crypto', 'bitcoin', 'btc', 'eth', 'usdt', 'sol', 'doge', 'coinbase', 'kraken', 'bybit', 'okx', 'kucoin',
-    'rewarble', 'paypal', 'skrill', 'neteller', 'payeer', 'advcash', 'perfect money', 'volet', 'payz', 'paysafe\\S*', 'fasapay', 'epay',
+    'paypal', 'skrill', 'neteller', 'payeer', 'advcash', 'perfect money', 'volet', 'payz', 'paysafe\\S*', 'fasapay', 'epay',
     'luxon', 'capitalist', 'bank transfer', 'sepa', 'wise', 'revolut', 'venmo', 'cash app', 'mastercard', 'visa', 'voltpay', 'paysera',
     'safetypay', 'papara', 'dana', 'gopay', 'linkaja', 'ovo', 'shopeepay', 'webmoney', 'western union', 'gift me crypto', 'digizani',
   ].join('|') + ')\\b',

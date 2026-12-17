@@ -7,6 +7,7 @@ import { ProviderRegistry } from './provider-registry.service';
 import { ProviderSetupService } from './provider-setup.service';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { afterDiscount, mapLimit } from './gamesdrop-activation';
+import { BULK_CATEGORIES } from './bulk-catalog.service';
 import { PRICE_WATCH_KEY, readSettings, watchDecision, type PriceWatchSettings } from './price-watch';
 
 export const PRICE_WATCH_LAST_KEY = 'supplier.price_watch.last_run';
@@ -103,7 +104,10 @@ export class PriceWatchService {
       const links = await this.prisma.productProvider.findMany({
         where: {
           providerId: provider.id, isActive: true,
-          product: { deletedAt: null, isActive: true, delivery: DeliveryMode.AUTO_PROVIDER },
+          // الأقسام الكبيرة (آلاف العروض) تُفحص من الكتالوج نفسه في BulkCatalogService، لا واحدًا واحدًا
+          product: {
+            deletedAt: null, isActive: true, delivery: DeliveryMode.AUTO_PROVIDER, NOT: { category: { slug: { in: BULK_CATEGORIES } } },
+          },
         },
         select: {
           id: true, providerSku: true, providerCost: true,

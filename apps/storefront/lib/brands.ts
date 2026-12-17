@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { catalog } from './api';
+import { ApiError, catalog } from './api';
+import { BULK_CATEGORIES, bulkOf } from './bulk';
 import aliases from './brand-aliases.json';
 import { tNow } from './i18n';
 import type { Product } from './types';
@@ -104,16 +105,25 @@ export function groupBrands(products: Product[]): Brand[] {
 }
 
 // The whole active catalog, once per currency per visit: a hundred-odd rows in two pages.
+// الأقسام الكبيرة (مفاتيح الألعاب، بطاقات الدول الأخرى) مستبعدة منه، فلا تُحمَّل آلافها في الذاكرة.
 const cache = new Map<string, Promise<Product[]>>();
 
-async function loadAll(currency: string): Promise<Product[]> {
-  const first = await catalog.products({ limit: 100, page: 1, currency });
+async function loadPages(currency: string, excludeBulk: boolean): Promise<Product[]> {
+  const query = { limit: 100, currency, excludeCategory: excludeBulk ? BULK_CATEGORIES.join(',') : undefined };
+  const first = await catalog.products({ ...query, page: 1 });
   const rest = await Promise.all(
-    Array.from({ length: Math.max(0, first.meta.pages - 1) }, (_, i) =>
-      catalog.products({ limit: 100, page: i + 2, currency }),
-    ),
+    Array.from({ length: Math.max(0, first.meta.pages - 1) }, (_, i) => catalog.products({ ...query, page: i + 2 })),
   );
   return [first, ...rest].flatMap((r) => r.data);
+}
+
+async function loadAll(currency: string): Promise<Product[]> {
+  // خادم أقدم لا يعرف excludeCategory يرفض الطلب (400): نطلب كالسابق ونستبعد الأقسام الكبيرة هنا
+  const products = await loadPages(currency, true).catch((err: unknown) => {
+    if (err instanceof ApiError && err.status === 400) return loadPages(currency, false);
+    throw err;
+  });
+  return products.filter((p) => !bulkOf(p.category?.slug));
 }
 
 export function useCatalog(currency: string) {

@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { cart } from '@/lib/cart';
 import { money } from '@/lib/format';
 import { denominationLabel, type Brand } from '@/lib/brands';
+import { bulkOf } from '@/lib/bulk';
 import { tNow, useLang, useT } from '@/lib/i18n';
 import { sectionOf } from '@/lib/sections';
 import type { GameInput, Product } from '@/lib/types';
@@ -45,10 +46,13 @@ export default function BrandView({
   brand,
   initialId,
   related,
+  standalone = false,
 }: {
   brand: Brand;
   initialId?: string;
   related: Brand[];
+  /** منتج جُلب وحده من خارج الكتالوج المحمَّل (مفتاح لعبة، بطاقة دولة أخرى): لا صفحة علامة له، فيُشارك رابطه ولا يُضاف إلى المفضّلة. */
+  standalone?: boolean;
 }) {
   const router = useRouter();
   const t = useT();
@@ -64,6 +68,7 @@ export default function BrandView({
   // where to find the value, in the page's language (Arabic when no translation)
   const helpOf = (f: GameInput) => (lang === 'fr' ? f.helpFr : lang === 'en' ? f.helpEn : f.helpAr) || f.helpAr;
   const section = sectionOf(brand);
+  const bulk = bulkOf(brand.categorySlug);
   const firstAvailable = brand.products.find((p) => p.inStock !== false) ?? brand.products[0];
   const [selectedId, setSelectedId] = useState(
     brand.products.some((p) => p.id === initialId)
@@ -94,7 +99,10 @@ export default function BrandView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved.list]);
 
-  useEffect(() => pushRecent(brand.key), [brand.key]);
+  // المنتج المنفرد لا يظهر في «شاهدتها مؤخرًا» (ليس في الكتالوج المحمَّل)، فلا يشغل مكانًا فيها
+  useEffect(() => {
+    if (!standalone) pushRecent(brand.key);
+  }, [brand.key, standalone]);
   // for the owner's "most viewed": the title is the Arabic one (French and English visits show another name)
   useEffect(() => {
     report('brand_view', brand.key, lang === 'ar' ? { detail: { title: brand.title } } : undefined);
@@ -201,9 +209,16 @@ export default function BrandView({
           {t('المتجر')}
         </Link>
         <ChevronIcon size={14} />
-        <Link href={`/products?s=${section.id}`} className="hover:text-[rgb(var(--text))]">
-          {t(section.label)}
-        </Link>
+        {/* منتجات الأقسام الكبيرة (مفاتيح الألعاب، بطاقات الدول الأخرى) ليست في أقسام المتجر: مسارها صفحتها */}
+        {bulk ? (
+          <Link href={bulk.path} className="hover:text-[rgb(var(--text))]">
+            {t(bulk.title)}
+          </Link>
+        ) : (
+          <Link href={`/products?s=${section.id}`} className="hover:text-[rgb(var(--text))]">
+            {t(section.label)}
+          </Link>
+        )}
       </nav>
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[320px_minmax(0,1fr)] lg:items-start">
@@ -247,8 +262,11 @@ export default function BrandView({
               <p className="mt-2 hidden text-sm leading-relaxed text-muted sm:block">{product.description}</p>
             )}
             <div className="mt-3 flex items-center gap-2">
-              <FavoriteButton brandKey={brand.key} variant="page" />
-              <ShareButton title={brand.title} path={`/brands/${brand.key}`} />
+              {!standalone && <FavoriteButton brandKey={brand.key} variant="page" />}
+              <ShareButton
+                title={brand.title}
+                path={standalone ? `/products/${encodeURIComponent(product.sku)}` : `/brands/${brand.key}`}
+              />
             </div>
           </div>
         </aside>

@@ -119,6 +119,8 @@ export class QueuesModule implements OnModuleInit {
       [JOBS.TABLE_SIZES, '0 6 * * *'],
       // فحص أسعار المورّد يوميًا 05:43 بتوقيت غرينتش (موريتانيا)، بعيدًا عن المهام الأخرى
       [JOBS.PRICE_WATCH, '43 5 * * *'],
+      // أقسام المورّد الكبيرة (مفاتيح ستيم، بطاقات الدول الأخرى): فحص الأسعار من الكتالوج ودفعة جديدة، يوميًا 02:27
+      [JOBS.BULK_CATALOG, '27 2 * * *'],
     ];
 
     for (const [name, pattern] of schedule) {

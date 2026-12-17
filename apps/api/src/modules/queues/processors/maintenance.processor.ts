@@ -7,6 +7,7 @@ import { OrdersService } from '../../orders/orders.service';
 import { FxService } from '../../fx/fx.service';
 import { ProvidersService } from '../../providers/providers.service';
 import { PriceWatchService } from '../../providers/price-watch.service';
+import { BulkCatalogService } from '../../providers/bulk-catalog.service';
 import { WalletService } from '../../wallet/wallet.service';
 import { IdempotencyService } from '../../../common/idempotency/idempotency.service';
 import { RetentionService } from '../../maintenance/retention.service';
@@ -35,6 +36,7 @@ export class MaintenanceProcessor extends WorkerHost {
     private readonly rollup: RollupService,
     private readonly retention: RetentionService,
     private readonly priceWatch: PriceWatchService,
+    private readonly bulkCatalog: BulkCatalogService,
   ) {
     super();
   }
@@ -92,6 +94,9 @@ export class MaintenanceProcessor extends WorkerHost {
 
       case JOBS.PRICE_WATCH:
         return this.priceWatch.run('schedule');
+
+      case JOBS.BULK_CATALOG:
+        return this.bulkCatalog.run('schedule');
 
       default:
         throw new Error(`Unknown maintenance job "${job.name}"`);
