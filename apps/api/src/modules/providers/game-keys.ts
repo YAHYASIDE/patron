@@ -88,18 +88,57 @@ export function keyNames(o: Pick<CensusOffer, 'offerName' | 'region'>, platform:
 
 export type KeyOffer = { offerId: string; sku: string; cost: number; sell: number; maxCost: number; nameAr: string; nameEn: string; description: string; region: string | null };
 
+/** عناوين ليست لعبة بعينها: مفاتيح عشوائية وصناديق مفاجآت («€100 (full game)»). */
+const RANDOM = /^[€$£]\s?\d|\brandom\b|\bmystery\b|\bsurprise\b|\(full game\)/i;
+/** لعبة لها عرض واحد فقط عند المورّد وسعرها فوق هذا: غالبًا سعر بائع مبالغ فيه لا يشتريه أحد. */
+const LONE_MAX = 25;
+/** عرض أغلى من ثلاثة أضعاف أرخص عرض للعبة نفسها: مبالغ فيه. */
+const OUTLIER = 3;
+const EDITION = /\b(deluxe|gold|ultimate|standard|complete|definitive|premium|digital|special|collector'?s?|edition|bundle|goty|game of the year|season pass|ru\/cis|cis|ru|eu|us|uk|na|row|ar|tr|latam)\b/g;
+
+/** اسم اللعبة دون الطبعة والمنطقة: «Elden Ring Deluxe Edition EU» ← «elden ring». */
+export function baseTitle(offerName: string, platform?: Pick<Platform, 'strip'>): string {
+  return keyTitle(offerName, platform).toLowerCase().replace(EDITION, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+export type KeyStats = Map<string, { count: number; min: number }>;
+
+/** شهرة كل لعبة عند المورّد: عدد عروضها (منصات ومناطق وطبعات) وأرخص سعر لها. */
+export function keysStats(rows: CensusOffer[]): KeyStats {
+  const stats: KeyStats = new Map();
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (seen.has(r.sku) || !isGameKey(r)) continue;
+    seen.add(r.sku);
+    const base = baseTitle(r.offerName, platformOf(r)!);
+    const s = stats.get(base);
+    if (s) { s.count++; s.min = Math.min(s.min, r.price); } else stats.set(base, { count: 1, min: r.price });
+  }
+  return stats;
+}
+
+/** هل يستحق العرض الظهور؟ لا مفاتيح عشوائية، ولا لعبة مجهولة بسعر مرتفع، ولا سعر شاذ. */
+export function keyFits(o: CensusOffer, stats: KeyStats): boolean {
+  const platform = platformOf(o);
+  if (!platform || RANDOM.test(keyTitle(o.offerName, platform))) return false;
+  const s = stats.get(baseTitle(o.offerName, platform));
+  if (!s) return false;
+  return (s.count >= 2 || o.price <= LONE_MAX) && o.price <= s.min * OUTLIER;
+}
+
 /**
- * المفاتيح التي تُضاف الآن: غير المضافة من قبل (ولو حُذفت)، الأغلى أولًا (الألعاب المعروفة
- * غالبًا)، وعرض واحد لكل لعبة ومنطقة (الأرخص).
+ * المفاتيح التي تُضاف الآن: غير المضافة من قبل (ولو حُذفت)، الألعاب الأشهر أولًا (أكثرها عروضًا عند
+ * المورّد) ثم الأغلى، وعرض واحد لكل لعبة ومنطقة (الأرخص). المجهول الغالي والعشوائي لا يُضاف.
  */
 export function keysPlan(rows: CensusOffer[], taken: ReadonlySet<string>, max: number) {
+  const stats = keysStats(rows);
   const best = new Map<string, CensusOffer>();
   const seen = new Set<string>();
   let total = 0;
   for (const r of rows) {
     if (seen.has(r.sku)) continue;
     seen.add(r.sku);
-    if (!isGameKey(r)) continue;
+    if (!isGameKey(r) || !keyFits(r, stats)) continue;
     total++;
     if (taken.has(r.sku)) continue;
     const platform = platformOf(r)!;
@@ -107,7 +146,8 @@ export function keysPlan(rows: CensusOffer[], taken: ReadonlySet<string>, max: n
     const cur = best.get(k);
     if (!cur || r.price < cur.price) best.set(k, r);
   }
-  const ordered = [...best.values()].sort((a, b) => b.price - a.price || a.offerName.localeCompare(b.offerName));
+  const fame = (r: CensusOffer) => stats.get(baseTitle(r.offerName, platformOf(r)!))?.count ?? 0;
+  const ordered = [...best.values()].sort((a, b) => fame(b) - fame(a) || b.price - a.price || a.offerName.localeCompare(b.offerName));
   const picked: KeyOffer[] = ordered.slice(0, Math.max(0, max)).map((r) => {
     const sell = floorPrice(r.price);
     const platform = platformOf(r)!;
@@ -117,6 +157,20 @@ export function keysPlan(rows: CensusOffer[], taken: ReadonlySet<string>, max: n
     };
   });
   return { offers: picked, total, remaining: ordered.length - picked.length };
+}
+
+/**
+ * مفاتيح أُضيفت قبل فحص الجودة ولا تستحق الظهور (مجهولة غالية، عشوائية، سعر شاذ): تُخفى ولا تُحذف،
+ * ولا يعيدها فحص الأسعار. ما أخفاه المالك بنفسه لا يُلمس.
+ */
+export function keysPrune(rows: CensusOffer[], links: KeyLink[]): string[] {
+  const stats = keysStats(rows);
+  const now = new Map<string, CensusOffer>();
+  for (const r of rows) if (!now.has(r.sku)) now.set(r.sku, r);
+  return links.filter((l) => {
+    const o = now.get(l.providerSku);
+    return (l.isActive || l.pausedByUs) && !!o && isGameKey(o) && !keyFits(o, stats);
+  }).map((l) => l.productId);
 }
 
 /** pausedByUs: أوقفه هذا الفحص (metadata.keyPaused)، فيعيده؛ ما أخفاه المالك يبقى مخفيًا. */

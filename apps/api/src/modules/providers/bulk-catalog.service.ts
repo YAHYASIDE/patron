@@ -5,8 +5,9 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { artUrl } from '../../bootstrap/catalog-pack';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { CatalogCensusService, CATEGORIES } from './catalog-census.service';
+import type { CensusOffer } from './catalog-census';
 import { INTL_CATEGORY, INTL_PER_DAY, intlPlan } from './intl-cards';
-import { KEY_SKU_PREFIX, KEYS_CATEGORY, KEYS_PER_DAY, keysPlan, keysPriceCheck } from './game-keys';
+import { KEY_SKU_PREFIX, KEYS_CATEGORY, KEYS_PER_DAY, keysPlan, keysPriceCheck, keysPrune } from './game-keys';
 
 export const BULK_KEY = 'supplier.bulk_catalog';
 /** أقسام آلاف المنتجات: تُفحص أسعارها من الكتالوج يوميًا، ولا يحمّلها المتجر كاملة. */
@@ -17,6 +18,8 @@ const ALL_PAGES = 150;
 const CHUNK = 500;
 /** لا يعمل مرتين في أقل من هذا (إعادة تشغيل الخدمة + المهمة اليومية). */
 const MIN_GAP_MS = 20 * 3600_000;
+/** أول فحص لجودة المفاتيح (يُخفي ما أُضيف قبله دون انتظار التشغيل اليومي). */
+const QUALITY_KEY = 'supplier.keys_quality.v1';
 
 type NewProduct = {
   offerId: string; sku: string; nameAr: string; nameEn: string; description: string; imageUrl: string | null;
@@ -56,9 +59,14 @@ export class BulkCatalogService implements OnApplicationBootstrap {
       const at = (last?.value as { at?: string } | null)?.at;
       if (at && Date.now() - Date.parse(at) < MIN_GAP_MS) {
         // فحص جديد للعلامات لا ينتظر التشغيل التالي: قراءة واحدة للفحص وحده
-        if (await this.census.hasPendingChecks()) {
+        // وكذلك فحص جودة المفاتيح أول مرة: لا تبقى المفاتيح المجهولة الغالية ظاهرة يومًا كاملًا
+        const quality = !(await this.prisma.systemSetting.findUnique({ where: { key: QUALITY_KEY } }));
+        if (quality || (await this.census.hasPendingChecks())) {
           const read = await this.census.readCatalog([...CATEGORIES, null], ALL_PAGES);
-          if (read) await this.census.brandChecks(read.provider.id, read.unique);
+          if (read) {
+            await this.census.brandChecks(read.provider.id, read.unique);
+            if (quality) await this.pruneKeys(read.provider.id, read.unique);
+          }
         }
         return { skipped: 'recent' as const };
       }
@@ -77,14 +85,9 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     await this.census.brandChecks(provider.id, unique).catch((e) => this.log.warn(`brand checks failed: ${(e as Error).message}`));
 
     // 1) أسعار ما أُضيف في الأقسام الكبيرة
-    const links = await this.prisma.productProvider.findMany({
-      where: { providerId: provider.id, product: { deletedAt: null, category: { slug: { in: BULK_CATEGORIES } } } },
-      select: { productId: true, providerSku: true, providerCost: true, product: { select: { isActive: true, metadata: true } } },
-    });
-    const check = keysPriceCheck(unique, links.map((l) => ({
-      productId: l.productId, providerSku: l.providerSku, maxCost: Number(l.providerCost), isActive: l.product.isActive,
-      pausedByUs: !!(l.product.metadata as { keyPaused?: unknown } | null)?.keyPaused,
-    })));
+    const { keyLinks, pruned } = await this.pruneKeys(provider.id, unique);
+    const prunedSet = new Set(pruned);
+    const check = keysPriceCheck(unique, keyLinks.filter((l) => !prunedSet.has(l.productId)));
     for (let i = 0; i < check.pause.length; i += CHUNK) {
       const ids = check.pause.slice(i, i + CHUNK);
       await this.prisma.$executeRaw`
@@ -125,7 +128,7 @@ export class BulkCatalogService implements OnApplicationBootstrap {
       at, source,
       keys: { created: keysCreated, total: keys.total, remaining: keys.remaining },
       intl: { created: intlCreated, total: intl.total, remaining: intl.remaining },
-      paused: check.pause.length, resumed: check.resume.length, checked: links.length,
+      paused: check.pause.length, resumed: check.resume.length, pruned: pruned.length, checked: keyLinks.length,
     };
     await this.prisma.systemSetting.upsert({
       where: { key: BULK_KEY },
@@ -136,16 +139,17 @@ export class BulkCatalogService implements OnApplicationBootstrap {
       data: { userId: null, action: 'providers.bulk_catalog', entityType: 'Provider', entityId: provider.id, after: summary as Prisma.InputJsonValue },
     });
     const created = keysCreated + intlCreated;
-    if (created || check.pause.length) {
+    if (created || check.pause.length || pruned.length) {
       const remaining = keys.remaining + intl.remaining;
       await this.staff.notify({
         type: 'supplier.bulk_catalog',
         priority: 'NORMAL',
-        title: created ? `أُضيف ${created} منتجًا من المورّد (مفاتيح الألعاب وبطاقات الدول الأخرى)` : `أُوقف ${check.pause.length} منتجًا من المورّد`,
+        title: created ? `أُضيف ${created} منتجًا من المورّد (مفاتيح الألعاب وبطاقات الدول الأخرى)` : `أُوقف أو أُخفي ${check.pause.length + pruned.length} منتجًا من المورّد`,
         body:
           (created ? `مفاتيح الألعاب: ${keysCreated}، بطاقات الدول الأخرى: ${intlCreated}. ظاهرة وتُشترى تلقائيًا بعد الدفع، بسعر المورّد + 10%. ` : '') +
           (remaining ? `بقي ${remaining} تُضاف في الأيام التالية. ` : '') +
-          (check.pause.length ? `أُوقف ${check.pause.length} منتجًا نفد أو غلا سعره عند المورّد، ويعود وحده إن رجع.` : ''),
+          (check.pause.length ? `أُوقف ${check.pause.length} منتجًا نفد أو غلا سعره عند المورّد، ويعود وحده إن رجع. ` : '') +
+          (pruned.length ? `أُخفي ${pruned.length} مفتاحًا لألعاب مجهولة بأسعار مبالغ فيها.` : ''),
         link: '/products',
         dedupeKey: `supplier.bulk_catalog:${at.slice(0, 10)}`,
         data: summary as Prisma.InputJsonValue,
@@ -153,6 +157,36 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     }
     this.log.log(`bulk catalog ${JSON.stringify(summary)}`);
     return summary;
+  }
+
+  /**
+   * روابط الأقسام الكبيرة، مع إخفاء المفاتيح التي لا تستحق الظهور (مجهولة غالية أو عشوائية أو بسعر شاذ)
+   * بعلامة keyPruned: لا تُحذف، ولا يعيدها فحص الأسعار.
+   */
+  private async pruneKeys(providerId: string, unique: CensusOffer[]) {
+    const links = await this.prisma.productProvider.findMany({
+      where: { providerId, product: { deletedAt: null, category: { slug: { in: BULK_CATEGORIES } } } },
+      select: { productId: true, providerSku: true, providerCost: true, product: { select: { isActive: true, metadata: true } } },
+    });
+    const keyLinks = links.map((l) => ({
+      productId: l.productId, providerSku: l.providerSku, maxCost: Number(l.providerCost), isActive: l.product.isActive,
+      pausedByUs: !!(l.product.metadata as { keyPaused?: unknown } | null)?.keyPaused,
+    }));
+    const pruned = keysPrune(unique, keyLinks);
+    for (let i = 0; i < pruned.length; i += CHUNK) {
+      const ids = pruned.slice(i, i + CHUNK);
+      await this.prisma.$executeRaw`
+        UPDATE products SET "isActive" = false, metadata = (COALESCE(metadata, '{}'::jsonb) - 'keyPaused') || '{"keyPruned": true}'::jsonb, "updatedAt" = now()
+        WHERE id = ANY(${ids}::uuid[])`;
+    }
+    const value = { at: new Date().toISOString(), pruned: pruned.length } as Prisma.InputJsonValue;
+    await this.prisma.systemSetting.upsert({
+      where: { key: QUALITY_KEY },
+      create: { key: QUALITY_KEY, group: 'providers', value, description: 'إخفاء مفاتيح الألعاب المجهولة الغالية' },
+      update: { value },
+    });
+    if (pruned.length) this.log.log(`keys pruned ${pruned.length}`);
+    return { keyLinks, pruned };
   }
 
   /** يكتب المنتجات وروابطها بالمورّد بالجملة، 500 في كل معاملة. */
