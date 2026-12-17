@@ -29,15 +29,14 @@ const WIDTHS = [320, 390, 1280];
 const LANGS = ['ar', 'fr'];
 const PAGES = ['/', '/products', '/brands/g-pubg-mobile', '/brands/g-usdt-binance', '/login', '/cart', '/help', '/terms'];
 const PWA_FILES = ['/manifest.webmanifest', '/sw.js', '/offline.html', '/icons/icon-192.png'];
+// موريتانيا وحدها (17 ديسمبر 2026): أربع وسائل مفعّلة، والباقي مجمّد حتى يقرّر المالك
 const MANUAL_METHODS = {
   Bankily: null,
   Masrvi: null,
   Sedad: null,
-  Klic: null,
-  'BIM Bank': null,
-  Nita: '22227268',
-  'Orange Money': '74646158',
+  Click: null,
 };
+const FROZEN_METHODS = ['Klic', 'BIM Bank', 'Nita', 'Orange Money'];
 
 const log = (...a) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...a);
 
@@ -137,6 +136,13 @@ log('API checks');
           detail: `expected ${number}, got ${JSON.stringify(a.accountNumber)}`,
         });
       }
+    }
+    for (const method of FROZEN_METHODS) {
+      ok(!accounts.some((x) => x.method === method), {
+        ar: `وسيلة الدفع المجمّدة ${method} تظهر للزبائن`,
+        en: `Frozen payment method ${method} is shown to customers`,
+        page,
+      });
     }
     const empty = accounts.filter((a) => a.enabled !== false && !String(a.accountNumber ?? '').trim());
     ok(empty.length === 0, {
