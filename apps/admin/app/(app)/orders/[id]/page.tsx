@@ -148,6 +148,17 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  // ما دام المورّد يعمل على بند، تُحدَّث الصفحة وحدها كل 10 ثوانٍ حتى يُسلَّم أو يفشل
+  const supplierWorking =
+    !!order &&
+    DELIVERABLE_ORDER.includes(order.status) &&
+    order.items.some((it) => it.product?.delivery === 'AUTO_PROVIDER' && ['PENDING', 'PROCESSING'].includes(it.status));
+  useEffect(() => {
+    if (!supplierWorking) return;
+    const t = setInterval(() => reload(), 10_000);
+    return () => clearInterval(t);
+  }, [supplierWorking, reload]);
+
   async function act(key: string, fn: () => Promise<unknown>) {
     setBusy(key);
     setActionError(null);
@@ -718,6 +729,9 @@ function ItemCard({
     .map((v) => v.trim())
     .filter(Boolean);
   const manual = item.product?.delivery === 'MANUAL';
+  // بند تلقائي قيد الشراء: لا يُعرض التسليم اليدوي إلا إن طلبه المالك صراحة
+  const supplierBusy = orderPaid && item.product?.delivery === 'AUTO_PROVIDER' && ['PENDING', 'PROCESSING'].includes(item.status);
+  const [manualAnyway, setManualAnyway] = useState(false);
 
   return (
     <section className="surface rounded-2xl p-5 shadow-card">
@@ -750,7 +764,8 @@ function ItemCard({
 
       {orderPaid && item.product?.delivery === 'AUTO_PROVIDER' && item.status === 'PROCESSING' && (
         <p className="mt-3 rounded-xl bg-teal/10 px-3.5 py-3 text-sm text-teal">
-          يُشترى تلقائيًا من المورّد الآن… حدّث الصفحة بعد لحظات. لا تسلّمه يدويًا إلا إذا ظهر «فشل».
+          يُشترى تلقائيًا من المورّد الآن، ولا تحتاج أن تفعل شيئًا. تتحدّث هذه الصفحة وحدها، ويُسلَّم للزبون فور تأكيد
+          المورّد.
         </p>
       )}
 
@@ -822,7 +837,17 @@ function ItemCard({
         </button>
       )}
 
-      {canDeliver && (
+      {canDeliver && supplierBusy && !manualAnyway && (
+        <button
+          type="button"
+          onClick={() => setManualAnyway(true)}
+          className="mt-3 text-xs font-semibold text-muted underline underline-offset-4"
+        >
+          تأخّر المورّد كثيرًا؟ سلّمه يدويًا بدلًا منه
+        </button>
+      )}
+
+      {canDeliver && (!supplierBusy || manualAnyway) && (
         <div className="mt-4 flex flex-col gap-2.5 border-t border-[rgb(var(--line))] pt-4">
           <label className="text-sm font-semibold">
             {type === 'code'
