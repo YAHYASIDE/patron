@@ -9,8 +9,9 @@ real Chromium. It is plain Node + Playwright (no test runner) and has its own
 1. **Wakes the services** (Render free tier sleeps after 15 idle minutes): polls
    API `/health/ready`, store `/` and dashboard `/login` until 200, up to 4 min.
 2. **API**: `/catalog/rates` has MRU, XOF, DZD and EUR > 0; `/catalog/stats`
-   answers; `/payments/manual-accounts` lists Bankily, Masrvi, Sedad, Klic,
-   BIM Bank, Nita (22227268) and Orange Money (74646158), and no enabled account
+   answers; `/payments/manual-accounts` lists Bankily, Masrvi, Sedad and Click
+   (Mauritania only), does not list the frozen Klic, BIM Bank, Nita or Orange
+   Money, and no enabled account
    has an empty number; `/catalog/banners` is an array; `/catalog/games` has at
    least 20 brands.
 3. **Store pages** as a guest, at 320, 390 and 1280 px, in Arabic and French:
