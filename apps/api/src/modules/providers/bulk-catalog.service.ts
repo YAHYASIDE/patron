@@ -6,7 +6,7 @@ import { artUrl } from '../../bootstrap/catalog-pack';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { CatalogCensusService, CATEGORIES } from './catalog-census.service';
 import type { CensusOffer } from './catalog-census';
-import { INTL_CATEGORY, INTL_PER_DAY, intlPlan } from './intl-cards';
+import { cardBrand, INTL_CATEGORY, INTL_PER_DAY, intlPlan } from './intl-cards';
 import { KEY_SKU_PREFIX, KEYS_CATEGORY, KEYS_PER_DAY, keysPlan, keysPriceCheck, keysPrune } from './game-keys';
 
 export const BULK_KEY = 'supplier.bulk_catalog';
@@ -20,6 +20,8 @@ const CHUNK = 500;
 const MIN_GAP_MS = 20 * 3600_000;
 /** أول فحص لجودة المفاتيح (يُخفي ما أُضيف قبله دون انتظار التشغيل اليومي). */
 const QUALITY_KEY = 'supplier.keys_quality.v1';
+/** أول تجميع لبطاقات الدول الأخرى تحت علاماتها (metadata.cardBrand) لما أُضيف قبله. */
+const CARD_BRANDS_KEY = 'supplier.card_brands.v1';
 
 type NewProduct = {
   offerId: string; sku: string; nameAr: string; nameEn: string; description: string; imageUrl: string | null;
@@ -60,12 +62,15 @@ export class BulkCatalogService implements OnApplicationBootstrap {
       if (at && Date.now() - Date.parse(at) < MIN_GAP_MS) {
         // فحص جديد للعلامات لا ينتظر التشغيل التالي: قراءة واحدة للفحص وحده
         // وكذلك فحص جودة المفاتيح أول مرة: لا تبقى المفاتيح المجهولة الغالية ظاهرة يومًا كاملًا
+        // وتجميع البطاقات تحت علاماتها أول مرة
         const quality = !(await this.prisma.systemSetting.findUnique({ where: { key: QUALITY_KEY } }));
-        if (quality || (await this.census.hasPendingChecks())) {
+        const brands = !(await this.prisma.systemSetting.findUnique({ where: { key: CARD_BRANDS_KEY } }));
+        if (quality || brands || (await this.census.hasPendingChecks())) {
           const read = await this.census.readCatalog([...CATEGORIES, null], ALL_PAGES);
           if (read) {
             await this.census.brandChecks(read.provider.id, read.unique);
             if (quality) await this.pruneKeys(read.provider.id, read.unique);
+            if (brands) await this.brandCards(read.provider.id, read.unique);
           }
         }
         return { skipped: 'recent' as const };
@@ -121,8 +126,10 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     const intlCreated = await this.create(provider.id, INTL_CATEGORY, intl.offers.map((o) => ({
       offerId: o.offerId, sku: 'GD-' + o.offerId, nameAr: o.nameAr, nameEn: o.nameEn, description: o.description,
       imageUrl: o.brandSlug ? artUrl(`sup-${o.brandSlug}`) : null, type: ProductType.GIFT_CARD,
-      cost: o.cost, sell: o.sell, maxCost: o.maxCost, metadata: { gamesdropImport: { region: o.region, intl: true, at } },
+      cost: o.cost, sell: o.sell, maxCost: o.maxCost, metadata: { gamesdropImport: { region: o.region, intl: true, at }, cardBrand: o.brand },
     })));
+
+    await this.brandCards(provider.id, unique);
 
     const summary = {
       at, source,
@@ -187,6 +194,41 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     });
     if (pruned.length) this.log.log(`keys pruned ${pruned.length}`);
     return { keyLinks, pruned };
+  }
+
+  /**
+   * بطاقات الدول الأخرى بلا علامة (أُضيفت قبل التجميع): تُعطى metadata.cardBrand من اسم المورّد،
+   * فتظهر في صفحة البطاقات تحت علامتها (أديداس، نتفليكس…) بدل آلاف الأسطر المتكررة.
+   */
+  private async brandCards(providerId: string, unique: CensusOffer[]) {
+    const links = await this.prisma.productProvider.findMany({
+      where: {
+        providerId,
+        product: { deletedAt: null, category: { slug: INTL_CATEGORY.slug }, NOT: { metadata: { path: ['cardBrand'], not: Prisma.AnyNull } } },
+      },
+      select: { productId: true, providerSku: true },
+    });
+    const bySku = new Map<string, CensusOffer>();
+    for (const r of unique) if (!bySku.has(r.sku)) bySku.set(r.sku, r);
+    const rows = links.flatMap((l) => {
+      const o = bySku.get(l.providerSku);
+      return o ? [{ id: l.productId, brand: JSON.stringify(cardBrand(o)) }] : [];
+    });
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const chunk = rows.slice(i, i + CHUNK);
+      await this.prisma.$executeRaw`
+        UPDATE products p SET metadata = COALESCE(p.metadata, '{}'::jsonb) || jsonb_build_object('cardBrand', v.brand::jsonb), "updatedAt" = now()
+        FROM unnest(${chunk.map((r) => r.id)}::uuid[], ${chunk.map((r) => r.brand)}::text[]) AS v(id, brand)
+        WHERE p.id = v.id`;
+    }
+    const value = { at: new Date().toISOString(), branded: rows.length } as Prisma.InputJsonValue;
+    await this.prisma.systemSetting.upsert({
+      where: { key: CARD_BRANDS_KEY },
+      create: { key: CARD_BRANDS_KEY, group: 'providers', value, description: 'تجميع بطاقات الدول الأخرى تحت علاماتها' },
+      update: { value },
+    });
+    if (rows.length) this.log.log(`card brands ${rows.length}`);
+    return rows.length;
   }
 
   /** يكتب المنتجات وروابطها بالمورّد بالجملة، 500 في كل معاملة. */

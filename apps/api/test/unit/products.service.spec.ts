@@ -82,6 +82,13 @@ describe('ProductsService', () => {
       expect(prisma.product.findMany.mock.calls[1][0].where).toMatchObject({ NOT: { category: { slug: { in: ['pc-keys', 'intl-cards'] } } } });
     });
 
+    it('the cards of one brand (every value and country of Adidas), by name then price', async () => {
+      await service.findAllPublic(query({ category: 'intl-cards', brand: 'adidas' }));
+      const args = prisma.product.findMany.mock.calls[0][0];
+      expect(args.where).toMatchObject({ metadata: { path: ['cardBrand', 'key'], equals: 'adidas' } });
+      expect(args.orderBy).toEqual([{ nameAr: 'asc' }, { sellPrice: 'asc' }]);
+    });
+
     it('strips cost, prices the page and reports stock', async () => {
       prisma.product.findMany.mockResolvedValue([product({ selfDelivery: false })]);
       // a MANUAL product linked to an active supplier
