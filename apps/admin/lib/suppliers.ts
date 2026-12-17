@@ -68,14 +68,31 @@ export type GamesDropDraftPreview = {
 };
 
 export type ActivationStatus =
-  | 'already' | 'ready' | 'price_rose' | 'below_cost' | 'not_found' | 'out_of_stock' | 'blocked' | 'currency' | 'error';
+  | 'already' | 'ready' | 'raise' | 'price_rose' | 'below_cost' | 'not_found' | 'out_of_stock' | 'blocked' | 'currency' | 'error';
 
 export type ActivationPlan = {
   counts: Partial<Record<ActivationStatus, number>>;
   items: Array<{
     linkId: string; productId: string; sku: string; name: string; visible: boolean; offerId: string;
     maxCost: number; price: number | null; lowestSellUsd: number; status: ActivationStatus; detail: string | null;
+    /** عند «raise»: سعر البيع الجديد بالدولار وأقصى تكلفة، والأسعار الثابتة التي ستُرفع. */
+    raise: { sellPrice: number; maxCost: number; fixed: Array<{ currencyCode: string; from: number; to: number }> } | null;
   }>;
+};
+
+export type PriceWatchChange = {
+  sku: string; name: string; productId: string; action: 'rose' | 'frozen' | 'limit_raised';
+  from: number | null; to: number; sellUsd: number; marginPercent: number;
+};
+export type PriceWatchState = {
+  enabled: boolean;
+  minMarginPercent: number;
+  running: boolean;
+  lastRun: null | {
+    at: string; finishedAt: string; trigger: 'schedule' | 'manual'; minMarginPercent: number;
+    checked: number; ok: number; rose: number; frozen: number; limitRaised: number; unavailable: number; errors: number;
+    changes: PriceWatchChange[];
+  };
 };
 
 export const suppliers = {
@@ -96,9 +113,12 @@ export const suppliers = {
     api.post<{ created: number }>(`/admin/providers/${id}/draft-import`, { brand, fingerprint }),
   activationPlan: (id: string) => api.get<ActivationPlan>(`/admin/providers/${id}/activate-available`),
   activateAvailable: (id: string, linkIds: string[]) =>
-    api.post<{ activated: number; skipped: Array<{ sku: string; name: string; status: ActivationStatus }> }>(
+    api.post<{ activated: number; raised: number; skipped: Array<{ sku: string; name: string; status: ActivationStatus }> }>(
       `/admin/providers/${id}/activate-available`, { linkIds },
     ),
+  priceWatch: () => api.get<PriceWatchState>('/admin/providers/price-watch'),
+  savePriceWatch: (body: { enabled: boolean; minMarginPercent: number }) => api.put<PriceWatchState>('/admin/providers/price-watch', body),
+  runPriceWatch: () => api.post<{ started: boolean; running: boolean }>('/admin/providers/price-watch/run'),
   links: (id: string) => api.get<SupplierLink[]>(`/admin/providers/${id}/links`),
   link: (id: string, body: { productId: string; providerSku: string; providerCost: number }) =>
     api.post<SupplierLink>(`/admin/providers/${id}/links`, body),

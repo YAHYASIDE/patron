@@ -236,27 +236,34 @@ describe('ProviderSetupService', () => {
         link('link-2'), // سعر المورّد فوق أقصى تكلفة
         link('link-3'), // نفد
         link('link-4', { isActive: true }, { isActive: true, delivery: 'AUTO_PROVIDER' }), // مفعّل من قبل
-        link('link-5', {}, { prices: [{ currencyCode: 'MRU', sellPrice: '30' }] }), // سعره بالأوقية لا يغطي التكلفة
+        link('link-5', {}, { prices: [{ id: 'price-5', currencyCode: 'MRU', sellPrice: '30' }] }), // سعره بالأوقية لا يغطي التكلفة
       ];
       prisma.productProvider.findMany = jest.fn((q: { where: { id?: { in: string[] } } }) =>
         Promise.resolve(q.where.id ? all.filter((l) => q.where.id!.in.includes(l.id)) : all));
       prisma.fxRate = { findMany: jest.fn().mockResolvedValue([{ quoteCurrency: 'MRU', rate: new Prisma.Decimal(39.8) }]) };
+      prisma.currency = { findMany: jest.fn().mockResolvedValue([{ code: 'MRU', decimals: 2, roundingStep: new Prisma.Decimal(1) }]) };
+      prisma.productPrice = { update: jest.fn() };
       service.retryDelaysMs = [0, 0];
     });
 
     it('checks each link at today\'s supplier price without buying, and says why each one is not ready', async () => {
       const plan = await service.activationPlan('prov-1');
       expect(Object.fromEntries(plan.items.map((i) => [i.linkId, i.status]))).toEqual({
-        'link-1': 'ready', 'link-2': 'price_rose', 'link-3': 'out_of_stock', 'link-4': 'already', 'link-5': 'below_cost',
+        'link-1': 'ready', 'link-2': 'raise', 'link-3': 'out_of_stock', 'link-4': 'already', 'link-5': 'raise',
       });
-      expect(plan.counts).toEqual({ ready: 1, price_rose: 1, out_of_stock: 1, already: 1, below_cost: 1 });
+      expect(plan.counts).toEqual({ ready: 1, raise: 2, out_of_stock: 1, already: 1 });
+      // الأسعار التي سيضعها التفعيل تظهر للمالك قبل التأكيد
+      expect(plan.items.find((i) => i.linkId === 'link-2')?.raise).toEqual({ sellPrice: 1.32, maxCost: 1.24, fixed: [] });
+      expect(plan.items.find((i) => i.linkId === 'link-5')?.raise).toEqual({
+        sellPrice: 1.1, maxCost: 1.03, fixed: [{ id: 'price-5', currencyCode: 'MRU', from: 30, to: 44 }],
+      });
       expect(adapter.quoteOffer).toHaveBeenCalledTimes(4); // المفعّل من قبل لا يُسأل عنه
       expect(prisma.productProvider.update).not.toHaveBeenCalled();
       expect(prisma.product.update).not.toHaveBeenCalled();
     });
 
     it('shows and switches on only the ready ones, with an audit entry', async () => {
-      expect(await service.activateAvailable('prov-1', ['link-1'], 'owner')).toEqual({ activated: 1, skipped: [] });
+      expect(await service.activateAvailable('prov-1', ['link-1'], 'owner')).toEqual({ activated: 1, raised: 0, skipped: [] });
       expect(prisma.productProvider.findMany).toHaveBeenCalledWith(expect.objectContaining({
         where: expect.objectContaining({ id: { in: ['link-1'] } }),
       }));
@@ -264,15 +271,42 @@ describe('ProviderSetupService', () => {
       expect(prisma.productProvider.update).toHaveBeenCalledWith({ where: { id: 'link-1' }, data: { isActive: true } });
       expect(prisma.product.update).toHaveBeenCalledWith({ where: { id: 'p-link-1' }, data: { delivery: 'AUTO_PROVIDER', isActive: true } });
       expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
-        data: expect.objectContaining({ action: 'providers.activate_available', after: { activated: 1, skus: ['SKU-link-1'], skipped: 0 } }),
+        data: expect.objectContaining({ action: 'providers.activate_available', after: { activated: 1, skus: ['SKU-link-1'], skipped: 0, raised: [] } }),
       }));
     });
 
-    it('a product whose price rose since the check is left off and reported, the rest still switch on', async () => {
+    it('a supplier price above the most we pay raises our price (never lowers it), then switches it on', async () => {
       const res = await service.activateAvailable('prov-1', ['link-1', 'link-2', 'link-3'], 'owner');
-      expect(res.activated).toBe(1);
-      expect(res.skipped.map((x) => x.status)).toEqual(['price_rose', 'out_of_stock']);
-      expect(prisma.productProvider.update).toHaveBeenCalledTimes(1);
+      expect(res).toMatchObject({ activated: 2, raised: 1 });
+      expect(res.skipped.map((x) => x.status)).toEqual(['out_of_stock']);
+      expect(prisma.productProvider.update).toHaveBeenCalledWith({ where: { id: 'link-2' }, data: { isActive: true, providerCost: 1.24 } });
+      expect(prisma.product.update).toHaveBeenCalledWith({
+        where: { id: 'p-link-2' }, data: { delivery: 'AUTO_PROVIDER', isActive: true, sellPrice: 1.32, costPrice: 1.2 },
+      });
+    });
+
+    it('a fixed ouguiya price that no longer covers the supplier is raised to the same 10% floor', async () => {
+      await service.activateAvailable('prov-1', ['link-5'], 'owner');
+      expect(prisma.productPrice.update).toHaveBeenCalledWith({ where: { id: 'price-5' }, data: { sellPrice: 44 } });
+    });
+
+    it('a jump of more than three times our price is not raised automatically: the owner reviews it', async () => {
+      adapter.quoteOffer.mockImplementation(() => Promise.resolve({ ok: true, price: 5, currency: 'USD' }));
+      const res = await service.activateAvailable('prov-1', ['link-1'], 'owner');
+      expect(res).toMatchObject({ activated: 0, skipped: [{ status: 'price_rose' }] });
+      expect(prisma.product.update).not.toHaveBeenCalled();
+    });
+
+    it('activation lifts the daily watch freeze and closes its notice', async () => {
+      const staff = { resolve: jest.fn() };
+      service = new ProviderSetupService(prisma, registry, crypto, engine, staff as any);
+      service.retryDelaysMs = [0, 0];
+      prisma.product.findUnique.mockResolvedValue({ metadata: { autoFrozen: { at: 'x' }, keep: 1 } });
+      await service.activateAvailable('prov-1', ['link-1'], 'owner');
+      expect(prisma.product.update).toHaveBeenCalledWith({
+        where: { id: 'p-link-1' }, data: { delivery: 'AUTO_PROVIDER', isActive: true, metadata: { keep: 1 } },
+      });
+      expect(staff.resolve).toHaveBeenCalledWith('supplier.product_frozen:p-link-1');
     });
 
     it('nothing ready: no write at all', async () => {

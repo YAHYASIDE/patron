@@ -29,6 +29,8 @@ export const JOBS = {
   ROLLUP_DAILY: 'rollup-daily',
   RETENTION: 'retention',
   TABLE_SIZES: 'table-sizes',
+  // مرة في اليوم: فحص أسعار المورّد، تنبيه عند الغلاء وتجميد ما ضعف ربحه
+  PRICE_WATCH: 'price-watch',
 } as const;
 
 /**

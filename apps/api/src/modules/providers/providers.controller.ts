@@ -1,12 +1,13 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 
 import { ProvidersService } from './providers.service';
 import { ProviderEngine } from './provider-engine.service';
 import { ProviderSetupService } from './provider-setup.service';
+import { PriceWatchService } from './price-watch.service';
 import { OrdersService } from '../orders/orders.service';
 import {
-  AutoDeliveryDto, CatalogQueryDto, ConnectProviderDto, LinkProductDto, ProviderLimitsDto, SaveGamesDropDraftsDto, DraftBrandQueryDto, ActivateAvailableDto,
+  AutoDeliveryDto, CatalogQueryDto, ConnectProviderDto, LinkProductDto, ProviderLimitsDto, SaveGamesDropDraftsDto, DraftBrandQueryDto, ActivateAvailableDto, PriceWatchDto,
 } from './dto/provider-setup.dto';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -20,6 +21,7 @@ export class ProvidersController {
     private engine: ProviderEngine,
     private setup: ProviderSetupService,
     private orders: OrdersService,
+    private priceWatch: PriceWatchService,
   ) {}
 
   @RequirePermissions('providers.read') @Get()
@@ -114,6 +116,23 @@ export class ProvidersController {
   @RequirePermissions('providers.write', 'catalog.write') @HttpCode(200) @Post(':id/activate-available')
   activateAvailable(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ActivateAvailableDto, @CurrentUser('id') actorId: string) {
     return this.setup.activateAvailable(id, dto.linkIds, actorId);
+  }
+
+  /** الفحص اليومي لأسعار المورّد: إعداداته ونتيجة آخر فحص. */
+  @RequirePermissions('providers.read') @Get('price-watch')
+  priceWatchState() {
+    return this.priceWatch.state();
+  }
+
+  @RequirePermissions('providers.write') @Put('price-watch')
+  savePriceWatch(@Body() dto: PriceWatchDto, @CurrentUser('id') actorId: string) {
+    return this.priceWatch.save({ enabled: dto.enabled, minMarginPercent: dto.minMarginPercent }, actorId);
+  }
+
+  /** «افحص الآن»: يبدأ في الخلفية (قراءة فقط عند المورّد؛ قد يُجمّد منتجات ربحها ضعيف). */
+  @RequirePermissions('providers.write', 'catalog.write') @HttpCode(202) @Post('price-watch/run')
+  runPriceWatch(@CurrentUser('id') actorId: string) {
+    return this.priceWatch.start(actorId);
   }
 
   /** The supplier's documented test purchase (GamesDrop offer 999): no real stock, no real money. */

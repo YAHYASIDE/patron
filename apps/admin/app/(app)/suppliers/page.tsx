@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Notice from '@/components/Notice';
+import { useFetch } from '@/lib/hooks';
 import { Chip, ConfirmDialog, Empty, Sheet, Skeleton } from '@/components/IntelBits';
 import {
-  money, suppliers, type ActivationPlan, type ActivationStatus, type CatalogOffer, type DraftBrand, type GamesDropDraftPreview, type ProductHit, type SupplierLink, type SupplierStatus,
+  money, suppliers, type ActivationPlan, type ActivationStatus, type PriceWatchChange, type PriceWatchState, type CatalogOffer, type DraftBrand, type GamesDropDraftPreview, type ProductHit, type SupplierLink, type SupplierStatus,
 } from '@/lib/suppliers';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'حدث خطأ. حاول مجددا.');
@@ -55,6 +56,7 @@ export default function SuppliersPage() {
         <>
           <StatusCard s={status} onChange={setStatus} />
           <ActivateAvailable providerId={status.id} active={status.isActive} dailyLimit={status.dailyLimit} />
+          <PriceWatch />
           <DraftImport providerId={status.id} />
           <LinksSection providerId={status.id} active={status.isActive} />
         </>
@@ -66,7 +68,8 @@ export default function SuppliersPage() {
 const ACTIVATION_LABEL: Record<ActivationStatus, string> = {
   ready: 'جاهز للتفعيل',
   already: 'مفعّل من قبل',
-  price_rose: 'سعر المورّد فوق أقصى تكلفة',
+  raise: 'يُرفع سعره ثم يُفعَّل',
+  price_rose: 'قفز سعر المورّد كثيرًا، راجعه يدويًا',
   below_cost: 'سعر بيعك لا يغطي سعر المورّد',
   out_of_stock: 'غير متوفّر الآن',
   not_found: 'لم يعد عند المورّد',
@@ -74,7 +77,139 @@ const ACTIVATION_LABEL: Record<ActivationStatus, string> = {
   currency: 'عملة مختلفة، راجعه يدويًا',
   error: 'لم يُجب المورّد، افحص مجددًا',
 };
-const ACTIVATION_ORDER: ActivationStatus[] = ['ready', 'already', 'price_rose', 'below_cost', 'out_of_stock', 'not_found', 'blocked', 'currency', 'error'];
+const ACTIVATION_ORDER: ActivationStatus[] = ['ready', 'raise', 'already', 'price_rose', 'below_cost', 'out_of_stock', 'not_found', 'blocked', 'currency', 'error'];
+
+const WATCH_ACTION: Record<PriceWatchChange['action'], string> = {
+  rose: 'ارتفع سعره (لم يتغيّر سعر بيعك)',
+  frozen: 'جُمِّد: أُخفي لأن ربحه ضعيف',
+  limit_raised: 'رُفعت أقصى تكلفة فقط (ربحك كافٍ)',
+};
+
+/**
+ * «الفحص اليومي لأسعار المورّد»: كل صباح يُسأل المورّد عن سعر كل منتج يُباع بالشراء التلقائي.
+ * غلاء = تنبيه فقط؛ ربح تحت الحد = إخفاء المنتج تلقائيًا. لا يرفع أسعارك أبدًا.
+ */
+function PriceWatch() {
+  const { data, error, reload } = useFetch<PriceWatchState>('/admin/providers/price-watch');
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [margin, setMargin] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const on = enabled ?? data?.enabled ?? true;
+  const marginText = margin || (data ? String(data.minMarginPercent) : '');
+  const last = data?.lastRun ?? null;
+
+  async function save() {
+    const m = Number(marginText.replace(',', '.'));
+    if (!Number.isFinite(m) || m < 0 || m > 100) {
+      setNotice({ ok: false, text: 'اكتب نسبة بين 0 و100.' });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      await suppliers.savePriceWatch({ enabled: on, minMarginPercent: Math.round(m * 100) / 100 });
+      setEnabled(null);
+      setMargin('');
+      reload();
+      setNotice({ ok: true, text: 'حُفظ.' });
+    } catch (e) {
+      setNotice({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runNow() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await suppliers.runPriceWatch();
+      setNotice({ ok: true, text: 'بدأ الفحص. تظهر النتيجة هنا خلال دقيقة أو اثنتين.' });
+      reload();
+    } catch (e) {
+      setNotice({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const button = 'min-h-11 rounded-xl border border-line px-4 font-semibold disabled:opacity-50';
+  return (
+    <section className="surface flex flex-col gap-4 p-5">
+      <div>
+        <h2 className="text-lg font-extrabold">الفحص اليومي لأسعار المورّد</h2>
+        <p className="text-sm text-muted">
+          كل صباح نسأل المورّد عن سعر كل منتج يُباع بالشراء التلقائي، دون شراء. إن زاد السعر يصلك تنبيه ولا يتغيّر سعر بيعك. وإن صار ربحك أقل
+          من الحد أدناه يُخفى المنتج عن الزبائن تلقائيًا (يُجمَّد) ويصلك تنبيه عاجل. لإعادته اضغط «افحص المتوفّر» ثم «إظهار وتفعيل».
+        </p>
+      </div>
+      {error && <Notice text={error} />}
+      {!data && !error && <Skeleton rows={1} h="h-16" />}
+      {data && (
+        <>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="flex min-h-11 items-center gap-2 font-semibold">
+              <input type="checkbox" className="h-5 w-5" checked={on} onChange={(e) => setEnabled(e.target.checked)} />
+              الفحص اليومي يعمل
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="font-semibold">أقل ربح مقبول (%)</span>
+              <input inputMode="decimal" dir="ltr" className="min-h-11 w-28 rounded-xl border border-line bg-transparent px-3"
+                value={marginText} onChange={(e) => setMargin(e.target.value)} />
+            </label>
+            <button className="min-h-11 rounded-xl bg-teal px-4 font-bold text-white disabled:opacity-50" disabled={busy} onClick={() => void save()}>
+              احفظ
+            </button>
+            <button className={button} disabled={busy || data.running} onClick={() => void runNow()}>
+              {data.running ? 'جارٍ الفحص…' : 'افحص الآن'}
+            </button>
+          </div>
+          {last ? (
+            <div className="flex flex-col gap-2 text-sm">
+              <p className="text-muted">
+                {`آخر فحص: ${new Date(last.at).toLocaleString('ar', { dateStyle: 'medium', timeStyle: 'short' })} (${last.trigger === 'manual' ? 'يدوي' : 'تلقائي'})`}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Chip label={`فُحص: ${last.checked}`} cls="bg-line/40" />
+                <Chip label={`ارتفع: ${last.rose}`} cls={last.rose ? 'bg-warn/12 text-warn' : 'bg-line/40'} />
+                <Chip label={`جُمِّد: ${last.frozen}`} cls={last.frozen ? 'bg-bad/12 text-bad' : 'bg-line/40'} />
+                <Chip label={`رُفعت أقصى تكلفته: ${last.limitRaised}`} cls="bg-line/40" />
+                <Chip label={`غير متوفّر: ${last.unavailable}`} cls="bg-line/40" />
+                {last.errors > 0 && <Chip label={`لم يُجب: ${last.errors}`} cls="bg-warn/12 text-warn" />}
+              </div>
+              {last.changes.length > 0 && (
+                <div className="max-h-72 overflow-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr>
+                        {['المنتج', 'ما حدث', 'سعر المورّد $', 'يدفع الزبون $', 'الربح'].map((h) => <th key={h} className="p-2 text-start">{h}</th>)}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {last.changes.map((c) => (
+                        <tr key={`${c.productId}-${c.action}`} className="border-t border-line">
+                          <td className="p-2"><a className="underline" href={`/products/${c.productId}`}><bdi>{c.name}</bdi></a></td>
+                          <td className={`p-2 ${c.action === 'frozen' ? 'text-bad' : 'text-warn'}`}>{WATCH_ACTION[c.action]}</td>
+                          <td className="p-2">{c.from !== null && c.from !== c.to ? `${money(c.from)} ← ${money(c.to)}` : money(c.to)}</td>
+                          <td className="p-2">{money(c.sellUsd)}</td>
+                          <td className="p-2" dir="ltr">{`${c.marginPercent}%`}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-sm text-muted">لم يُجرَ أي فحص بعد. أول فحص تلقائي صباح الغد، أو اضغط «افحص الآن».</p>
+          )}
+        </>
+      )}
+      {notice && <p role={notice.ok ? 'status' : 'alert'} className={notice.ok ? 'text-teal' : 'text-bad'}>{notice.text}</p>}
+    </section>
+  );
+}
 
 /**
  * «تفعيل كل المتوفّر»: فحص كل منتج مربوط بسعر المورّد وتوفّره الآن، ثم إظهار الجاهز منها
@@ -105,10 +240,11 @@ function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: str
     setBusy(true);
     setNotice(null);
     try {
-      const readyIds = plan.items.filter((i) => i.status === 'ready').map((i) => i.linkId);
-      const { activated, skipped } = await suppliers.activateAvailable(providerId, readyIds);
+      const readyIds = plan.items.filter((i) => i.status === 'ready' || i.status === 'raise').map((i) => i.linkId);
+      const { activated, raised, skipped } = await suppliers.activateAvailable(providerId, readyIds);
+      const up = raised ? ` رُفع سعر ${raised} منها ليبقى ربحك 10%.` : '';
       const left = skipped.length ? ` لم يُفعَّل ${skipped.length} لأن سعره أو توفّره تغيّر منذ الفحص؛ تجده في الجدول بسببه.` : '';
-      setNotice({ ok: true, text: `فُعّل ${activated} منتجًا: ظاهرة للزبائن وتُشترى من المورّد تلقائيًا بعد تأكيد الدفع.${left}` });
+      setNotice({ ok: true, text: `فُعّل ${activated} منتجًا: ظاهرة للزبائن وتُشترى من المورّد تلقائيًا بعد تأكيد الدفع.${up}${left}` });
       setPlan(await suppliers.activationPlan(providerId));
     } catch (e) {
       setNotice({ ok: false, text: errText(e) });
@@ -117,7 +253,8 @@ function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: str
     }
   }
 
-  const ready = plan?.counts.ready ?? 0;
+  const ready = (plan?.counts.ready ?? 0) + (plan?.counts.raise ?? 0);
+  const raising = plan?.counts.raise ?? 0;
   const rows = plan ? [...plan.items].sort((a, b) => ACTIVATION_ORDER.indexOf(a.status) - ACTIVATION_ORDER.indexOf(b.status)) : [];
   const shown = showAll ? rows : rows.slice(0, 30);
   const pageButton = 'min-h-11 rounded-xl border border-line px-4 font-semibold disabled:opacity-50';
@@ -127,7 +264,8 @@ function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: str
         <h2 className="text-lg font-extrabold">تفعيل كل المتوفّر عند المورّد</h2>
         <p className="text-sm text-muted">
           نفحص كل منتج مربوط بـ GamesDrop بسعره وتوفّره الآن، دون شراء. ثم تُظهر الجاهز منها للزبائن ويُشترى تلقائيًا بعد تأكيد الدفع،
-          ولا يُشترى أبدًا فوق «أقصى تكلفة» المحددة لكل منتج.
+          ولا يُشترى أبدًا فوق «أقصى تكلفة» المحددة لكل منتج. إن صار سعر المورّد فوق أقصى تكلفة أو فوق سعر بيعك، يُرفع
+          سعر بيعك (ولا يُخفَّض أبدًا) ليبقى ربحك 10% ثم يُفعَّل.
         </p>
       </div>
       {!active && <p className="text-sm text-bad">المورّد متوقف. شغّله من البطاقة أعلاه أولًا.</p>}
@@ -150,7 +288,7 @@ function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: str
           <div className="flex flex-wrap gap-2">
             {ACTIVATION_ORDER.filter((k) => plan.counts[k]).map((k) => (
               <Chip key={k} label={`${ACTIVATION_LABEL[k]}: ${plan.counts[k]}`}
-                cls={k === 'ready' || k === 'already' ? 'bg-ok/12 text-ok' : 'bg-warn/12 text-warn'} />
+                cls={k === 'ready' || k === 'already' || k === 'raise' ? 'bg-ok/12 text-ok' : 'bg-warn/12 text-warn'} />
             ))}
           </div>
           {rows.length === 0 ? (
@@ -169,10 +307,17 @@ function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: str
                   {shown.map((i) => (
                     <tr key={i.linkId} className="border-t border-line">
                       <td className="p-2"><bdi>{i.name}</bdi>{!i.visible && <span className="text-muted"> (مخفي)</span>}</td>
-                      <td className={`p-2 ${i.status === 'ready' || i.status === 'already' ? 'text-ok' : 'text-warn'}`}>{ACTIVATION_LABEL[i.status]}</td>
+                      <td className={`p-2 ${i.status === 'ready' || i.status === 'already' || i.status === 'raise' ? 'text-ok' : 'text-warn'}`}>{ACTIVATION_LABEL[i.status]}</td>
                       <td className="p-2">{money(i.price)}</td>
-                      <td className="p-2">{money(i.maxCost)}</td>
-                      <td className="p-2">{money(i.lowestSellUsd)}</td>
+                      <td className="p-2">{i.raise ? <>{money(i.maxCost)} ← <b>{money(i.raise.maxCost)}</b></> : money(i.maxCost)}</td>
+                      <td className="p-2">
+                        {i.raise && i.raise.sellPrice !== i.lowestSellUsd
+                          ? <>{money(i.lowestSellUsd)} ← <b>{money(i.raise.sellPrice)}</b></>
+                          : money(i.lowestSellUsd)}
+                        {i.raise?.fixed.map((f) => (
+                          <div key={f.currencyCode} className="text-xs text-muted">{`${money(f.from, f.currencyCode)} ← ${money(f.to, f.currencyCode)}`}</div>
+                        ))}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -188,7 +333,7 @@ function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: str
       {confirm && (
         <ConfirmDialog
           title={`تفعيل ${ready} منتجًا؟`}
-          body="ستظهر للزبائن، وبعد أن تؤكّد دفع أي طلب منها يشتريه المتجر من GamesDrop من رصيدك ويسلّمه تلقائيًا. يمكنك إيقاف أي منتج لاحقًا من القائمة أدناه."
+          body={`ستظهر للزبائن، وبعد أن تؤكّد دفع أي طلب منها يشتريه المتجر من GamesDrop من رصيدك ويسلّمه تلقائيًا.${raising ? ` سيُرفع سعر ${raising} منها كما في الجدول ليبقى ربحك 10%.` : ''} يمكنك إيقاف أي منتج لاحقًا من القائمة أدناه.`}
           confirmLabel="فعّل الآن"
           onConfirm={() => void activate()}
           onCancel={() => setConfirm(false)}

@@ -63,3 +63,10 @@ export class ActivateAvailableDto {
   /** المنتجات المربوطة التي رآها المالك «جاهزة»: تُفحص من جديد ويُفعَّل ما بقي جاهزًا فقط. */
   @ApiProperty({ type: [String] }) @IsArray() @ArrayMinSize(1) @ArrayMaxSize(500) @IsUUID('all', { each: true }) linkIds!: string[];
 }
+
+export class PriceWatchDto {
+  /** الفحص اليومي لأسعار المورّد يعمل أم لا. */
+  @ApiProperty() @IsBoolean() enabled!: boolean;
+  /** أقل ربح مقبول (بالمئة من سعر المورّد)؛ تحته يُجمَّد المنتج تلقائيًا. */
+  @ApiProperty() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100) minMarginPercent!: number;
+}
