@@ -299,3 +299,70 @@ export function regionAr(region: string | null | undefined): string | null {
   }
   return countriesAr.get(key) ?? r.slice(0, 40);
 }
+
+/** منطقة تفعيل المفتاح أو البطاقة كما تُعرض للزبون: رمز ثابت، واسم عربي وإنجليزي، وترتيب. */
+export type Area = { code: string; ar: string; en: string; rank: number };
+
+/** المناطق الواسعة: العالمي وأوروبا وباقي العالم أولًا (طلب المالك)، ثم المناطق الأخرى، ثم الدول. */
+const WIDE_AREAS: Array<[RegExp, Omit<Area, 'rank'>, number]> = [
+  [/^(global|glb|worldwide|ww)$/, { code: 'GLOBAL', ar: 'عالمي', en: 'Global' }, 0],
+  [/^(europe|eu)$/, { code: 'EU', ar: 'أوروبا', en: 'Europe' }, 1],
+  [/^(row|rest of world)$/, { code: 'ROW', ar: 'باقي العالم', en: 'Rest of the world' }, 2],
+  [/^(emea)$/, { code: 'EMEA', ar: 'أوروبا والشرق الأوسط وأفريقيا', en: 'EMEA' }, 3],
+  [/^(mena)$/, { code: 'MENA', ar: 'الشرق الأوسط وشمال أفريقيا', en: 'MENA' }, 3],
+  [/^(middle east)$/, { code: 'ME', ar: 'الشرق الأوسط', en: 'Middle East' }, 3],
+  [/^(gcc)$/, { code: 'GCC', ar: 'دول الخليج', en: 'GCC' }, 3],
+  [/^(north america|na)$/, { code: 'NA', ar: 'أمريكا الشمالية', en: 'North America' }, 3],
+  [/^(latin america|latam)$/, { code: 'LATAM', ar: 'أمريكا اللاتينية', en: 'Latin America' }, 3],
+  [/^(south america)$/, { code: 'SAM', ar: 'أمريكا الجنوبية', en: 'South America' }, 3],
+  [/^(asia)$/, { code: 'ASIA', ar: 'آسيا', en: 'Asia' }, 3],
+  [/^(south east asia|sea)$/, { code: 'SEA', ar: 'جنوب شرق آسيا', en: 'South East Asia' }, 3],
+  [/^(africa|af)$/, { code: 'AFRICA', ar: 'أفريقيا', en: 'Africa' }, 3],
+  [/^(oceania)$/, { code: 'OCEANIA', ar: 'أوقيانوسيا', en: 'Oceania' }, 3],
+  [/^(ru\/cis|cis|ru ?& ?cis)$/, { code: 'CIS', ar: 'روسيا ورابطة الدول المستقلة', en: 'Russia & CIS' }, 3],
+];
+/** أسماء يكتبها المورّد لدول لا يعرفها Intl بالإنجليزية كما هي. */
+const COUNTRY_ALIASES: Record<string, string> = {
+  usa: 'US', 'united states of america': 'US', uk: 'GB', 'great britain': 'GB', england: 'GB', uae: 'AE', ksa: 'SA',
+  turkey: 'TR', 'czech republic': 'CZ', russia: 'RU', 'south korea': 'KR', korea: 'KR', vietnam: 'VN',
+};
+let isoByName: Map<string, string> | null = null;
+let isoCodes: Set<string> | null = null;
+let namesAr: Intl.DisplayNames | null = null;
+let namesEn: Intl.DisplayNames | null = null;
+
+/**
+ * «Europe» ← أوروبا (EU)، «Australia» أو «AU» ← أستراليا (AU، يُعرض بعلمها)، فارغ أو «Global» ← عالمي.
+ * ما لا يُعرف يبقى باسمه مع رمز من حروفه، في آخر القائمة.
+ */
+export function areaOf(region: string | null | undefined): Area {
+  const raw = (region ?? '').trim();
+  const key = raw.toLowerCase();
+  if (!raw) return { ...WIDE_AREAS[0][1], rank: 0 };
+  for (const [re, area, rank] of WIDE_AREAS) if (re.test(key)) return { ...area, rank };
+  if (key === 'other / custom restrictions') return { code: 'OTHER', ar: 'دول محددة', en: 'Specific countries', rank: 9 };
+  if (!isoByName || !isoCodes || !namesAr || !namesEn) {
+    isoByName = new Map();
+    isoCodes = new Set();
+    namesAr = new Intl.DisplayNames('ar', { type: 'region' });
+    namesEn = new Intl.DisplayNames('en', { type: 'region' });
+    const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    for (const a of A) for (const b of A) {
+      const code = a + b;
+      try {
+        const name = namesEn.of(code);
+        if (name && name !== code) {
+          isoByName.set(name.toLowerCase(), code);
+          isoCodes.add(code);
+        }
+      } catch {
+        // رمز غير صالح
+      }
+    }
+  }
+  const upper = key.toUpperCase();
+  const iso = COUNTRY_ALIASES[key] ?? isoByName.get(key) ?? (/^[a-z]{2}$/.test(key) && isoCodes.has(upper) ? upper : null);
+  if (iso) return { code: iso, ar: namesAr.of(iso) ?? raw, en: namesEn.of(iso) ?? raw, rank: 5 };
+  const code = raw.normalize('NFKD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').toUpperCase().slice(0, 30) || 'OTHER';
+  return { code, ar: regionAr(raw) ?? raw, en: raw.slice(0, 40), rank: 8 };
+}

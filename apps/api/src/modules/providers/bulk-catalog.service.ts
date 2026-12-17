@@ -3,11 +3,12 @@ import { DeliveryMode, Prisma, ProductType } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { artUrl } from '../../bootstrap/catalog-pack';
+import { areaOf } from '../../bootstrap/supplier-names';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { CatalogCensusService, CATEGORIES } from './catalog-census.service';
 import type { CensusOffer } from './catalog-census';
 import { cardBrand, INTL_CATEGORY, INTL_PER_DAY, intlPlan } from './intl-cards';
-import { KEY_SKU_PREFIX, KEYS_CATEGORY, KEYS_PER_DAY, keyGame, keysPlan, keysPriceCheck, keysPrune } from './game-keys';
+import { KEY_SKU_PREFIX, KEYS_CATEGORY, KEYS_PER_DAY, keyGame, keyRegion, keysPlan, keysPriceCheck, keysPrune } from './game-keys';
 
 export const BULK_KEY = 'supplier.bulk_catalog';
 /** أقسام آلاف المنتجات: تُفحص أسعارها من الكتالوج يوميًا، ولا يحمّلها المتجر كاملة. */
@@ -21,7 +22,7 @@ const MIN_GAP_MS = 20 * 3600_000;
 /** أول فحص لجودة المفاتيح (يُخفي ما أُضيف قبله دون انتظار التشغيل اليومي). */
 const QUALITY_KEY = 'supplier.keys_quality.v1';
 /** أول تجميع للبطاقات تحت علاماتها وللمفاتيح تحت ألعابها (metadata.cardBrand) لما أُضيف قبله. */
-const CARD_BRANDS_KEY = 'supplier.card_brands.v2';
+const CARD_BRANDS_KEY = 'supplier.card_brands.v3';
 
 type NewProduct = {
   offerId: string; sku: string; nameAr: string; nameEn: string; description: string; imageUrl: string | null;
@@ -119,14 +120,14 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     const keysCreated = await this.create(provider.id, KEYS_CATEGORY, keys.offers.map((o) => ({
       offerId: o.offerId, sku: o.sku, nameAr: o.nameAr, nameEn: o.nameEn, description: o.description,
       imageUrl: keyImage, type: ProductType.LICENSE, cost: o.cost, sell: o.sell, maxCost: o.maxCost,
-      metadata: { gamesdropKey: { region: o.region, at }, cardBrand: o.game },
+      metadata: { gamesdropKey: { region: o.region, at }, cardBrand: o.game, area: areaOf(o.region) },
     })));
 
     const intl = intlPlan(unique, takenCards, limits.intl);
     const intlCreated = await this.create(provider.id, INTL_CATEGORY, intl.offers.map((o) => ({
       offerId: o.offerId, sku: 'GD-' + o.offerId, nameAr: o.nameAr, nameEn: o.nameEn, description: o.description,
       imageUrl: o.brandSlug ? artUrl(`sup-${o.brandSlug}`) : null, type: ProductType.GIFT_CARD,
-      cost: o.cost, sell: o.sell, maxCost: o.maxCost, metadata: { gamesdropImport: { region: o.region, intl: true, at }, cardBrand: o.brand },
+      cost: o.cost, sell: o.sell, maxCost: o.maxCost, metadata: { gamesdropImport: { region: o.region, intl: true, at }, cardBrand: o.brand, area: areaOf(o.region) },
     })));
 
     await this.brandCards(provider.id, unique);
@@ -197,14 +198,15 @@ export class BulkCatalogService implements OnApplicationBootstrap {
   }
 
   /**
-   * بطاقات ومفاتيح بلا علامة (أُضيفت قبل التجميع): تُعطى metadata.cardBrand من اسم المورّد، فتظهر
-   * البطاقة تحت علامتها (أديداس، نتفليكس…) والمفتاح تحت لعبته بدل آلاف الأسطر المتكررة.
+   * بطاقات ومفاتيح بلا منطقة (أُضيفت قبل ذلك): تُعطى metadata.cardBrand من اسم المورّد، فتظهر البطاقة
+   * تحت علامتها (أديداس، نتفليكس…) والمفتاح تحت لعبته، وmetadata.area (عالمي، أوروبا، أستراليا…)
+   * لتُعرض مناطق كل علامة بأعلامها.
    */
   private async brandCards(providerId: string, unique: CensusOffer[]) {
     const links = await this.prisma.productProvider.findMany({
       where: {
         providerId,
-        product: { deletedAt: null, category: { slug: { in: [INTL_CATEGORY.slug, KEYS_CATEGORY.slug] } }, NOT: { metadata: { path: ['cardBrand'], not: Prisma.AnyNull } } },
+        product: { deletedAt: null, category: { slug: { in: [INTL_CATEGORY.slug, KEYS_CATEGORY.slug] } }, NOT: { metadata: { path: ['area'], not: Prisma.AnyNull } } },
       },
       select: { productId: true, providerSku: true, product: { select: { sku: true } } },
     });
@@ -213,14 +215,16 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     const rows = links.flatMap((l) => {
       const o = bySku.get(l.providerSku);
       if (!o) return [];
-      const group = l.product.sku.startsWith(KEY_SKU_PREFIX) ? keyGame(o) : cardBrand(o);
-      return [{ id: l.productId, brand: JSON.stringify(group) }];
+      const key = l.product.sku.startsWith(KEY_SKU_PREFIX);
+      const group = key ? keyGame(o) : cardBrand(o);
+      const area = areaOf(key ? keyRegion(o.region) : o.region);
+      return [{ id: l.productId, brand: JSON.stringify(group), area: JSON.stringify(area) }];
     });
     for (let i = 0; i < rows.length; i += CHUNK) {
       const chunk = rows.slice(i, i + CHUNK);
       await this.prisma.$executeRaw`
-        UPDATE products p SET metadata = COALESCE(p.metadata, '{}'::jsonb) || jsonb_build_object('cardBrand', v.brand::jsonb), "updatedAt" = now()
-        FROM unnest(${chunk.map((r) => r.id)}::uuid[], ${chunk.map((r) => r.brand)}::text[]) AS v(id, brand)
+        UPDATE products p SET metadata = COALESCE(p.metadata, '{}'::jsonb) || jsonb_build_object('cardBrand', v.brand::jsonb, 'area', v.area::jsonb), "updatedAt" = now()
+        FROM unnest(${chunk.map((r) => r.id)}::uuid[], ${chunk.map((r) => r.brand)}::text[], ${chunk.map((r) => r.area)}::text[]) AS v(id, brand, area)
         WHERE p.id = v.id`;
     }
     const value = { at: new Date().toISOString(), branded: rows.length } as Prisma.InputJsonValue;

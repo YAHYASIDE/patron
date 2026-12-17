@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 
 import { CategoriesService } from './categories.service';
@@ -50,6 +50,12 @@ export class CatalogPublicController {
   /** علامات بطاقات الدول الأخرى (بطاقة لكل علامة)؛ بطاقاتها بـ products?category=intl-cards&brand=<key>. */
   @Header('Cache-Control', CATALOG_CACHE) @Get('card-brands') cardBrands(@Query() query: QueryCatalogDto) {
     return this.products.cardBrands(query);
+  }
+
+  /** مناطق علامة واحدة (عالمي، أوروبا، ثم الدول) مع عدد ما في كل منطقة. */
+  @Header('Cache-Control', CATALOG_CACHE) @Get('card-brands/:key/areas') brandAreas(@Param('key') key: string, @Query() query: QueryCatalogDto) {
+    if (!/^[a-z0-9-]{1,80}$/.test(key)) throw new BadRequestException('Invalid brand');
+    return this.products.brandAreas(key, query.category);
   }
 
   @Header('Cache-Control', CATALOG_CACHE) @Get('products') productList(@Query() query: QueryCatalogDto) {

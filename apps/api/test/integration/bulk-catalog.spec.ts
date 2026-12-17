@@ -59,6 +59,12 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     expect(elden.metadata).toMatchObject({ cardBrand: { key: 'elden-ring', ar: 'Elden Ring' } });
     const keyGames = await new ProductsService(prisma as never, {} as never).cardBrands(Object.assign(new QueryCatalogDto(), { category: 'pc-keys' }));
     expect(keyGames.data.map((g) => [g.key, g.count])).toEqual([['elden-ring', 2], ['portal-2', 1]]);
+    // مناطق Elden Ring: العالمي (Xbox) أولًا ثم أوروبا (Steam)
+    const products = new ProductsService(prisma as never, {} as never);
+    expect(await products.brandAreas('elden-ring', 'pc-keys')).toEqual({
+      key: 'elden-ring', nameAr: 'Elden Ring', nameEn: 'Elden Ring',
+      areas: [{ code: 'GLOBAL', nameAr: 'عالمي', nameEn: 'Global', count: 1 }, { code: 'EU', nameAr: 'أوروبا', nameEn: 'Europe', count: 1 }],
+    });
 
     expect(await svc.run('schedule')).toEqual({ skipped: 'recent' });
     expect(census.brandChecks).toHaveBeenCalledTimes(1);
@@ -96,8 +102,8 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     const { svc, census } = service();
     await svc.run('boot');
     // بطاقة أُضيفت قبل التجميع: بلا علامة، والتجميع لم يجرِ بعد
-    await prisma.$executeRaw`UPDATE products SET metadata = metadata - 'cardBrand' WHERE sku = 'GD-23'`;
-    await prisma.systemSetting.delete({ where: { key: 'supplier.card_brands.v2' } });
+    await prisma.$executeRaw`UPDATE products SET metadata = metadata - 'cardBrand' - 'area' WHERE sku = 'GD-23'`;
+    await prisma.systemSetting.delete({ where: { key: 'supplier.card_brands.v3' } });
     expect(await svc.run('schedule')).toEqual({ skipped: 'recent' });
     expect(census.readCatalog).toHaveBeenCalledTimes(2);
     expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-23' } })).metadata).toMatchObject({ cardBrand: { key: 'zalando' } });
@@ -110,5 +116,8 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     expect((await products.cardBrands(q({ search: 'zal' }))).data.map((b) => b.key)).toEqual(['zalando']);
     // البحث في أسماء البطاقات أيضًا: «ألمانيا» تجد العلامتين
     expect((await products.cardBrands(q({ search: 'ألمانيا' }))).data.map((b) => b.key).sort()).toEqual(['google-play', 'zalando']);
+    // دول جوجل بلاي بأعلامها، والبطاقات في دولة واحدة
+    expect((await products.brandAreas('google-play')).areas.map((a) => [a.code, a.nameAr])).toEqual([['DE', 'ألمانيا'], ['US', 'الولايات المتحدة']]);
+    expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-23' } })).metadata).toMatchObject({ area: { code: 'DE', ar: 'ألمانيا', rank: 5 } });
   });
 });
