@@ -194,4 +194,26 @@ describe('GamesDropAdapter', () => {
     await expect(adapter.getBalance(creds)).rejects.toMatchObject({ status: 200, body: { error: 'INVALID_TOKEN' } });
     expect(await adapter.healthCheck(creds)).toBe(false);
   });
+
+  describe('quoteOffer: سعر العرض وتوفّره دون شراء', () => {
+    it('reads one unit at the account country and never creates an order', async () => {
+      const fn = mockApi({ '/api/v1/offers/find-one': [resp(quote({ price: 1.1 }))] });
+      expect(await adapter.quoteOffer(creds, '101')).toEqual({ ok: true, price: 1.1, currency: 'USD' });
+      expect(bodyOf(fn, '/api/v1/offers/find-one')[0]).toEqual({ offerId: 101, quantity: 1, countryCode: 'MR' });
+      expect(fn.mock.calls.every(([u]) => !String(u).includes('create-order'))).toBe(true);
+    });
+
+    it('says why an offer cannot be sold', async () => {
+      mockApi({ '/api/v1/offers/find-one': [resp({ error: 'OFFER_NOT_FOUND' }), resp(quote({ canFulfillQuantity: false })), resp(quote({ countryCompatibility: 'blocked' }))] });
+      expect(await adapter.quoteOffer(creds, '101')).toEqual({ ok: false, reason: 'not_found' });
+      expect(await adapter.quoteOffer(creds, '101')).toEqual({ ok: false, reason: 'out_of_stock' });
+      expect(await adapter.quoteOffer(creds, '101')).toEqual({ ok: false, reason: 'blocked' });
+    });
+
+    it('a non-numeric offer id is not sent to the supplier', async () => {
+      const fn = mockApi({});
+      expect(await adapter.quoteOffer(creds, 'abc')).toEqual({ ok: false, reason: 'not_found' });
+      expect(fn).not.toHaveBeenCalled();
+    });
+  });
 });

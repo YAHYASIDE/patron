@@ -58,3 +58,8 @@ export class SaveGamesDropDraftsDto {
   @ApiProperty({ example: 'g-pubg' }) @IsString() @Length(2, 60) @Matches(BRAND_KEY) brand!: string;
   @ApiProperty() @Matches(/^[a-f0-9]{64}$/) fingerprint!: string;
 }
+
+export class ActivateAvailableDto {
+  /** بصمة آخر فحص: يُرفض التفعيل إن تغيّر شيء منذه. */
+  @ApiProperty() @Matches(/^[a-f0-9]{64}$/) fingerprint!: string;
+}

@@ -212,4 +212,75 @@ describe('ProviderSetupService', () => {
     adapter.testOrder.mockResolvedValue({ status: 'FAILED', errorCode: 'invalid_token', errorMessage: 'bad token', retryable: false, raw: {} });
     expect(await service.testOrder('prov-1', 'owner')).toMatchObject({ ok: false, error: 'invalid_token' });
   });
+
+  describe('تفعيل كل المتوفّر من GamesDrop', () => {
+    const link = (id: string, patch: Record<string, unknown> = {}, product: Record<string, unknown> = {}) => ({
+      id, providerSku: id.replace('link-', ''), providerCost: '1.03', isActive: false, ...patch,
+      product: {
+        id: `p-${id}`, sku: `SKU-${id}`, nameAr: `منتج ${id}`, isActive: false, delivery: 'MANUAL', sellPrice: '1.10',
+        currency: 'USD', discountPercent: null, prices: [], ...product,
+      },
+    });
+
+    beforeEach(() => {
+      Object.setPrototypeOf(adapter, GamesDropAdapter.prototype);
+      adapter.quoteOffer = jest.fn((_c: unknown, sku: string) =>
+        Promise.resolve(({
+          '1': { ok: true, price: 1, currency: 'USD' },
+          '2': { ok: true, price: 1.2, currency: 'USD' },
+          '3': { ok: false, reason: 'out_of_stock' },
+          '5': { ok: true, price: 1, currency: 'USD' },
+        } as Record<string, unknown>)[sku] ?? { ok: false, reason: 'not_found' }));
+      prisma.productProvider.findMany = jest.fn().mockResolvedValue([
+        link('link-1'),
+        link('link-2'), // سعر المورّد فوق أقصى تكلفة
+        link('link-3'), // نفد
+        link('link-4', { isActive: true }, { isActive: true, delivery: 'AUTO_PROVIDER' }), // مفعّل من قبل
+        link('link-5', {}, { prices: [{ currencyCode: 'MRU', sellPrice: '30' }] }), // سعره بالأوقية لا يغطي التكلفة
+      ]);
+      prisma.fxRate = { findMany: jest.fn().mockResolvedValue([{ quoteCurrency: 'MRU', rate: new Prisma.Decimal(39.8) }]) };
+    });
+
+    it('checks each link at today\'s supplier price without buying, and says why each one is not ready', async () => {
+      const plan = await service.activationPlan('prov-1');
+      expect(Object.fromEntries(plan.items.map((i) => [i.linkId, i.status]))).toEqual({
+        'link-1': 'ready', 'link-2': 'price_rose', 'link-3': 'out_of_stock', 'link-4': 'already', 'link-5': 'below_cost',
+      });
+      expect(plan.counts).toEqual({ ready: 1, price_rose: 1, out_of_stock: 1, already: 1, below_cost: 1 });
+      expect(adapter.quoteOffer).toHaveBeenCalledTimes(4); // المفعّل من قبل لا يُسأل عنه
+      expect(prisma.productProvider.update).not.toHaveBeenCalled();
+      expect(prisma.product.update).not.toHaveBeenCalled();
+    });
+
+    it('shows and switches on only the ready ones, with an audit entry', async () => {
+      const { fingerprint } = await service.activationPlan('prov-1');
+      expect(await service.activateAvailable('prov-1', fingerprint, 'owner')).toEqual({ activated: 1 });
+      expect(prisma.productProvider.update).toHaveBeenCalledTimes(1);
+      expect(prisma.productProvider.update).toHaveBeenCalledWith({ where: { id: 'link-1' }, data: { isActive: true } });
+      expect(prisma.product.update).toHaveBeenCalledWith({ where: { id: 'p-link-1' }, data: { delivery: 'AUTO_PROVIDER', isActive: true } });
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ action: 'providers.activate_available', after: { activated: 1, skus: ['SKU-link-1'] } }),
+      }));
+    });
+
+    it('refuses when prices moved since the check', async () => {
+      const { fingerprint } = await service.activationPlan('prov-1');
+      adapter.quoteOffer.mockImplementation(() => Promise.resolve({ ok: true, price: 0.5, currency: 'USD' }));
+      await expect(service.activateAvailable('prov-1', fingerprint, 'owner')).rejects.toMatchObject({ status: 409 });
+      expect(prisma.productProvider.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses while the supplier is switched off', async () => {
+      prisma.provider.findUnique.mockResolvedValue({ isActive: false });
+      await expect(service.activateAvailable('prov-1', 'f'.repeat(64), 'owner')).rejects.toMatchObject({ response: { error: 'PROVIDER_INACTIVE' } });
+    });
+
+    it('a supplier that does not answer for one offer leaves only that one off', async () => {
+      adapter.quoteOffer.mockImplementation((_c: unknown, sku: string) =>
+        sku === '1' ? Promise.reject(new Error('timeout')) : Promise.resolve({ ok: true, price: 1, currency: 'USD' }));
+      const plan = await service.activationPlan('prov-1');
+      expect(plan.items.find((i) => i.linkId === 'link-1')?.status).toBe('error');
+      expect(plan.items.find((i) => i.linkId === 'link-2')?.status).toBe('ready');
+    });
+  });
 });

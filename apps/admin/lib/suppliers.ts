@@ -67,6 +67,18 @@ export type GamesDropDraftPreview = {
   }>;
 };
 
+export type ActivationStatus =
+  | 'already' | 'ready' | 'price_rose' | 'below_cost' | 'not_found' | 'out_of_stock' | 'blocked' | 'currency' | 'error';
+
+export type ActivationPlan = {
+  counts: Partial<Record<ActivationStatus, number>>;
+  fingerprint: string;
+  items: Array<{
+    linkId: string; productId: string; sku: string; name: string; visible: boolean; offerId: string;
+    maxCost: number; price: number | null; lowestSellUsd: number; status: ActivationStatus;
+  }>;
+};
+
 export const suppliers = {
   list: () => api.get<ProviderRow[]>('/admin/providers'),
   connect: (body: { code: 'gamesdrop'; apiKey: string; countryCode?: string; dailyLimit?: number; lowBalanceAlert?: number }) =>
@@ -83,6 +95,9 @@ export const suppliers = {
     api.get<GamesDropDraftPreview>(`/admin/providers/${id}/draft-import?brand=${encodeURIComponent(brand)}`),
   saveDrafts: (id: string, brand: string, fingerprint: string) =>
     api.post<{ created: number }>(`/admin/providers/${id}/draft-import`, { brand, fingerprint }),
+  activationPlan: (id: string) => api.get<ActivationPlan>(`/admin/providers/${id}/activate-available`),
+  activateAvailable: (id: string, fingerprint: string) =>
+    api.post<{ activated: number }>(`/admin/providers/${id}/activate-available`, { fingerprint }),
   links: (id: string) => api.get<SupplierLink[]>(`/admin/providers/${id}/links`),
   link: (id: string, body: { productId: string; providerSku: string; providerCost: number }) =>
     api.post<SupplierLink>(`/admin/providers/${id}/links`, body),

@@ -16,6 +16,11 @@ export const GAMESDROP_TEST_OFFER = 999;
 const USER_ID_KEYS = ['player_id', 'user_id', 'uid', 'game_user_id', 'gameUserId', 'id', 'bigo_id', 'username'];
 const SERVER_KEYS = ['server', 'zone_id', 'server_id', 'gameServerId'];
 
+/** نتيجة فحص عرض واحد لدى المورّد دون شراء. */
+export type OfferCheck =
+  | { ok: true; price: number; currency: string }
+  | { ok: false; reason: 'not_found' | 'out_of_stock' | 'blocked' };
+
 /** Our providerRef for an order whose creation outcome is unknown: look it up by our transactionId. */
 const TX_PREFIX = 'tx:';
 
@@ -88,6 +93,23 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
   private country(creds: ProviderCredentials) {
     const c = creds.config?.countryCode;
     return typeof c === 'string' && /^[A-Z]{2}$/.test(c) ? c : 'MR';
+  }
+
+  /**
+   * سعر العرض وتوفّره الآن لبلد الحساب (find-one لقطعة واحدة): قراءة فقط، لا تُنشئ طلبًا ولا تشتري.
+   * خطأ الشبكة يُرمى كما هو، وما يرفضه المورّد يعود سببًا قصيرًا.
+   */
+  async quoteOffer(creds: ProviderCredentials, providerSku: string): Promise<OfferCheck> {
+    const offerId = Number(providerSku);
+    if (!Number.isInteger(offerId) || offerId <= 0) return { ok: false, reason: 'not_found' };
+    const quote = await this.post<Quote>(creds, '/api/v1/offers/find-one', { offerId, quantity: 1, countryCode: this.country(creds) });
+    const code = errorCode(quote);
+    if (code) return { ok: false, reason: code === 'OFFER_NOT_FOUND' ? 'not_found' : 'out_of_stock' };
+    if (quote.canFulfillQuantity === false) return { ok: false, reason: 'out_of_stock' };
+    if (quote.countryCompatibility === 'blocked') return { ok: false, reason: 'blocked' };
+    const price = Number(quote.price);
+    if (!Number.isFinite(price) || price <= 0) return { ok: false, reason: 'out_of_stock' };
+    return { ok: true, price, currency: quote.currency ?? 'USD' };
   }
 
   async fulfil(req: FulfilRequest, creds: ProviderCredentials): Promise<FulfilOutcome> {
