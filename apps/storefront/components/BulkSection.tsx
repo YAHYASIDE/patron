@@ -162,6 +162,9 @@ function ItemCardSkeleton() {
 
 const GRID = 'grid grid-cols-2 gap-x-3 gap-y-5 min-[480px]:grid-cols-3 md:grid-cols-4 lg:grid-cols-5';
 
+/** مناطق كل علامة بعد أول وصول لها (قسم:علامة)، طوال بقاء الصفحة مفتوحة. */
+const areasCache = new Map<string, BrandAreas>();
+
 function BulkInner({ section, brand, area }: { section: BulkSection; brand: string | null; area: string | null }) {
   const t = useT();
   const lang = useLang();
@@ -213,22 +216,34 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
     [brandsView, brand, area, section.category, query, currency],
   );
 
-  // مناطق العلامة المختارة (العالمي وأوروبا ثم الدول بأعلامها)
-  const [areas, setAreas] = useState<BrandAreas | null>(null);
+  // مناطق العلامة المختارة (العالمي وأوروبا ثم الدول بأعلامها)، محفوظة لكل علامة كي لا تقفز
+  // الصفحة عند الانتقال بين العلامة ومناطقها
+  const areasKey = brand ? `${section.category}:${brand}` : '';
+  const [areas, setAreas] = useState<BrandAreas | null>(() => (areasKey && areasCache.get(areasKey)) || null);
   useEffect(() => {
-    if (!brand) return;
+    if (!brand || areasCache.has(areasKey)) return;
     let alive = true;
     catalog
       .brandAreas(section.category, brand)
-      .then((r) => alive && setAreas(r))
+      .then((r) => {
+        areasCache.set(areasKey, r);
+        if (alive) setAreas(r);
+      })
       .catch(() => alive && setAreas({ key: brand, nameAr: null, nameEn: null, areas: [] }));
     return () => {
       alive = false;
     };
-  }, [brand, section.category]);
+  }, [brand, areasKey, section.category]);
+
+  // صفحة العلامة بلا منطقة ولا بحث تنتظر المناطق أولًا؛ وإن كانت منطقتين فأكثر فلا تُطلب المنتجات
+  // أصلًا (لن تُعرض، وخطؤها كان يظهر فوق شبكة المناطق)
+  const wantAreas = !!brand && !area && !query;
+  const areasReady = !wantAreas || areas !== null;
+  const skipList = wantAreas && !!areas && areas.areas.length > 1;
 
   // الصفحة الأولى من جديد عند تغيّر البحث أو العملة
   useEffect(() => {
+    if (!areasReady || skipList) return;
     const id = ++seq.current;
     setList(EMPTY);
     fetchPage(1)
@@ -240,7 +255,7 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
         if (id !== seq.current) return;
         setList({ ...EMPTY, status: 'error', error: err instanceof Error && err.message ? err.message : null });
       });
-  }, [fetchPage, tick]);
+  }, [fetchPage, tick, areasReady, skipList]);
 
   const loadMore = () => {
     if (list.status !== 'idle' && list.status !== 'more-error') return;
@@ -277,9 +292,9 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
   const named = (first?.metadata as { cardBrand?: { ar?: string; en?: string } } | null | undefined)?.cardBrand;
   const brandName = brand ? areas?.nameAr || (lang === 'ar' ? named?.ar : named?.en || named?.ar) : undefined;
   // علامة بمنطقتين أو أكثر، بلا منطقة مختارة ولا بحث: تُعرض المناطق أولًا
-  const showAreas = !!brand && !area && !query && !!areas && areas.areas.length > 1;
+  const showAreas = skipList;
   // المناطق لم تصل بعد: هيكل التحميل بدل قائمة تتبدّل بعد لحظة
-  const areasPending = !!brand && !area && !query && areas === null;
+  const areasPending = wantAreas && areas === null;
   const busy = loading || areasPending;
   const chosen = area ? areas?.areas.find((a) => a.code === area) : undefined;
   const brandHref = brand ? `${section.path}?brand=${encodeURIComponent(brand)}` : section.path;
@@ -295,6 +310,7 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
             {area ? t('كل المناطق') : t('كل {section}', { section: t(section.title) })}
           </Link>
           <h1 className="text-2xl font-extrabold">{brandName ? <bdi>{brandName}</bdi> : t(section.title)}</h1>
+          {area && !areas && <div className="skel mt-2 h-7 w-32 rounded-full" />}
           {chosen && (
             <p className="mt-2 inline-flex items-center gap-2 rounded-full bg-[rgb(var(--surface-2))] px-3 py-1 text-sm font-bold">
               <span aria-hidden className="text-lg leading-none">
@@ -356,7 +372,7 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
           : null}
       </p>
 
-      {failed && (
+      {failed && !showAreas && (
         <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-sm text-bad">
           {list.error ?? t(section.loadError)}
           <button onClick={() => setTick((n) => n + 1)} className="flex-none font-bold underline">
@@ -376,7 +392,16 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
         </>
       )}
 
-      {!failed && !showAreas && (
+      {areasPending && (
+        // هيكل بشكل بطاقات المناطق: أغلب العلامات لها أكثر من منطقة
+        <div className="mt-8 grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-2 md:grid-cols-3">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="skel h-16 rounded-2xl" />
+          ))}
+        </div>
+      )}
+
+      {!failed && !showAreas && !areasPending && (
         <div className={`mt-2 ${GRID}`}>
           {busy
             ? Array.from({ length: 10 }).map((_, i) => <ItemCardSkeleton key={i} />)

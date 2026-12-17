@@ -304,15 +304,16 @@ export function regionAr(region: string | null | undefined): string | null {
 export type Area = { code: string; ar: string; en: string; rank: number };
 
 /** المناطق الواسعة: العالمي وأوروبا وباقي العالم أولًا (طلب المالك)، ثم المناطق الأخرى، ثم الدول. */
+// رموز المناطق الواسعة ليست من حرفين أبدًا: الحرفان رمز دولة (NA ناميبيا، ME الجبل الأسود)
 const WIDE_AREAS: Array<[RegExp, Omit<Area, 'rank'>, number]> = [
   [/^(global|glb|worldwide|ww)$/, { code: 'GLOBAL', ar: 'عالمي', en: 'Global' }, 0],
   [/^(europe|eu)$/, { code: 'EU', ar: 'أوروبا', en: 'Europe' }, 1],
   [/^(row|rest of world)$/, { code: 'ROW', ar: 'باقي العالم', en: 'Rest of the world' }, 2],
   [/^(emea)$/, { code: 'EMEA', ar: 'أوروبا والشرق الأوسط وأفريقيا', en: 'EMEA' }, 3],
   [/^(mena)$/, { code: 'MENA', ar: 'الشرق الأوسط وشمال أفريقيا', en: 'MENA' }, 3],
-  [/^(middle east)$/, { code: 'ME', ar: 'الشرق الأوسط', en: 'Middle East' }, 3],
+  [/^(middle east)$/, { code: 'MIDEAST', ar: 'الشرق الأوسط', en: 'Middle East' }, 3],
   [/^(gcc)$/, { code: 'GCC', ar: 'دول الخليج', en: 'GCC' }, 3],
-  [/^(north america|na)$/, { code: 'NA', ar: 'أمريكا الشمالية', en: 'North America' }, 3],
+  [/^(north america|na)$/, { code: 'NAMERICA', ar: 'أمريكا الشمالية', en: 'North America' }, 3],
   [/^(latin america|latam)$/, { code: 'LATAM', ar: 'أمريكا اللاتينية', en: 'Latin America' }, 3],
   [/^(south america)$/, { code: 'SAM', ar: 'أمريكا الجنوبية', en: 'South America' }, 3],
   [/^(asia)$/, { code: 'ASIA', ar: 'آسيا', en: 'Asia' }, 3],

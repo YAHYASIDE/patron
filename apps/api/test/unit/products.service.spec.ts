@@ -92,6 +92,13 @@ describe('ProductsService', () => {
       expect(prisma.product.findMany.mock.calls[1][0].where).toMatchObject({
         AND: [{ metadata: { path: ['cardBrand', 'key'], equals: 'elden-ring' } }, { metadata: { path: ['area', 'code'], equals: 'AU' } }],
       });
+      // والبحث داخلها لا يمحو العلامة ولا المنطقة
+      await service.findAllPublic(query({ category: 'intl-cards', brand: 'adidas', area: 'DE', search: '25' }));
+      const and = prisma.product.findMany.mock.calls[2][0].where.AND;
+      expect(and).toHaveLength(3);
+      expect(and[2]).toHaveProperty('OR');
+      expect(and.slice(0, 2)).toEqual([{ metadata: { path: ['cardBrand', 'key'], equals: 'adidas' } }, { metadata: { path: ['area', 'code'], equals: 'DE' } }]);
+      expect(JSON.stringify(and[2])).toContain('"contains":"25"');
     });
 
     it('strips cost, prices the page and reports stock', async () => {

@@ -32,6 +32,11 @@ describe('supplierNames', () => {
     expect(areaOf('AU')).toEqual({ code: 'AU', ar: 'أستراليا', en: 'Australia', rank: 5 });
     expect(areaOf('United States')).toMatchObject({ code: 'US', ar: 'الولايات المتحدة', rank: 5 });
     expect(areaOf('Turkey')).toMatchObject({ code: 'TR', rank: 5 });
+    // المناطق الواسعة لا تأخذ رمز دولة: NA ناميبيا وME الجبل الأسود
+    expect(areaOf('North America')).toMatchObject({ code: 'NAMERICA', rank: 3 });
+    expect(areaOf('NA')).toMatchObject({ code: 'NAMERICA', rank: 3 });
+    expect(areaOf('Middle East')).toMatchObject({ code: 'MIDEAST', rank: 3 });
+    expect(areaOf('Namibia')).toMatchObject({ code: 'NA', rank: 5 });
     expect(areaOf('Other / custom restrictions')).toMatchObject({ code: 'OTHER', ar: 'دول محددة', rank: 9 });
     expect(areaOf('Atlantis Islands')).toMatchObject({ code: 'ATLANTIS-ISLANDS', ar: 'Atlantis Islands', rank: 8 });
   });

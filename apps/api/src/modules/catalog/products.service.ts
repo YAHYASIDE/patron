@@ -90,17 +90,17 @@ export class ProductsService {
       ...(query.categoryId && { categoryId: query.categoryId }),
       ...(query.category && { category: { slug: query.category } }),
       ...(query.excludeCategory && { NOT: { category: { slug: { in: query.excludeCategory.split(',') } } } }),
-      ...((query.brand || query.area) && {
-        AND: [
-          ...(query.brand ? [{ metadata: { path: ['cardBrand', 'key'], equals: query.brand } }] : []),
-          ...(query.area ? [{ metadata: { path: ['area', 'code'], equals: query.area } }] : []),
-        ],
-      }),
       ...(query.gameId && { gameId: query.gameId }),
       ...(query.type && { type: query.type }),
       ...(query.isFeatured !== undefined && { isFeatured: query.isFeatured }),
-      ...(query.search && searchWords(query.search)),
     };
+    // العلامة والمنطقة والبحث كلها شروط AND: تُجمع في مصفوفة واحدة كي لا يمحو أحدها الآخر
+    const and: Prisma.ProductWhereInput[] = [
+      ...(query.brand ? [{ metadata: { path: ['cardBrand', 'key'], equals: query.brand } }] : []),
+      ...(query.area ? [{ metadata: { path: ['area', 'code'], equals: query.area } }] : []),
+      ...(query.search ? (searchWords(query.search).AND as Prisma.ProductWhereInput[]) : []),
+    ];
+    if (and.length) where.AND = and;
 
     const [products, total] = await this.prisma.$transaction([
       this.prisma.product.findMany({
