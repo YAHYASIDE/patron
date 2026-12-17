@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ProviderRegistry } from './provider-registry.service';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
+import { ProviderHttpError } from './adapters/base-http.adapter';
 import { BRAND_CHECK_KEY, brandCheck, CENSUS_KEY, census, OPERATOR_BRANDS, OPERATOR_CHECK_KEY, WANTED_BRANDS, type CensusOffer } from './catalog-census';
 
 /** فئات GamesDrop الموثّقة؛ كل ما لا يدخل فيها يظهر في «أخرى». */
@@ -11,6 +12,22 @@ export const CATEGORIES = ['Top Up', 'Gift Cards'] as const;
 const PAGE = 1000;
 /** حدّ أمان: لا يُقرأ أكثر من هذا من الصفحات لكل فئة. */
 const MAX_PAGES = 30;
+/** محاولات قراءة الصفحة الواحدة وانتظار ما بينها: مهلة صفحة واحدة لا تُسقط القراءة كلها. */
+const PAGE_ATTEMPTS = 3;
+const RETRY_WAIT_MS = [5_000, 15_000];
+
+/** يعيد المحاولة عند الأخطاء المؤقتة فقط (مهلة، 429، 5xx). */
+export async function withRetry<T>(fn: () => Promise<T>, attempts = PAGE_ATTEMPTS, waits = RETRY_WAIT_MS): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      const retryable = e instanceof ProviderHttpError ? e.retryable : false;
+      if (!retryable || i >= attempts) throw e;
+      await new Promise((r) => setTimeout(r, waits[Math.min(i - 1, waits.length - 1)] ?? 0));
+    }
+  }
+}
 
 /**
  * إحصاء كتالوج المورّد (قراءة فقط، لا شراء ولا كتابة على المنتجات). يعمل مرة واحدة بعد التشغيل
@@ -100,7 +117,7 @@ export class CatalogCensusService implements OnApplicationBootstrap {
     for (const category of categories) {
       const label = category ?? 'all';
       for (let page = 1; page <= maxPages; page++) {
-        const res = await adapter.searchCatalog(creds, { page, limit: PAGE, strict: true, ...(category && { category }) });
+        const res = await withRetry(() => adapter.searchCatalog(creds, { page, limit: PAGE, strict: true, ...(category && { category }) }));
         if (page === 1) reported[label] = res.total;
         // «الكل» يُقرأ لمعرفة ما ليس في الفئتين فقط
         rows.push(...res.offers.map((o) => ({ ...o, category: category ?? 'other' })));
