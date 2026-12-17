@@ -86,7 +86,7 @@ describe('TokenService', () => {
   });
 
   it('revokes everything when an already-rotated token is replayed', async () => {
-    prisma.refreshToken.findUnique.mockResolvedValue(stored({ revokedAt: new Date(), replacedBy: 'next' }));
+    prisma.refreshToken.findUnique.mockResolvedValue(stored({ revokedAt: new Date(Date.now() - 5 * 60_000), replacedBy: 'next' }));
 
     await expect(service.rotate('stolen')).rejects.toThrow(/reuse detected/);
     expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith(

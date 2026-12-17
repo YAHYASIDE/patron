@@ -179,8 +179,21 @@ describe('Accounts & sign-in (integration)', () => {
       const { user, number } = await ownerWithPassword();
       const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       await tokens.rotate(first.refreshToken);
+      // بعد مهلة الدقيقة: إعادة استعمال الرمز القديم سرقة
+      await prisma.refreshToken.updateMany({ where: { userId: user.id, replacedBy: { not: null } }, data: { revokedAt: new Date(Date.now() - 5 * 60_000) } });
       await expect(tokens.rotate(first.refreshToken)).rejects.toThrow(/reuse detected/);
       expect(await prisma.refreshToken.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
+    });
+
+    it('two requests that renew one after the other with the same token keep the customer signed in', async () => {
+      const { user, number } = await ownerWithPassword();
+      const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
+      const a = await tokens.rotate(first.refreshToken);
+      // الطلب الثاني وصل بعد ثوانٍ بالرمز نفسه (شبكة بطيئة): لا تُنهى الجلسات
+      const b = await tokens.rotate(first.refreshToken);
+      await expect(strategy.validate(jwt.decode(b.accessToken))).resolves.toMatchObject({ id: user.id });
+      await expect(tokens.rotate(a.refreshToken)).resolves.toHaveProperty('accessToken');
+      expect(sidOf(b.accessToken)).toBe(sidOf(a.accessToken));
     });
   });
 
