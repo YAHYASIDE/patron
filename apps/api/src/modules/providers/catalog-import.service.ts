@@ -6,6 +6,8 @@ import { StaffNotificationsService } from '../staff-notifications/staff-notifica
 import { CatalogCensusService, CATEGORIES } from './catalog-census.service';
 import { IMPORT_KEY, importPlan, type ImportGroup } from './catalog-import';
 import { CENSUS_KEY } from './catalog-census';
+import { artUrl } from '../../bootstrap/catalog-pack';
+import { supplierBrand, supplierNames } from '../../bootstrap/supplier-names';
 
 /** أقصى ما يُضاف في دفعة واحدة؛ الباقي في الدفعة التالية. */
 export const IMPORT_BATCH = 500;
@@ -103,11 +105,12 @@ export class CatalogImportService implements OnApplicationBootstrap {
     const { provider, unique } = read;
     const [links, gdSkus, categories] = await Promise.all([
       this.prisma.productProvider.findMany({ where: { providerId: provider.id }, select: { providerSku: true, productId: true } }),
-      this.prisma.product.findMany({ where: { sku: { startsWith: 'GD-' } }, select: { sku: true } }),
+      this.prisma.product.findMany({ where: { OR: [{ sku: { startsWith: 'GD-' } }, { sku: { contains: '-GD' } }] }, select: { sku: true } }),
       this.prisma.category.findMany({ where: { slug: { in: Object.values(CATEGORY_FOR) } }, select: { id: true, slug: true } }),
     ]);
     const linked = new Map(links.map((l) => [l.providerSku, l.productId]));
-    const taken = new Set(gdSkus.map((p) => p.sku.slice(3))); // مسودة أو إضافة سابقة، ولو حُذفت
+    // مسودة أو إضافة سابقة، ولو حُذفت؛ «GC-ROBLOX-GD<رقم>» إضافة انضمت إلى صفحة علامتها
+    const taken = new Set(gdSkus.map((p) => /(?:^|-)GD-?(.+)$/.exec(p.sku)?.[1]).filter((x): x is string => !!x));
     const categoryId = new Map(categories.map((c) => [c.slug, c.id]));
     const plan = importPlan(unique, linked, taken, max);
 
@@ -126,11 +129,12 @@ export class CatalogImportService implements OnApplicationBootstrap {
           const chunk = group.offers.slice(i, i + CHUNK);
           await this.prisma.$transaction(async (tx) => {
             for (const offer of chunk) {
+              const names = supplierNames(base.brand, base.label, offer.title);
               await tx.product.create({
                 data: {
-                  sku: 'GD-' + offer.offerId,
-                  nameAr: `${base.label} — ${offer.title}`.slice(0, 200),
-                  nameEn: `${group.productName} — ${offer.title}`.slice(0, 200),
+                  sku: base.skuPrefix ? `${base.skuPrefix}-GD${offer.offerId}` : 'GD-' + offer.offerId,
+                  nameAr: names.nameAr,
+                  nameEn: names.nameEn,
                   type: base.type,
                   categoryId: base.categoryId,
                   gameId: base.gameId,
@@ -191,34 +195,45 @@ export class CatalogImportService implements OnApplicationBootstrap {
     return summary;
   }
 
-  /** لعبة المجموعة وتصنيفها وصورتها: من منتجنا المشابه، أو لعبة جديدة باسمها عند المورّد. */
+  /**
+   * لعبة المجموعة وتصنيفها وصورتها: من منتجنا المشابه، أو لعبة العلامة sup-<slug> باسمها العربي
+   * وصورتها، أو (علامة لا نعرفها) لعبة جديدة باسمها عند المورّد.
+   */
   private async baseFor(group: ImportGroup, categoryId: ReadonlyMap<string, string>) {
+    const brand = supplierBrand(group.productName);
     if (group.modelProductId) {
       const m = await this.prisma.product.findUnique({
         where: { id: group.modelProductId },
-        select: { type: true, categoryId: true, gameId: true, imageUrl: true, maxPerOrder: true, etaMinutes: true, nameAr: true, game: { select: { nameAr: true } } },
+        select: {
+          sku: true, type: true, categoryId: true, gameId: true, imageUrl: true, maxPerOrder: true, etaMinutes: true,
+          game: { select: { nameAr: true, nameEn: true } },
+        },
       });
       if (m) {
         return {
-          newGame: false, label: m.game?.nameAr ?? group.productName, type: m.type, categoryId: m.categoryId, gameId: m.gameId,
-          imageUrl: m.imageUrl, maxPerOrder: m.maxPerOrder, etaMinutes: m.etaMinutes,
+          newGame: false, brand: brand ?? (m.game ? supplierBrand(m.game.nameEn) : null), label: m.game?.nameAr ?? group.productName,
+          type: m.type, categoryId: m.categoryId, gameId: m.gameId, imageUrl: m.imageUrl, maxPerOrder: m.maxPerOrder, etaMinutes: m.etaMinutes,
+          // بلا لعبة يجمع المتجر البطاقات برمزها: «GC-ROBLOX-10» ← «GC-ROBLOX-GD<رقم العرض>»
+          skuPrefix: m.gameId ? null : m.sku.split('-').slice(0, -1).join('-') || null,
         };
       }
     }
     const cat = categoryId.get(CATEGORY_FOR[group.category] ?? 'games') ?? categoryId.get('games');
     if (!cat) return null;
-    const slug = `gd-${(group.productId ?? group.productName).toString().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`;
+    const slug = brand
+      ? `sup-${brand.slug}`
+      : `gd-${(group.productId ?? group.productName).toString().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`;
     const existing = await this.prisma.game.findUnique({ where: { slug }, select: { id: true } });
     const game = existing ?? await this.prisma.game.create({
       data: {
-        slug, nameAr: group.productName, nameEn: group.productName, categoryId: cat, isActive: true,
+        slug, nameAr: brand?.ar ?? group.productName, nameEn: brand?.en ?? group.productName, categoryId: cat, isActive: true,
         sortOrder: 500, inputSchema: group.needsPlayerId ? PLAYER_ID : [],
       },
       select: { id: true },
     });
     return {
-      newGame: !existing, label: group.productName, type: TYPE_FOR[group.category] ?? ProductType.GAME_TOPUP, categoryId: cat, gameId: game.id,
-      imageUrl: null, maxPerOrder: 5, etaMinutes: 5,
+      newGame: !existing, brand, label: group.productName, type: TYPE_FOR[group.category] ?? ProductType.GAME_TOPUP, categoryId: cat,
+      gameId: game.id, imageUrl: brand ? artUrl(slug) : null, maxPerOrder: 5, etaMinutes: 5, skuPrefix: null,
     };
   }
 }
