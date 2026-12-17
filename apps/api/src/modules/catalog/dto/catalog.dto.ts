@@ -102,9 +102,12 @@ export class UpdateProductDto extends PartialType(CreateProductDto) {}
 
 export class QueryCatalogDto extends PaginationDto {
   @IsOptional() @IsUUID() categoryId?: string;
-  /** القسم برمزه (pc-keys)، وexcludeCategory: كل شيء إلا هذا القسم (المتجر يحمّل الكتالوج دون المفاتيح). */
+  /**
+   * القسم برمزه (pc-keys)، وexcludeCategory: كل شيء إلا هذه الأقسام، برموز مفصولة بفواصل
+   * (المتجر يحمّل الكتالوج دون مفاتيح ستيم وبطاقات الدول الأخرى).
+   */
   @IsOptional() @IsString() @Matches(/^[a-z0-9-]{1,60}$/) category?: string;
-  @IsOptional() @IsString() @Matches(/^[a-z0-9-]{1,60}$/) excludeCategory?: string;
+  @IsOptional() @IsString() @Matches(/^[a-z0-9-]{1,60}(,[a-z0-9-]{1,60}){0,5}$/) excludeCategory?: string;
   @IsOptional() @IsUUID() gameId?: string;
   @IsOptional() @IsEnum(ProductType) type?: ProductType;
   @IsOptional() @Type(() => Boolean) @IsBoolean() isActive?: boolean;

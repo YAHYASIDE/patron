@@ -96,7 +96,7 @@ describe('PriceWatchService', () => {
   it('checks only products sold by automatic purchase, and never changes a selling price', async () => {
     const res = await service.run('schedule');
     expect(prisma.productProvider.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ isActive: true, product: { deletedAt: null, isActive: true, delivery: 'AUTO_PROVIDER', NOT: { sku: { startsWith: 'KEY-STEAM-' } } } }),
+      where: expect.objectContaining({ isActive: true, product: { deletedAt: null, isActive: true, delivery: 'AUTO_PROVIDER', NOT: { category: { slug: { in: ['pc-keys', 'intl-cards'] } } } } }),
     }));
     expect(res).toMatchObject({ checked: 5, ok: 2, rose: 2, frozen: 1, limitRaised: 1, unavailable: 1, errors: 0 });
     for (const [arg] of prisma.product.update.mock.calls) expect(arg.data.sellPrice).toBeUndefined();

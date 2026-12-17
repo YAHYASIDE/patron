@@ -127,8 +127,8 @@ describe('MaintenanceProcessor', () => {
     expect(priceWatch.run).toHaveBeenCalledWith('schedule');
   });
 
-  it('runs the daily Steam keys batch (price check from the catalog, then new keys)', async () => {
-    expect(await processor.process(job(JOBS.STEAM_KEYS))).toEqual({ created: 3 });
+  it('runs the daily bulk catalog (Steam keys, other-country cards): price check from the catalog, then new ones', async () => {
+    expect(await processor.process(job(JOBS.BULK_CATALOG))).toEqual({ created: 3 });
     expect(steamKeys.run).toHaveBeenCalledWith('schedule');
   });
 

@@ -39,7 +39,7 @@ export class ProductsService {
       isActive: true,
       ...(query.categoryId && { categoryId: query.categoryId }),
       ...(query.category && { category: { slug: query.category } }),
-      ...(query.excludeCategory && { NOT: { category: { slug: query.excludeCategory } } }),
+      ...(query.excludeCategory && { NOT: { category: { slug: { in: query.excludeCategory.split(',') } } } }),
       ...(query.gameId && { gameId: query.gameId }),
       ...(query.type && { type: query.type }),
       ...(query.isFeatured !== undefined && { isFeatured: query.isFeatured }),

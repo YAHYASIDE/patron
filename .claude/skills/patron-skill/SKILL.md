@@ -158,8 +158,29 @@ second purchase. Test offer 999 proves the token without real stock.
   - `supplier-polish.ts` (marker `supplier.catalog_import.polish.v1`, run by the
     pack runner) applied this once to the first 492 imported products and hid the
     emptied `gd-*` games.
-  - Never add PC keys or the excluded groups without the owner's explicit
-    decision.
+  - Rewarble vouchers for a service (Spotify, ChatGPT…) are allowed; money
+    transfer, crypto and adult vouchers stay excluded (`EXCLUDED`).
+- Bulk sections (owner, 17 Dec 2026: «أضف أكثر ما يمكن», other regions are
+  fine because customers use a VPN), `BulkCatalogService` (job `bulk-catalog`,
+  02:27 daily + 8 min after boot, marker `supplier.bulk_catalog`, 20 h gap):
+  - reads the whole GamesDrop catalog once (`readCatalog(..., 150 pages)`);
+  - `pc-keys` «مفاتيح الألعاب»: Steam/Xbox/EA/Ubisoft keys
+    (`game-keys.ts`), SKU `KEY-<STEAM|XBOX|EA|UBI>-<offerId>`, 3000/day,
+    dearest first;
+  - `intl-cards` «بطاقات الدول الأخرى»: Gift Cards not `allowed` for MR
+    (`intl-cards.ts`), SKU `GD-<offerId>`, name with the country in Arabic
+    (`regionAr`), 5000/day, known brands first;
+  - prices of both are checked from that same catalog read (pause above
+    max cost / out of stock, metadata.keyPaused; resume only what it paused).
+    `PriceWatchService` skips these categories (it quotes one offer at a time).
+  - The store never loads these categories in `useCatalog`
+    (`excludeCategory=pc-keys,intl-cards`); they have their own search pages
+    `/keys` and `/cards`. Watch backup size as they grow (backups load whole
+    tables).
+- Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
+  Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
+  Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another
+  supplier).
 
 **Known gap:** the older HTTP adapters (fazercards, foxreload) are unverified,
 mapped to game top-ups. There is **no CODE_POOL auto-dispenser** yet, so a

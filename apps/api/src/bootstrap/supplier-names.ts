@@ -65,6 +65,77 @@ export const SUPPLIER_BRANDS: SupplierBrand[] = [
   { match: 'american express', slug: 'amex', ar: 'بطاقة أمريكان إكسبريس', en: 'American Express gift card' },
   { match: 'xsolla', slug: 'xsolla', ar: 'إكسولا جولد', en: 'Xsolla Gold' },
   { match: 'pubg mobile', slug: 'pubg-mobile', ar: 'ببجي موبايل', en: 'PUBG Mobile' },
+  // علامات عالمية لبطاقات الدول الأخرى (طلب المالك: «أضف كل البطاقات عند الدول الأخرى والاشتراكات»)
+  { match: 'google play', slug: 'google-play', ar: 'بطاقة جوجل بلاي', en: 'Google Play gift card' },
+  { match: 'netflix', slug: 'netflix', ar: 'بطاقة نتفليكس', en: 'Netflix gift card' },
+  { match: 'amazon', slug: 'amazon', ar: 'بطاقة أمازون', en: 'Amazon gift card' },
+  { match: 'playstation', slug: 'playstation', ar: 'بطاقة بلايستيشن', en: 'PlayStation gift card' },
+  { match: 'psn', slug: 'playstation', ar: 'بطاقة بلايستيشن', en: 'PlayStation gift card' },
+  { match: 'apple', slug: 'apple', ar: 'بطاقة آبل', en: 'Apple gift card' },
+  { match: 'itunes', slug: 'apple', ar: 'بطاقة آبل', en: 'Apple gift card' },
+  { match: 'app store', slug: 'apple', ar: 'بطاقة آبل', en: 'Apple gift card' },
+  { match: 'spotify', slug: 'spotify', ar: 'بطاقة سبوتيفاي', en: 'Spotify gift card' },
+  { match: 'razer gold', slug: 'razer-gold', ar: 'رصيد ريزر جولد', en: 'Razer Gold' },
+  { match: 'twitch', slug: 'twitch', ar: 'بطاقة تويتش', en: 'Twitch gift card' },
+  { match: 'shahid', slug: 'shahid', ar: 'اشتراك شاهد', en: 'Shahid' },
+  { match: 'call of duty', slug: 'call-of-duty', ar: 'كول أوف ديوتي', en: 'Call of Duty' },
+  { match: 'snapchat', slug: 'snapchat', ar: 'سناب شات بلس', en: 'Snapchat+' },
+  { match: 'discord', slug: 'discord', ar: 'ديسكورد نيترو', en: 'Discord Nitro' },
+  { match: 'chatgpt', slug: 'chatgpt', ar: 'اشتراك شات جي بي تي', en: 'ChatGPT' },
+  { match: 'claude', slug: 'claude', ar: 'اشتراك Claude', en: 'Claude' },
+  { match: 'airbnb', slug: 'airbnb', ar: 'بطاقة إير بي إن بي', en: 'Airbnb gift card' },
+  { match: 'ikea', slug: 'ikea', ar: 'بطاقة إيكيا', en: 'IKEA gift card' },
+  { match: 'starbucks', slug: 'starbucks', ar: 'بطاقة ستاربكس', en: 'Starbucks gift card' },
+  { match: 'ebay', slug: 'ebay', ar: 'بطاقة إي باي', en: 'eBay gift card' },
+  { match: 'walmart', slug: 'walmart', ar: 'بطاقة وول مارت', en: 'Walmart gift card' },
+  { match: 'target', slug: 'target', ar: 'بطاقة تارجت', en: 'Target gift card' },
+  { match: 'sephora', slug: 'sephora', ar: 'بطاقة سيفورا', en: 'Sephora gift card' },
+  { match: 'nike', slug: 'nike', ar: 'بطاقة نايكي', en: 'Nike gift card' },
+  { match: 'adidas', slug: 'adidas', ar: 'بطاقة أديداس', en: 'adidas gift card' },
+  { match: 'h&m', slug: 'hm', ar: 'بطاقة إتش آند إم', en: 'H&M gift card' },
+  { match: 'zalando', slug: 'zalando', ar: 'بطاقة زالاندو', en: 'Zalando gift card' },
+  { match: 'zara', slug: 'zara', ar: 'بطاقة زارا', en: 'Zara gift card' },
+  { match: 'deliveroo', slug: 'deliveroo', ar: 'بطاقة ديليفرو', en: 'Deliveroo gift card' },
+  { match: 'careem', slug: 'careem', ar: 'بطاقة كريم', en: 'Careem' },
+  { match: 'noon', slug: 'noon', ar: 'بطاقة نون', en: 'noon gift card' },
+  { match: 'talabat', slug: 'talabat', ar: 'بطاقة طلبات', en: 'talabat' },
+  { match: 'free fire', slug: 'free-fire', ar: 'فري فاير', en: 'Free Fire' },
+  { match: 'garena', slug: 'garena', ar: 'رصيد جارينا', en: 'Garena Shells' },
+  { match: 'mobile legends', slug: 'mobile-legends', ar: 'موبايل ليجندز', en: 'Mobile Legends' },
+  { match: 'valorant', slug: 'valorant', ar: 'فالورانت', en: 'Valorant' },
+  { match: 'league of legends', slug: 'league-of-legends', ar: 'ليج أوف ليجندز', en: 'League of Legends' },
+  { match: 'riot', slug: 'riot', ar: 'بطاقة رايوت جيمز', en: 'Riot Games' },
+  { match: 'fortnite', slug: 'fortnite', ar: 'فورتنايت (في-باكس)', en: 'Fortnite V-Bucks' },
+  { match: 'epic games', slug: 'epic-games', ar: 'بطاقة إيبك جيمز', en: 'Epic Games' },
+  { match: 'minecraft', slug: 'minecraft', ar: 'ماينكرافت', en: 'Minecraft' },
+  { match: 'ea', slug: 'ea', ar: 'بطاقة EA', en: 'EA' },
+  { match: 'ea sports fc', slug: 'ea-fc', ar: 'نقاط EA FC', en: 'EA SPORTS FC Points' },
+  { match: 'ubisoft', slug: 'ubisoft', ar: 'بطاقة يوبيسوفت', en: 'Ubisoft' },
+  { match: 'battle.net', slug: 'battle-net', ar: 'بطاقة باتل.نت', en: 'Battle.net' },
+  { match: 'blizzard', slug: 'battle-net', ar: 'بطاقة باتل.نت', en: 'Battle.net' },
+  { match: 'tinder', slug: 'tinder', ar: 'اشتراك تيندر', en: 'Tinder' },
+  { match: 'youtube', slug: 'youtube', ar: 'يوتيوب بريميوم', en: 'YouTube Premium' },
+  { match: 'hulu', slug: 'hulu', ar: 'بطاقة هولو', en: 'Hulu' },
+  { match: 'hbo', slug: 'hbo', ar: 'اشتراك HBO', en: 'HBO' },
+  { match: 'paramount', slug: 'paramount', ar: 'اشتراك باراماونت+', en: 'Paramount+' },
+  { match: 'crunchyroll', slug: 'crunchyroll', ar: 'اشتراك كرانشي رول', en: 'Crunchyroll' },
+  { match: 'deezer', slug: 'deezer', ar: 'اشتراك ديزر', en: 'Deezer' },
+  { match: 'anghami', slug: 'anghami', ar: 'اشتراك أنغامي', en: 'Anghami' },
+  { match: 'disney', slug: 'disney', ar: 'بطاقة ديزني', en: 'Disney' },
+  { match: 'starzplay', slug: 'starzplay', ar: 'اشتراك ستارز بلاي', en: 'STARZPLAY' },
+  { match: 'genshin impact', slug: 'genshin', ar: 'جينشين إمباكت', en: 'Genshin Impact' },
+  { match: 'fiverr', slug: 'fiverr', ar: 'رصيد فايفر', en: 'Fiverr' },
+  { match: 'booking.com', slug: 'booking', ar: 'بطاقة بوكينج', en: 'Booking.com' },
+  { match: 'aliexpress', slug: 'aliexpress', ar: 'بطاقة علي إكسبرس', en: 'AliExpress' },
+  { match: 'temu', slug: 'temu', ar: 'بطاقة تيمو', en: 'Temu' },
+  { match: 'patreon', slug: 'patreon', ar: 'رصيد باتريون', en: 'Patreon' },
+  { match: 'midjourney', slug: 'midjourney', ar: 'اشتراك ميدجورني', en: 'Midjourney' },
+  { match: 'facebook', slug: 'facebook', ar: 'رصيد إعلانات فيسبوك', en: 'Facebook Ads' },
+  { match: 'tiktok', slug: 'tiktok', ar: 'رصيد تيك توك', en: 'TikTok' },
+  { match: 'google', slug: 'google-play', ar: 'بطاقة جوجل بلاي', en: 'Google Play gift card' },
+  { match: 'uber eats', slug: 'uber', ar: 'بطاقة أوبر', en: 'Uber gift card' },
+  { match: 'candy crush', slug: 'candy-crush', ar: 'كاندي كراش', en: 'Candy Crush' },
+  { match: 'apex legends', slug: 'apex', ar: 'أبيكس ليجندز', en: 'Apex Legends' },
 ];
 
 const BY_LENGTH = [...SUPPLIER_BRANDS].sort((a, b) => b.match.length - a.match.length);
@@ -181,4 +252,50 @@ export function supplierNames(brand: SupplierBrand | null, brandFallback: string
     nameAr: `${ar} ${partAr}`.replace(/\s+/g, ' ').trim().slice(0, 200),
     nameEn: `${en} ${partEn}`.replace(/\s+/g, ' ').trim().slice(0, 200),
   };
+}
+
+/**
+ * علامة اسم «منتج» المورّد مع ملاحظة الاسم: قسائم Rewarble («Rewarble Spotify») تُستبدل على
+ * موقع Rewarble برصيد الخدمة، فتُسمّى باسم الخدمة مع «(قسيمة Rewarble)».
+ */
+export function brandOf(productName: string): { brand: SupplierBrand | null; note: string } {
+  const rewarble = /^rewarble\s+/i.test(productName.trim());
+  const rest = productName.trim().replace(/^rewarble\s+/i, '');
+  return { brand: supplierBrand(rest), note: rewarble ? ' (قسيمة Rewarble)' : '' };
+}
+
+const REGIONS_AR: Record<string, string> = {
+  europe: 'أوروبا', eu: 'أوروبا', emea: 'أوروبا والشرق الأوسط وأفريقيا', 'north america': 'أمريكا الشمالية', na: 'أمريكا الشمالية',
+  'latin america': 'أمريكا اللاتينية', latam: 'أمريكا اللاتينية', 'south america': 'أمريكا الجنوبية', asia: 'آسيا', 'south east asia': 'جنوب شرق آسيا',
+  sea: 'جنوب شرق آسيا', mena: 'الشرق الأوسط وشمال أفريقيا', 'middle east': 'الشرق الأوسط', gcc: 'دول الخليج', africa: 'أفريقيا', oceania: 'أوقيانوسيا',
+  row: 'باقي العالم (عدا بعض الدول)', 'rest of world': 'باقي العالم (عدا بعض الدول)', 'other / custom restrictions': 'دول محددة',
+  af: 'أفريقيا', turkey: 'تركيا', 'czech republic': 'التشيك', usa: 'الولايات المتحدة', us: 'الولايات المتحدة', uk: 'المملكة المتحدة', uae: 'الإمارات', ksa: 'السعودية',
+};
+let countriesAr: Map<string, string> | null = null;
+
+/** «United States» ← «الولايات المتحدة»؛ ما لا يُعرف يبقى كما كتبه المورّد. null لـ «Global». */
+export function regionAr(region: string | null | undefined): string | null {
+  const r = (region ?? '').trim();
+  if (!r || /^(global|glb|worldwide|ww)$/i.test(r)) return null;
+  const key = r.toLowerCase();
+  if (REGIONS_AR[key]) return REGIONS_AR[key];
+  if (!countriesAr) {
+    countriesAr = new Map();
+    const en = new Intl.DisplayNames('en', { type: 'region' });
+    const ar = new Intl.DisplayNames('ar', { type: 'region' });
+    const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    for (const a of A) for (const b of A) {
+      const code = a + b;
+      try {
+        const name = en.of(code);
+        if (name && name !== code) {
+          countriesAr.set(name.toLowerCase(), ar.of(code) ?? name);
+          countriesAr.set(code.toLowerCase(), ar.of(code) ?? name);
+        }
+      } catch {
+        // رمز غير صالح
+      }
+    }
+  }
+  return countriesAr.get(key) ?? r.slice(0, 40);
 }

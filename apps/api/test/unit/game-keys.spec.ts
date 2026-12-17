@@ -1,40 +1,45 @@
-import { isSteamKey, keyNames, keysPlan, keysPriceCheck, keyTitle } from '../../src/modules/providers/steam-keys';
+import { isGameKey, keyNames, keysPlan, keysPriceCheck, keyTitle, PLATFORMS } from '../../src/modules/providers/game-keys';
 import type { CensusOffer } from '../../src/modules/providers/catalog-census';
 
-/** مفاتيح ألعاب ستيم: الاختيار والأسماء والدفعات وفحص الأسعار من الكتالوج. */
-describe('steam keys', () => {
+/** مفاتيح الألعاب: الاختيار والأسماء والدفعات وفحص الأسعار من الكتالوج. */
+describe('game keys', () => {
   const key = (sku: string, offerName: string, patch: Partial<CensusOffer> = {}): CensusOffer => ({
     sku, productName: offerName, offerName, price: 10, currency: 'USD', inStock: true, needsPlayerId: false, needsServer: false,
     countryCompatibility: 'blocked', region: 'Global', platform: 'Steam', category: 'other', ...patch,
   });
+  const xbox = PLATFORMS.find((p) => p.code === 'XBOX')!;
 
-  it('takes Steam keys from any region (owner: customers use a VPN), never wallets, adult games or other platforms', () => {
-    expect(isSteamKey(key('1', 'Cyberpunk 2077 Steam CD Key'))).toBe(true);
-    expect(isSteamKey(key('2', 'Steam Wallet USD 5', { category: 'Gift Cards' }))).toBe(false);
-    expect(isSteamKey(key('3', 'Hentai Girls Steam CD Key'))).toBe(false);
-    expect(isSteamKey(key('4', 'FIFA 23 Origin CD Key', { platform: 'EA App' }))).toBe(false);
-    expect(isSteamKey(key('5', 'Elden Ring Steam CD Key', { inStock: false }))).toBe(false);
+  it('takes Steam, Xbox, EA and Ubisoft keys from any region (owner: customers use a VPN); never wallets, prepaid cards or adult games', () => {
+    expect(isGameKey(key('1', 'Cyberpunk 2077 Steam CD Key'))).toBe(true);
+    expect(isGameKey(key('2', 'Atomic Heart XBOX One / Xbox Series X|S CD Key', { platform: 'Xbox' }))).toBe(true);
+    expect(isGameKey(key('3', 'FIFA 23 Origin CD Key', { platform: 'EA App' }))).toBe(true);
+    expect(isGameKey(key('4', 'Steam Wallet USD 5', { category: 'Gift Cards' }))).toBe(false);
+    expect(isGameKey(key('5', 'XBOX Live €30 Prepaid Card', { platform: 'Xbox' }))).toBe(false);
+    expect(isGameKey(key('6', 'Hentai Girls Steam CD Key'))).toBe(false);
+    expect(isGameKey(key('7', 'Elden Ring Steam CD Key', { inStock: false }))).toBe(false);
+    expect(isGameKey(key('8', 'Some Game Key', { platform: 'Meta Quest' }))).toBe(false);
   });
 
-  it('names: Arabic first, the region spelled out, a clear note for VPN', () => {
+  it('names: Arabic first, the platform and the region spelled out, a clear note for VPN', () => {
     expect(keyTitle('Cyberpunk 2077 Steam CD Key GLB')).toBe('Cyberpunk 2077');
-    expect(keyTitle('Wizard time! Steam CD Key GLB')).toBe('Wizard time!');
+    expect(keyTitle('Call of Duty: Modern Warfare 3 (2011) PC Steam CD Key')).toBe('Call of Duty: Modern Warfare 3 (2011)');
+    expect(keyTitle('Call of Duty: Advanced Warfare Gold Edition AR XBOX One CD Key', xbox)).toBe('Call of Duty: Advanced Warfare Gold Edition');
     const n = keyNames({ offerName: 'Elden Ring Steam CD Key', region: 'EU' });
     expect(n.nameAr).toBe('مفتاح ستيم: Elden Ring (أوروبا)');
     expect(n.nameEn).toBe('Elden Ring — Steam key (EU)');
     expect(n.description).toContain('VPN');
-    expect(keyNames({ offerName: 'Portal 2 Steam CD Key', region: 'Global' }).nameAr).toBe('مفتاح ستيم: Portal 2');
+    expect(keyNames({ offerName: 'Halo Infinite XBOX One CD Key', region: 'Global' }, xbox).nameAr).toBe('مفتاح إكس بوكس: Halo Infinite');
   });
 
-  it('a batch: dearest first, one offer per game and region (the cheapest), never one added before', () => {
+  it('a batch: dearest first, one offer per platform, game and region (the cheapest), never one added before', () => {
     const plan = keysPlan([
       key('1', 'Cheap Game Steam CD Key', { price: 1 }),
       key('2', 'Big Game Steam CD Key', { price: 40 }),
       key('3', 'Big Game Steam Key', { price: 35 }),
-      key('4', 'Mid Game Steam CD Key', { price: 9 }),
+      key('4', 'Big Game XBOX One CD Key', { price: 30, platform: 'Xbox' }),
       key('5', 'Old Game Steam CD Key', { price: 50 }),
     ], new Set(['5']), 2);
-    expect(plan.offers.map((o) => o.offerId)).toEqual(['3', '4']);
+    expect(plan.offers.map((o) => o.sku)).toEqual(['KEY-STEAM-3', 'KEY-XBOX-4']);
     expect(plan.offers[0]).toMatchObject({ cost: 35, sell: 38.5 });
     expect(plan).toMatchObject({ total: 5, remaining: 1 });
   });
