@@ -29,6 +29,8 @@ import { withRef } from './ref-store';
  * nameAr and nameEn, and the rest of the store reads nameAr. Swapping here
  * once keeps every card, cart line and brand title in the visitor's language.
  */
+export type CardBrand = { key: string; nameAr: string; nameEn: string; imageUrl: string | null; count: number };
+
 function localizeProduct(p: Product): Product {
   if (getLang() === 'ar') return p;
   return {
@@ -325,11 +327,20 @@ export const catalog = {
       category?: string;
       /** روابط أقسام (slug) تُستبعد من النتائج، مفصولة بفواصل (حتى 6)، مثل `pc-keys,intl-cards`. */
       excludeCategory?: string;
+      /** علامة بطاقة في قسم البطاقات (كل بطاقات أديداس مثلًا). */
+      brand?: string;
     } = {},
   ) {
     return request<Paginated<Product>>(`/catalog/products${qs(params)}`).then((r) => ({
       ...r,
       data: r.data.map(localizeProduct),
+    }));
+  },
+  /** علامات قسم البطاقات: بطاقة واحدة لكل علامة مع عدد بطاقاتها. */
+  cardBrands(params: { category: string; search?: string; page?: number; limit?: number }) {
+    return request<Paginated<CardBrand>>(`/catalog/card-brands${qs(params)}`).then((r) => ({
+      ...r,
+      data: r.data.map((b) => (getLang() === 'ar' ? b : { ...b, nameAr: b.nameEn || b.nameAr })),
     }));
   },
   product(idOrSku: string, currency?: string) {

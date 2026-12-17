@@ -27,6 +27,8 @@ export type BulkSection = {
   fallbackImage: string;
   /** صور المورّد للبطاقات بأشكال مختلفة: تُعرض كاملة بدل قصّها. */
   imageFit: 'cover' | 'contain';
+  /** القسم يُعرض علامات (بطاقة لكل علامة) ثم بطاقات العلامة المختارة (?brand=). */
+  grouped: boolean;
 };
 
 export const BULK_SECTIONS: BulkSection[] = [
@@ -47,6 +49,7 @@ export const BULK_SECTIONS: BulkSection[] = [
     tileImage: '/art/pc-key.svg',
     fallbackImage: '/art/pc-key.svg',
     imageFit: 'cover',
+    grouped: false,
   },
   {
     id: 'cards',
@@ -65,6 +68,7 @@ export const BULK_SECTIONS: BulkSection[] = [
     tileImage: '/art/brand/intl-cards.svg',
     fallbackImage: '/art/intl-card.svg',
     imageFit: 'contain',
+    grouped: true,
   },
 ];
 
