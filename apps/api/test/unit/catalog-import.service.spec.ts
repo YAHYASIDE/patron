@@ -79,3 +79,38 @@ describe('CatalogImportService', () => {
     expect(staff.notify).not.toHaveBeenCalled();
   });
 });
+
+describe('CatalogImportService: الإضافة التلقائية بعد النشر', () => {
+  const setup = (existing: string[]) => {
+    const prisma: any = {
+      systemSetting: {
+        findUnique: jest.fn(({ where }: { where: { key: string } }) => Promise.resolve(existing.includes(where.key) ? { value: {} } : null)),
+        upsert: jest.fn(),
+      },
+    };
+    const service = new CatalogImportService(prisma, {} as any, {} as any);
+    const run = jest.spyOn(service, 'run');
+    return { prisma, service, run };
+  };
+
+  it('second batch: runs again until nothing is left (at most a few batches), then never again', async () => {
+    const { prisma, service, run } = setup(['supplier.catalog_import']);
+    run.mockResolvedValueOnce({ created: 100, remaining: 35 } as any).mockResolvedValueOnce({ created: 35, remaining: 0 } as any);
+    await service.autoOnce();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(2);
+  });
+
+  it('already done: nothing runs', async () => {
+    const { service, run } = setup(['supplier.catalog_import', 'supplier.catalog_import.auto.v1', 'supplier.catalog_import.auto.v2']);
+    expect(await service.autoOnce()).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('stops when a batch adds nothing', async () => {
+    const { service, run } = setup([]);
+    run.mockResolvedValue({ created: 0, remaining: 10 } as any);
+    await service.autoOnce();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});
