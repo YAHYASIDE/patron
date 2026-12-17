@@ -148,7 +148,16 @@ second purchase. Test offer 999 proves the token without real stock.
   - batches of 500, at most 30 per supplier product;
   - the first batch runs once after deploy (marker `supplier.catalog_import`),
     later batches from the button in «المورّدون».
-  - New supplier products get a game `gd-<productId>`.
+  - Names and art: `bootstrap/supplier-names.ts` (`SUPPLIER_BRANDS`, Arabic
+    brand + denomination, e.g. «رصيد ستيم بعملات دولية 100 درهم إماراتي»).
+    A known brand gets one game `sup-<slug>` with art `/art/sup-<slug>.svg`
+    (`apps/storefront/scripts/generate-supplier-art.mjs`; a new brand needs a
+    `SUPPLIER_BRANDS` row and a rerun of the generator). An unknown brand gets
+    `gd-<productId>`. Like a game-less card we sell (Roblox): SKU
+    `GC-ROBLOX-GD<offerId>` so it joins that brand page.
+  - `supplier-polish.ts` (marker `supplier.catalog_import.polish.v1`, run by the
+    pack runner) applied this once to the first 492 imported products and hid the
+    emptied `gd-*` games.
   - Never add PC keys or the excluded groups without the owner's explicit
     decision.
 

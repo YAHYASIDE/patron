@@ -46,7 +46,7 @@ describe('CatalogImportService', () => {
     expect(res).toMatchObject({ created: 2, newGames: 1, remaining: 0 });
     expect(prisma.product.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        sku: 'GD-3', nameAr: 'ببجي موبايل — 3 UC', gameId: 'game-pubg', categoryId: 'cat-games', imageUrl: 'https://x/pubg.svg',
+        sku: 'GD-3', nameAr: 'ببجي موبايل 3 شدة', nameEn: 'PUBG Mobile 3 UC', gameId: 'game-pubg', categoryId: 'cat-games', imageUrl: 'https://x/pubg.svg',
         delivery: 'AUTO_PROVIDER', isActive: true, costPrice: 10, sellPrice: 11,
         providers: { create: { providerId: 'prov-1', providerSku: '3', providerCost: 10.3, isActive: true } },
       }),
@@ -59,8 +59,37 @@ describe('CatalogImportService', () => {
       data: expect.objectContaining({ slug: 'gd-20', nameEn: 'Steam', categoryId: 'cat-gift', inputSchema: [] }),
     }));
     expect(prisma.product.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ sku: 'GD-7', nameAr: 'Steam — $20 (US)', type: 'GIFT_CARD', gameId: 'game-new' }),
+      data: expect.objectContaining({ sku: 'GD-7', nameAr: 'Steam 20$', type: 'GIFT_CARD', gameId: 'game-new', imageUrl: null }),
     });
+  });
+
+  it('a brand we know: its Arabic name, one game per brand (sup-<slug>) with the brand art', async () => {
+    census.readCatalog.mockResolvedValue({
+      provider: { id: 'prov-1' }, creds: {}, reported: {},
+      unique: [offer('8', { productId: '30', productName: 'Steam Wallet - AED', category: 'Gift Cards', needsPlayerId: false, offerName: 'Steam Wallet AED 100 Gift Card - Steam - Global' })],
+    });
+    await service.run('owner');
+    expect(prisma.game.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ slug: 'sup-steam-wallet', nameAr: 'رصيد ستيم بعملات دولية' }),
+    }));
+    expect(prisma.product.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        sku: 'GD-8', nameAr: 'رصيد ستيم بعملات دولية 100 درهم إماراتي', imageUrl: expect.stringMatching(/\/art\/sup-steam-wallet\.svg$/),
+      }),
+    });
+  });
+
+  it('like a card we sell without a game (Roblox): joins its brand page through the SKU', async () => {
+    prisma.product.findUnique.mockResolvedValue({
+      sku: 'GC-ROBLOX-10', type: 'GIFT_CARD', categoryId: 'cat-gift', gameId: null, imageUrl: 'https://x/art/gc-roblox-10.svg', maxPerOrder: 5, etaMinutes: 5, game: null,
+    });
+    await service.run('owner');
+    expect(prisma.product.create).toHaveBeenCalledWith({ data: expect.objectContaining({ sku: 'GC-ROBLOX-GD3', gameId: null }) });
+  });
+
+  it('an offer added earlier under its brand SKU is not added again', async () => {
+    prisma.product.findMany.mockResolvedValue([{ sku: 'GD-2' }, { sku: 'GC-ROBLOX-GD3' }]);
+    expect(await service.run('owner')).toMatchObject({ created: 1 });
   });
 
   it('records the run and tells the owner', async () => {
