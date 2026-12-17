@@ -98,11 +98,17 @@ export class StaffEventsService {
     const order = await this.order(orderId);
     if (!order || !['FAILED', 'PARTIALLY_COMPLETED'].includes(order.status)) return;
     const partial = order.status === 'PARTIALLY_COMPLETED';
+    // فرق سعر المورّد: رُفض الشراء لأن سعره تجاوز التكلفة المتفق عليها، فيُقال ذلك صراحة
+    const priceRise = await this.prisma.orderItem.count({
+      where: { orderId, status: 'FAILED', lastError: { startsWith: 'price_above_cost' } },
+    });
     await this.staff.notify({
       type: 'order.failed',
       priority: 'URGENT',
       title: partial ? `جزء من الطلب ${order.orderNumber} لم يُسلَّم` : `فشل تسليم الطلب ${order.orderNumber}`,
-      body: 'الزبون دفع ولم يستلم كل ما طلبه. أعد المحاولة أو سلّم يدوياً أو استرجع المبلغ.',
+      body: priceRise
+        ? 'رفع المورّد سعره فوق التكلفة المتفق عليها، فلم نشترِ. راجع التكلفة في «المورّدون» ثم أعد المحاولة، أو سلّم يدوياً، أو استرجع المبلغ.'
+        : 'الزبون دفع ولم يستلم كل ما طلبه. أعد المحاولة أو سلّم يدوياً أو استرجع المبلغ.',
       link: `/orders/${order.id}`,
       dedupeKey: `order.failed:${order.id}`,
       entityType: 'Order',

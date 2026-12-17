@@ -10,6 +10,7 @@ describe('StaffEventsService', () => {
   beforeEach(() => {
     prisma = {
       order: { findUnique: jest.fn().mockResolvedValue(ORDER) },
+      orderItem: { count: jest.fn().mockResolvedValue(0) },
       staffNotification: {
         findFirst: jest.fn().mockResolvedValue(null),
         update: jest.fn().mockResolvedValue({}),
@@ -44,6 +45,16 @@ describe('StaffEventsService', () => {
       await events.onOutboxEvent('order.failed', { orderId: 'o1' });
       expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'order.failed', priority: 'URGENT', dedupeKey: 'order.failed:o1' }));
       expect(staff.resolve).toHaveBeenCalledWith('order.new:o1');
+    });
+
+    it('says plainly when the supplier raised its price above the agreed cost', async () => {
+      prisma.order.findUnique.mockResolvedValueOnce({ ...ORDER, status: 'FAILED' });
+      prisma.orderItem.count.mockResolvedValueOnce(1);
+      await events.onOutboxEvent('order.failed', { orderId: 'o1' });
+      expect(prisma.orderItem.count).toHaveBeenCalledWith({
+        where: { orderId: 'o1', status: 'FAILED', lastError: { startsWith: 'price_above_cost' } },
+      });
+      expect(staff.notify.mock.calls[0][0].body).toContain('رفع المورّد سعره');
     });
 
     it('a partial delivery is a failure notice too', async () => {

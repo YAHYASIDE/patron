@@ -373,6 +373,12 @@ describe('PaymentsService', () => {
       prisma.payment.findUnique.mockResolvedValue({ id: 'pay1' });
     });
 
+    it('refuses webhooks from a gateway that cannot verify signatures', async () => {
+      delete gateway.verifyWebhookSignature;
+      await expect(service.handleWebhook('stripe', '{}', {}, {})).rejects.toThrow('cannot verify');
+      expect(prisma.inboundWebhook.create).not.toHaveBeenCalled();
+    });
+
     it('rejects an invalid signature before any processing', async () => {
       gateway.verifyWebhookSignature.mockReturnValue(false);
       await expect(service.handleWebhook('stripe', 'raw', {}, {})).rejects.toBeInstanceOf(BadRequestException);

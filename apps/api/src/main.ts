@@ -23,7 +23,10 @@ async function bootstrap() {
   app.use(helmet());
   // JSON shrinks ~8×: the whole catalogue goes from ~340 KB to ~40 KB on a phone
   app.use(compression({ threshold: 1024 }));
-  app.enableCors({ origin: config.get<string>('app.corsOrigins')?.split(',') ?? true, credentials: true });
+  // في الإنتاج بلا CORS_ORIGINS لا يُسمح لأي موقع آخر؛ التطوير المحلي يبقى مفتوحًا
+  const origins = config.get<string>('app.corsOrigins')?.split(',').map((o) => o.trim()).filter(Boolean);
+  const isProd = process.env.NODE_ENV === 'production';
+  app.enableCors({ origin: origins?.length ? origins : !isProd, credentials: true });
   app.setGlobalPrefix(config.get<string>('app.apiPrefix') ?? 'api/v1');
 
   app.useGlobalPipes(

@@ -310,6 +310,10 @@ export class PaymentsService {
   async handleWebhook(source: string, rawBody: string, headers: Record<string, string>, payload: unknown) {
     const gateway = this.gateways.get(source.toUpperCase());
 
+    // الرفض افتراضيًا: بوابة تقرأ الإشعارات بلا دالة توقيع لا يُقبل منها شيء
+    if (gateway.parseWebhook && !gateway.verifyWebhookSignature) {
+      throw new BadRequestException('This gateway cannot verify its webhooks');
+    }
     if (gateway.verifyWebhookSignature && !gateway.verifyWebhookSignature(rawBody, headers)) {
       throw new BadRequestException('Invalid webhook signature');
     }

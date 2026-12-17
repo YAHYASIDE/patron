@@ -499,6 +499,24 @@ The user asked that everything I say be governed by this skill. So, on Patron:
     ومتغيّر كلمة السر حُذف بعده. حزم المنتجات تعمل عند كل إقلاع (`CATALOG_PACK=true`)
     وتنتظر اتصال GamesDrop؛ بعد ربطه أُعيد تشغيل الخادم فرُبط 80 منتجًا.
   - Render أصبح قديمًا: `render.yaml` باقٍ للتاريخ فقط حتى يحذف المالك الـBlueprint.
+  - **النسخ الاحتياطي:** نسخة Northflank اليومية هي الوحيدة العاملة. نسخ Google Drive
+    غير مربوطة على Northflank (لا `GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI`). تحقق الاستعادة:
+    `GET /addons/patron-db/backups/<id>/download-link`، ثم استعد محليًا في قاعدة
+    منفصلة بعد تبديل سطري `CREATE DATABASE patron` و`\connect patron` (الإعداد
+    المحلي لا يعرف `en_US.utf-8`)، ثم احذف القاعدة والملف. خطأ `pg_stat_kcache` غير مهم.
+  - **سير الدمج:** فرع لكل تغيير ← طلب دمج إلى فرع النشر ← CI على الطلب (14 فحصًا) ←
+    دمج عند النجاح ← Northflank يبني تلقائيًا. تحقق بعدها من `deployedSHA` لكل خدمة.
+
+- **موريتانيا وحدها (قرار المالك، 17 ديسمبر 2026):** الدول المفعّلة في
+  `market_countries` تحدد العملات المقبولة من الزبائن
+  (`apps/api/src/modules/markets/served-markets.ts`). عرض السعر والدفع يرفضان أي عملة
+  أخرى بـ`CURRENCY_NOT_OFFERED`، وحسابات الدول المجمّدة لا تظهر للزبائن. لا يمكن
+  تجميد آخر دولة مفعّلة (`LAST_MARKET`)، لأن غياب الدول يعيد السلوك القديم (كل
+  العملات). المتجر يقرأ `/markets` (`setServedMarkets` في `lib/regions.ts`). الترحيل
+  `20261217000000_mauritania_only` جمّد مالي وغيرها وأوقف BIM Bank وNita وOrange Money
+  (الرقم 74646158 ليس موريتانيًا) دون مسح. وسائل موريتانيا: بنكيلي، مصرفي، السداد،
+  كليك على 22227268. Visa وMastercard مؤجّلتان (`docs/CARD_PAYMENTS_LATER.md`):
+  لا تُضف مفاتيح Stripe دون قرار المالك.
 
 - **Render (easiest, IaC):** `render.yaml` at the repo root provisions the whole
   stack in one Blueprint — `patron-db` (free Postgres), `patron-kv` (free Key
