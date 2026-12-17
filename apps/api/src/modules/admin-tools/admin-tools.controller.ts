@@ -78,7 +78,8 @@ export class DataExportController {
   constructor(private exporter: DataExportService) {}
 
   @ApiOperation({ summary: 'Orders as CSV (UTF-8 with BOM)' })
-  @RequirePermissions('reports.read') @Get('export/orders.csv')
+  // تصدير جماعي للبيانات: صلاحية التصدير وحدها، لا القراءة
+  @RequirePermissions('reports.read', 'reports.export') @Get('export/orders.csv')
   async orders(@Query() query: ExportOrdersQueryDto, @Res({ passthrough: true }) res: Response) {
     const { filename, csv } = await this.exporter.ordersCsv(query.from, query.to);
     attach(res, 'text/csv; charset=utf-8', filename);
@@ -86,7 +87,7 @@ export class DataExportController {
   }
 
   @ApiOperation({ summary: 'Customers as CSV (UTF-8 with BOM)' })
-  @RequirePermissions('users.read') @Get('export/customers.csv')
+  @RequirePermissions('users.read', 'reports.export') @Get('export/customers.csv')
   async customers(@Res({ passthrough: true }) res: Response) {
     const { filename, csv } = await this.exporter.customersCsv();
     attach(res, 'text/csv; charset=utf-8', filename);

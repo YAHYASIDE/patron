@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import { UsersService } from './users.service';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
-import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AuthUser, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AdminUpdateUserDto, BlockUserDto, CreateUserDto, QueryUsersDto, UpdateUserDto } from './dto/user.dto';
 
 @ApiBearerAuth()
@@ -45,15 +45,15 @@ export class UsersController {
   @ApiOperation({ summary: 'Create a user', description: 'Assigns the given roles (or customer by default) and opens a default wallet.' })
   @RequirePermissions('users.write')
   @Post()
-  create(@Body() dto: CreateUserDto, @CurrentUser('id') actorId: string) {
-    return this.users.create(dto, actorId);
+  create(@Body() dto: CreateUserDto, @CurrentUser() actor: AuthUser) {
+    return this.users.create(dto, actor.id, actor);
   }
 
   @ApiOperation({ summary: 'Update a user (admin)', description: 'Can change scalars, active status, and role assignments.' })
   @RequirePermissions('users.write')
   @Patch(':id')
-  update(@Param('id') id: string, @Body() dto: AdminUpdateUserDto, @CurrentUser('id') actorId: string) {
-    return this.users.adminUpdate(id, dto, actorId);
+  update(@Param('id') id: string, @Body() dto: AdminUpdateUserDto, @CurrentUser() actor: AuthUser) {
+    return this.users.adminUpdate(id, dto, actor.id, actor);
   }
 
   @ApiOperation({ summary: 'Enable/disable (block) a user', description: 'Blocking also revokes all live sessions. Super admins cannot be blocked.' })

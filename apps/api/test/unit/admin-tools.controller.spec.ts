@@ -80,8 +80,8 @@ describe('admin-tools controllers', () => {
     expect(perms(CustomersAdminController, 'findOne')).toEqual(['users.read']);
     expect(perms(CustomersAdminController, 'update')).toEqual(['users.write']);
     expect(perms(OrderNotesController, 'setNote')).toEqual(['orders.fulfil_manual']);
-    expect(perms(DataExportController, 'orders')).toEqual(['reports.read']);
-    expect(perms(DataExportController, 'customers')).toEqual(['users.read']);
+    expect(perms(DataExportController, 'orders')).toEqual(['reports.read', 'reports.export']);
+    expect(perms(DataExportController, 'customers')).toEqual(['users.read', 'reports.export']);
     expect(perms(DataExportController, 'backup')).toEqual(['settings.manage']);
     for (const m of ['list', 'create', 'update']) expect(perms(CouponsAdminController, m)).toEqual(['coupons.manage']);
     for (const m of ['list', 'replace']) expect(perms(ShopTemplatesController, m)).toEqual(['settings.manage']);

@@ -40,6 +40,8 @@ describe('PaymentsService', () => {
     };
     prisma = {
       order: { findUnique: jest.fn().mockResolvedValue(order) },
+      // لا دولة مفعّلة: كل عملة مقبولة كما قبل
+      marketCountry: { findMany: jest.fn().mockResolvedValue([]) },
       payment: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({ id: 'pay1' }),
@@ -91,6 +93,15 @@ describe('PaymentsService', () => {
   });
 
   describe('initiate', () => {
+    it('refuses to pay an order priced in a currency no enabled country uses', async () => {
+      prisma.marketCountry.findMany.mockResolvedValue([{ code: 'MR', currency: 'MRU', currencies: ['MRU'] }]);
+      await expect(service.initiate('ord1', 'usr1', 'MANUAL' as any)).rejects.toMatchObject({
+        response: { error: 'CURRENCY_NOT_OFFERED' },
+      });
+      expect(prisma.payment.create).not.toHaveBeenCalled();
+      expect(gateway.initiate).not.toHaveBeenCalled();
+    });
+
     it('throws NotFound when the order does not exist', async () => {
       prisma.order.findUnique.mockResolvedValue(null);
       await expect(service.initiate('ord1', 'usr1', 'STRIPE' as any)).rejects.toBeInstanceOf(NotFoundException);
@@ -252,6 +263,12 @@ describe('PaymentsService', () => {
   });
 
   describe('confirm', () => {
+    it("hides another customer's payment", async () => {
+      prisma.payment.findUniqueOrThrow.mockResolvedValue({ status: 'INITIATED', userId: 'someone-else', gatewayRef: 'x' });
+      await expect(service.confirm('pay1', 'usr1')).rejects.toBeInstanceOf(NotFoundException);
+      expect(gateway.verify).not.toHaveBeenCalled();
+    });
+
     it('short-circuits when the payment is already captured', async () => {
       prisma.payment.findUniqueOrThrow.mockResolvedValue({ status: 'CAPTURED' });
       await expect(service.confirm('pay1')).resolves.toEqual({ status: 'CAPTURED' });
@@ -499,6 +516,19 @@ describe('PaymentsService', () => {
       prisma.systemSetting = { findUnique: jest.fn().mockResolvedValue(null) };
       expect((await service.manualInstructions()).accounts.map((a) => a.id)).toEqual(['acc1']);
       expect((await service.manualInstructions(true)).accounts.map((a) => a.id)).toEqual(['acc1', 'off1']);
+    });
+
+    it('hides from customers the accounts of countries that are frozen', async () => {
+      prisma.systemSetting = { findUnique: jest.fn().mockResolvedValue(null) };
+      manual.accounts.mockResolvedValue([
+        { id: 'mr', method: 'Bankily', countries: ['MR'], accountName: '', accountNumber: '22233344', kind: 'mobile', enabled: true },
+        { id: 'ml', method: 'Orange Money', countries: ['ML'], accountName: '', accountNumber: '70000000', kind: 'mobile', enabled: true },
+        { id: 'any', method: 'USDT', countries: [], accountName: '', accountNumber: 'T123', kind: 'crypto', enabled: true },
+      ]);
+      prisma.marketCountry.findMany.mockResolvedValue([{ code: 'MR', currency: 'MRU', currencies: ['MRU'] }]);
+      expect((await service.manualInstructions()).accounts.map((a) => a.id)).toEqual(['mr', 'any']);
+      // لوحة الإدارة ترى كل الحسابات
+      expect((await service.manualInstructions(true)).accounts.map((a) => a.id)).toEqual(['mr', 'ml', 'any']);
     });
 
     it('approving captures the payment exactly like a gateway capture, and is audited', async () => {

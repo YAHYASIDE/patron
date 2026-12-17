@@ -88,6 +88,7 @@ export class ReportsController {
     description: 'UTF-8 with BOM, CRLF line endings, and formula-injection escaping for Excel.',
   })
   @Throttle({ expensive: { limit: 5, ttl: 60_000 } })
+  @RequirePermissions('reports.read', 'reports.export')
   @Get('export/:report')
   @Header('content-type', 'text/csv; charset=utf-8')
   async export(

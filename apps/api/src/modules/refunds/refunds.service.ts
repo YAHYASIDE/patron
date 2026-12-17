@@ -32,50 +32,62 @@ export class RefundsService {
     requestedById: string,
     toWallet = false,
   ) {
-    const order = await this.prisma.order.findUnique({
-      where: { id: orderId },
-      // a payment already partly refunded can still be refunded up to what is left
-      include: { payments: { where: { status: { in: ['CAPTURED', 'PARTIALLY_REFUNDED'] } } }, refunds: true },
-    });
-    if (!order) throw new NotFoundException('Order not found');
+    // قفل الطلب: طلبا استرجاع متزامنان لا يتجاوزان معًا إجمالي الطلب
+    const { refund, order } = await this.prisma.$transaction(async (tx) => {
+      await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        // a payment already partly refunded can still be refunded up to what is left
+        include: {
+          payments: { where: { status: { in: ['CAPTURED', 'PARTIALLY_REFUNDED'] } } },
+          refunds: true,
+        },
+      });
+      if (!order) throw new NotFoundException('Order not found');
 
-    const payment = order.payments[0];
-    if (!payment) throw new BadRequestException({ message: 'This order has no captured payment', error: 'NO_PAYMENT' });
+      const payment = order.payments[0];
+      if (!payment)
+        throw new BadRequestException({ message: 'This order has no captured payment', error: 'NO_PAYMENT' });
 
-    // refunds still waiting count too: two requests must not add up past the total
-    const alreadyRefunded = order.refunds
-      .filter((r) => r.status !== RefundStatus.REJECTED)
-      .reduce((acc, r) => acc.plus(r.amount), new Prisma.Decimal(0));
+      // refunds still waiting count too: two requests must not add up past the total
+      const alreadyRefunded = order.refunds
+        .filter((r) => r.status !== RefundStatus.REJECTED)
+        .reduce((acc, r) => acc.plus(r.amount), new Prisma.Decimal(0));
 
-    const requested = amount !== undefined ? D(amount) : order.total.minus(alreadyRefunded);
-    if (requested.lte(0)) throw new BadRequestException('Refund amount must be positive');
-    if (alreadyRefunded.plus(requested).gt(order.total)) {
-      throw new BadRequestException(
-        `Refund exceeds order total. Already refunded: ${alreadyRefunded} ${order.currency}`,
-      );
-    }
-    // wallet money can only go back to the wallet
-    if (payment.gateway === 'WALLET') toWallet = true;
+      const requested = amount !== undefined ? D(amount) : order.total.minus(alreadyRefunded);
+      if (requested.lte(0)) throw new BadRequestException('Refund amount must be positive');
+      if (alreadyRefunded.plus(requested).gt(order.total)) {
+        throw new BadRequestException(
+          `Refund exceeds order total. Already refunded: ${alreadyRefunded} ${order.currency}`,
+        );
+      }
+      // wallet money can only go back to the wallet
+      if (payment.gateway === 'WALLET') toWallet = true;
 
-    const refund = await this.prisma.refund.create({
-      data: {
-        orderId,
-        paymentId: payment.id,
-        amount: requested,
-        currency: order.currency,
-        // Reuse the order's frozen rate: refunding at today's rate would hand
-        // the customer an FX gain or loss they never agreed to.
-        fxRate: order.fxRate,
-        amountBase: requested.div(order.fxRate).toDecimalPlaces(4),
-        reason,
-        toWallet,
-        requestedById,
-      },
+      const refund = await tx.refund.create({
+        data: {
+          orderId,
+          paymentId: payment.id,
+          amount: requested,
+          currency: order.currency,
+          // Reuse the order's frozen rate: refunding at today's rate would hand
+          // the customer an FX gain or loss they never agreed to.
+          fxRate: order.fxRate,
+          amountBase: requested.div(order.fxRate).toDecimalPlaces(4),
+          reason,
+          toWallet,
+          requestedById,
+        },
+      });
+      return { refund, order };
     });
     // closed by refund.processed (outbox) or by a rejection below
     await this.staffEvents?.refundRequested({
-      refundId: refund.id, orderId, orderNumber: order.orderNumber,
-      amount: refund.amount.toString(), currency: refund.currency,
+      refundId: refund.id,
+      orderId,
+      orderNumber: order.orderNumber,
+      amount: refund.amount.toString(),
+      currency: refund.currency,
     });
     return refund;
   }
@@ -165,7 +177,10 @@ export class RefundsService {
 
       if (refund.paymentId) {
         // fully refunded once every refund together covers the payment, not only a single one
-        const paid = await tx.payment.findUniqueOrThrow({ where: { id: refund.paymentId }, select: { amount: true, refundedAmount: true } });
+        const paid = await tx.payment.findUniqueOrThrow({
+          where: { id: refund.paymentId },
+          select: { amount: true, refundedAmount: true },
+        });
         const refundedNow = D(paid.refundedAmount).plus(refund.amount);
         await tx.payment.update({
           where: { id: refund.paymentId },
@@ -197,15 +212,26 @@ export class RefundsService {
         aggregateId: refund.id,
         eventType: 'refund.processed',
         payload: {
-          refundId: refund.id, orderId: refund.orderId, userId: refund.order.userId,
-          amount: refund.amount.toString(), currency: refund.currency,
+          refundId: refund.id,
+          orderId: refund.orderId,
+          userId: refund.order.userId,
+          amount: refund.amount.toString(),
+          currency: refund.currency,
           destination: refund.toWallet ? 'wallet' : byHand ? 'transfer' : 'card',
         },
       });
       await tx.auditLog.create({
         data: {
-          userId: processedById, action: 'payments.refund', entityType: 'Refund', entityId: refund.id,
-          after: toAuditJson({ amount: refund.amount.toString(), currency: refund.currency, toWallet: refund.toWallet, reference: gatewayRef ?? null }),
+          userId: processedById,
+          action: 'payments.refund',
+          entityType: 'Refund',
+          entityId: refund.id,
+          after: toAuditJson({
+            amount: refund.amount.toString(),
+            currency: refund.currency,
+            toWallet: refund.toWallet,
+            reference: gatewayRef ?? null,
+          }),
         },
       });
 

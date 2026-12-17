@@ -77,8 +77,8 @@ export class PaymentsController {
 
   /** Client-triggered confirmation — verified against the gateway, not trusted. */
   @HttpCode(200) @Post(':id/confirm')
-  confirm(@Param('id') id: string) {
-    return this.payments.confirm(id);
+  confirm(@Param('id', ParseUUIDPipe) id: string, @CurrentUser('id') userId: string) {
+    return this.payments.confirm(id, userId);
   }
 }
 

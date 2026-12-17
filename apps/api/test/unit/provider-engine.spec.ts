@@ -160,6 +160,15 @@ describe('ProviderEngine', () => {
     expect(JSON.stringify(data)).not.toContain('"ABC-123"');
   });
 
+  it('does not attach a second set of codes when staff delivered the item while the supplier was working', async () => {
+    primary.fulfil.mockResolvedValue(delivered());
+    // الحجز ينجح، ثم يجد التسليم أن البند لم يعد «قيد المعالجة»
+    prisma.orderItem.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    await engine.fulfilItem('item-1');
+    expect(prisma.orderResult.createMany).not.toHaveBeenCalled();
+    expect(prisma.orderItem.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { id: 'item-1', status: 'PROCESSING' } }));
+  });
+
   describe('owner limits', () => {
     it('passes the agreed cost to the adapter as the most it may pay', async () => {
       registry.candidatesFor.mockResolvedValue([{ providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '0.9900', priority: 0 }]);
@@ -200,7 +209,9 @@ describe('ProviderEngine', () => {
 
       expect(primary.fulfil).not.toHaveBeenCalled();
       expect(result.status).toBe('FAILED');
-      expect(prisma.orderItem.update).toHaveBeenCalledWith(expect.objectContaining({
+      expect(prisma.orderItem.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+        // شرطي: لا يُقلب بند سلّمه موظف
+        where: { id: 'item-1', status: { in: ['PENDING', 'PROCESSING'] } },
         data: expect.objectContaining({ status: 'FAILED', lastError: expect.stringContaining('daily_limit') }),
       }));
     });

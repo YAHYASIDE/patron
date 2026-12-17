@@ -48,6 +48,9 @@ describe('RefundsService', () => {
       },
       $transaction: jest.fn((fn: any) => fn(tx)),
     };
+    // طلب الاسترجاع يقرأ الطلب وينشئ الاسترجاع داخل معاملة بعد قفل الطلب
+    tx.order.findUnique = (...a: unknown[]) => prisma.order.findUnique(...a);
+    tx.refund.create = (...a: unknown[]) => prisma.refund.create(...a);
     wallet = {
       lockWallet: jest.fn().mockResolvedValue(undefined),
       credit: jest.fn().mockResolvedValue(undefined),
@@ -59,6 +62,12 @@ describe('RefundsService', () => {
   });
 
   describe('request', () => {
+    it('locks the order before counting what was already refunded (no concurrent over-refund)', async () => {
+      await service.request('ord1', 10, 'r', 'admin');
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('FROM "orders"'), 'ord1');
+      expect(tx.$queryRawUnsafe.mock.invocationCallOrder[0]).toBeLessThan(prisma.order.findUnique.mock.invocationCallOrder[0]);
+    });
+
     it('throws NotFound when the order is missing', async () => {
       prisma.order.findUnique.mockResolvedValue(null);
       await expect(service.request('ord1', undefined, 'x', 'admin')).rejects.toBeInstanceOf(NotFoundException);
