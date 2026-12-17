@@ -112,6 +112,9 @@ const fmt = (raw: string) => {
   return s;
 };
 
+/** يهرّب كل محارف التعبير النمطي الخاصة (والشرطة المائلة العكسية) في نص ثابت. */
+const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /** ما يبقى من اسم العرض بعد حذف العلامة والزوائد («Gift Card - Other - Global»…). */
 export function offerCore(offerName: string, brandMatch: string | null): string {
   let s = offerName.normalize('NFKC').replace(/\s+/g, ' ').trim();
@@ -121,7 +124,7 @@ export function offerCore(offerName: string, brandMatch: string | null): string 
   s = s.replace(/\bsteam cd\b/gi, ' ');
   s = s.replace(/\b(gift card|prepaid card|prepaid|activation code|game ecard|ecard|balance|key|card|global|glb|row|prepaids|live)\b/gi, ' ');
   if (brandMatch) {
-    const re = new RegExp('^' + brandMatch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\S*', 'i');
+    const re = new RegExp('^' + escapeRe(brandMatch) + '\\S*', 'i');
     s = s.replace(re, '');
   }
   s = s.replace(/^[\s/—–-]+|[\s/—–-]+$/g, '').replace(/\s+/g, ' ').trim();
@@ -131,7 +134,7 @@ export function offerCore(offerName: string, brandMatch: string | null): string 
 /** «AED 100» / «100 TRY» / «$12.5» / «HK$100» / «₺1,000» → [المبلغ، رمز العملة]. */
 export function moneyOf(core: string): [string, string] | null {
   for (const [sym, code] of SYMBOLS) {
-    const esc = sym.replace(/[$]/g, '\\$');
+    const esc = escapeRe(sym);
     const before = new RegExp(`(?:^|\\s)${esc}\\s?(\\d[\\d,]*(?:\\.\\d+)?)`).exec(core);
     if (before) return [fmt(before[1]), code];
     const after = new RegExp(`(\\d[\\d,]*(?:\\.\\d+)?)\\s?${esc}(?:\\s|$)`).exec(core);
