@@ -51,6 +51,7 @@ interface SyncRow {
   regionName?: string;
   regionCode?: string;
   countryCompatibility?: string;
+  platformName?: string;
 }
 
 interface GdOrder {
@@ -264,10 +265,11 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
 
   async searchCatalog(
     creds: ProviderCredentials,
-    q: { search?: string; category?: string; page?: number; strict?: boolean },
+    q: { search?: string; category?: string; page?: number; strict?: boolean; limit?: number },
   ): Promise<{ total: number; offers: CatalogOffer[] }> {
     const res = await this.post<{ count?: number; rows?: SyncRow[] }>(creds, '/api/v1/offers/sync', {
-      limit: 50,
+      // 50 للبحث في اللوحة؛ الإحصاء يقرأ صفحات أكبر (المورّد يسمح حتى 5000)
+      limit: q.limit && q.limit > 0 ? Math.min(q.limit, 1000) : 50,
       page: q.page && q.page > 0 ? q.page : 1,
       countryCode: this.country(creds),
       ...(q.search && { search: q.search }),
@@ -292,6 +294,7 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
         needsServer: r.isRequiredGameServerId === true,
         region: r.regionName ?? r.regionCode,
         countryCompatibility: r.countryCompatibility,
+        ...(r.platformName && { platform: String(r.platformName) }),
       })),
     };
   }
