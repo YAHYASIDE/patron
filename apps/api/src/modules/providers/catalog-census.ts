@@ -81,3 +81,58 @@ export function census(rows: CensusOffer[], linked: ReadonlySet<string>) {
     newTopProducts: top(newProducts, 120),
   };
 }
+
+export const BRAND_CHECK_KEY = 'supplier.brand_check.v1';
+
+/** العلامات التي طلبها المالك بالاسم (17 ديسمبر 2026): هل هي عند المورّد، ولأي بلد، وبكم؟ */
+export const WANTED_BRANDS: ReadonlyArray<[string, RegExp]> = [
+  ['Google Play', /google\s*play/i],
+  ['Netflix', /netflix/i],
+  ['Amazon', /amazon/i],
+  ['Shahid', /shahid/i],
+  ['Twitch', /twitch/i],
+  ['Call of Duty', /call of duty|\bcod\b|cod points/i],
+  ['Xbox', /xbox/i],
+  ['Office / Word', /\boffice\b|microsoft 365|\bms word\b|\bword 20\d\d\b/i],
+  ['Snapchat', /snapchat/i],
+];
+
+/**
+ * تقرير كل علامة مطلوبة من الكتالوج كاملًا (حتى غير القابل للبيع): العدد حسب التوافق مع بلدنا،
+ * والمناطق، وأمثلة بالسعر. قراءة فقط.
+ */
+export function brandCheck(rows: CensusOffer[], linked: ReadonlySet<string>) {
+  const seen = new Set<string>();
+  const out: Record<string, {
+    total: number; sellable: number; linked: number; compat: Record<string, number>; regions: Record<string, number>;
+    products: Record<string, number>; samples: string[]; minPrice: number | null; maxPrice: number | null;
+  }> = {};
+  for (const [name] of WANTED_BRANDS) {
+    out[name] = { total: 0, sellable: 0, linked: 0, compat: {}, regions: {}, products: {}, samples: [], minPrice: null, maxPrice: null };
+  }
+  for (const o of rows) {
+    if (seen.has(o.sku)) continue;
+    seen.add(o.sku);
+    const text = `${o.productName} ${o.offerName}`;
+    for (const [name, re] of WANTED_BRANDS) {
+      if (!re.test(text)) continue;
+      const b = out[name];
+      b.total++;
+      bump(b.compat, o.inStock ? o.countryCompatibility : 'out_of_stock');
+      bump(b.regions, o.region);
+      bump(b.products, o.productName);
+      if (linked.has(o.sku)) b.linked++;
+      if (sellable(o)) {
+        b.sellable++;
+        b.minPrice = b.minPrice === null ? o.price : Math.min(b.minPrice, o.price);
+        b.maxPrice = b.maxPrice === null ? o.price : Math.max(b.maxPrice, o.price);
+        if (b.samples.length < 15) b.samples.push(`${o.sku} | ${o.offerName.slice(0, 70)} | ${o.region ?? '-'} | $${o.price}`);
+      }
+    }
+  }
+  for (const b of Object.values(out)) {
+    b.regions = top(b.regions, 15);
+    b.products = top(b.products, 15);
+  }
+  return out;
+}

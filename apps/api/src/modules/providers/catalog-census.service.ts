@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ProviderRegistry } from './provider-registry.service';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
-import { CENSUS_KEY, census, type CensusOffer } from './catalog-census';
+import { BRAND_CHECK_KEY, brandCheck, CENSUS_KEY, census, type CensusOffer } from './catalog-census';
 
 /** فئات GamesDrop الموثّقة؛ كل ما لا يدخل فيها يظهر في «أخرى». */
 export const CATEGORIES = ['Top Up', 'Gift Cards'] as const;
@@ -27,7 +27,9 @@ export class CatalogCensusService implements OnApplicationBootstrap {
     if (process.env.NODE_ENV === 'test') return;
     // بعد دقيقة من التشغيل حتى لا يزاحم بدء الخدمة
     setTimeout(() => {
-      void this.runOnce().catch((e) => this.log.warn(`catalog census failed: ${(e as Error).message}`));
+      void this.runOnce()
+        .then(() => this.brandCheckOnce())
+        .catch((e) => this.log.warn(`catalog census failed: ${(e as Error).message}`));
     }, 60_000).unref();
   }
 
@@ -50,6 +52,22 @@ export class CatalogCensusService implements OnApplicationBootstrap {
       update: { value: result as Prisma.InputJsonValue },
     });
     this.log.log(`catalog census ${JSON.stringify(result)}`);
+    return result;
+  }
+
+  /** العلامات التي طلبها المالك: مرة واحدة، تُحفظ وتُكتب في السجل. قراءة فقط. */
+  async brandCheckOnce() {
+    if (await this.prisma.systemSetting.findUnique({ where: { key: BRAND_CHECK_KEY } })) return null;
+    const read = await this.readCatalog();
+    if (!read) return null;
+    const linked = new Set((await this.prisma.productProvider.findMany({
+      where: { providerId: read.provider.id }, select: { providerSku: true },
+    })).map((l) => l.providerSku));
+    const result = { at: new Date().toISOString(), brands: brandCheck(read.unique, linked) };
+    await this.prisma.systemSetting.create({
+      data: { key: BRAND_CHECK_KEY, group: 'providers', value: result as Prisma.InputJsonValue, description: 'العلامات المطلوبة عند المورّد' },
+    });
+    for (const [name, b] of Object.entries(result.brands)) this.log.log(`brand check ${name} ${JSON.stringify(b)}`);
     return result;
   }
 

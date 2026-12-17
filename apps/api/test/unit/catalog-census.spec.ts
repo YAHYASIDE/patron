@@ -31,3 +31,25 @@ describe('إحصاء كتالوج المورّد', () => {
     });
   });
 });
+
+describe('brandCheck', () => {
+  const { brandCheck } = jest.requireActual('../../src/modules/providers/catalog-census');
+  const row = (sku: string, offerName: string, patch: Record<string, unknown> = {}) => ({
+    sku, productId: '1', productName: offerName.split(' ')[0], offerName, price: 10, currency: 'USD', inStock: true,
+    needsPlayerId: false, needsServer: false, countryCompatibility: 'allowed', region: 'Global', category: 'Gift Cards', ...patch,
+  });
+
+  it('counts each wanted brand by compatibility, with priced samples of what we can sell', () => {
+    const res = brandCheck([
+      row('1', 'Google Play USD 10', { region: 'United States', countryCompatibility: 'blocked' }),
+      row('2', 'Google Play TRY 100', { price: 3 }),
+      row('2', 'Google Play TRY 100'),
+      row('3', 'Netflix 25 EUR', { inStock: false }),
+      row('4', 'Steam Wallet USD 5'),
+    ], new Set(['2']));
+    expect(res['Google Play']).toMatchObject({ total: 2, sellable: 1, linked: 1, compat: { blocked: 1, allowed: 1 }, minPrice: 3, maxPrice: 3 });
+    expect(res['Google Play'].samples).toEqual(['2 | Google Play TRY 100 | Global | $3']);
+    expect(res.Netflix).toMatchObject({ total: 1, sellable: 0, compat: { out_of_stock: 1 } });
+    expect(res.Snapchat.total).toBe(0);
+  });
+});
