@@ -61,6 +61,16 @@ key) and the server decrypts it, parses it and checks the version and the rows
 of every table, writing nothing. Do this now and then with a file taken from
 the Drive.
 
+**الذاكرة (الخادم 512MB):** لا يُحمَّل جدول كامل ولا الملف كله في الذاكرة. التصدير يقرأ كل جدول
+صفحات من 500 صف بالمفتاح الأساسي داخل معاملة `REPEATABLE READ` واحدة (الأعداد والصفوف من اللحظة
+نفسها)، ويكتب JSON كمجرى إلى ملف مؤقت (مجلد خاص يُحذف بعد الإرسال)، مرورًا بالضغط والتشفير كمجرى
+أيضًا. التنزيل يُرسل من ذلك الملف، والرفع إلى Drive رفع مستأنف بقطع من 8MB، والتحقق يكتب الملف
+المرفوع إلى القرص ويحلّله كمجرى. صيغة الملف (JSON الإصدار 3 و`.patronbak`) لم تتغير بايتًا، فالملفات
+القديمة تُفتح وتُستعاد كما هي؛ الذي تغيّر ترتيب الصفوف داخل الجدول (بالمفتاح الأساسي). القياس في
+`apps/api/test/integration/backup-memory.spec.ts`: 20 ألف منتج (نحو 110MB من JSON) تُصدَّر في عملية
+حدّ ذاكرة JavaScript فيها 80MB. الاستعادة (`restore-runner`) ما زالت تقرأ الملف كاملًا لأنها تكتب كل
+شيء في معاملة واحدة؛ تُشغَّل عند الكارثة في عملية منفصلة، لا على الخادم الذي يخدم المتجر.
+
 ### Keys the owner must keep, outside the server and outside Google Drive
 
 | Key | What it opens | Lost means |
