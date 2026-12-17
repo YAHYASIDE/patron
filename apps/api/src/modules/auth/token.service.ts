@@ -31,6 +31,9 @@ export interface SessionView {
   current: boolean;
 }
 
+/** مهلة تقبل فيها رمز تجديد استُبدل للتو (طلبات متزامنة من الجهاز نفسه). */
+const ROTATION_GRACE_MS = 60_000;
+
 @Injectable()
 export class TokenService {
   constructor(
@@ -98,6 +101,9 @@ export class TokenService {
       if (!stored.replacedBy) {
         throw new UnauthorizedException({ error: 'SESSION_ENDED', message: 'Session ended — sign in again' });
       }
+      // جُدِّد قبل لحظات: طلب آخر من الجهاز نفسه سبق هذا (شبكة بطيئة، تبويبان)، لا سرقة.
+      // يبقى في جلسته إن كانت حيّة، وإعادة الاستعمال بعد هذه المهلة تُنهي كل الجلسات كما كانت.
+      if (Date.now() - stored.revokedAt.getTime() < ROTATION_GRACE_MS) return this.reissueInSession(stored, meta);
       return this.reuseDetected(stored.userId);
     }
 

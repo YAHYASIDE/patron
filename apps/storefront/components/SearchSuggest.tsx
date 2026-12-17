@@ -2,17 +2,56 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { catalog } from '@/lib/api';
 import type { Brand } from '@/lib/brands';
+import { BULK_SECTIONS, type BulkSection } from '@/lib/bulk';
+import { useCurrency } from '@/lib/currency';
 import { money } from '@/lib/format';
 import { useT } from '@/lib/i18n';
 import { report } from '@/lib/events';
 import { sectionOf } from '@/lib/sections';
+import type { Product } from '@/lib/types';
 import { filterBrands } from './BrandGrid';
 import { CloseIcon, SearchIcon } from './icons';
 
 const MAX = 6;
 /** A search that matches no brand for this long (typing has stopped) is reported to the owner. */
 const MISS_AFTER_MS = 1500;
+/** من كل قسم كبير (مفاتيح الألعاب، بطاقات الدول الأخرى) تُقترح هذه النتائج من الخادم. */
+const BULK_MAX = 3;
+/** البحث في الخادم بعد توقّف الكتابة. */
+const BULK_DEBOUNCE_MS = 350;
+
+type Item = { kind: 'brand'; brand: Brand } | { kind: 'bulk'; product: Product; section: BulkSection };
+type BulkHits = { query: string; items: Array<{ product: Product; section: BulkSection }> };
+
+/**
+ * المنتجات الكبيرة (آلاف المفاتيح والبطاقات) ليست في الكتالوج المحمَّل في الذاكرة: يُبحث عنها في
+ * الخادم وتُقترح تحت العلامات، حتى لا يقول البحث «لا يوجد» لما هو موجود في /keys أو /cards.
+ */
+function useBulkHits(query: string): BulkHits {
+  const currency = useCurrency();
+  const [hits, setHits] = useState<BulkHits>({ query: '', items: [] });
+  useEffect(() => {
+    if (query.length < 2) return;
+    let alive = true;
+    const timer = setTimeout(() => {
+      void Promise.all(
+        BULK_SECTIONS.map((section) =>
+          catalog
+            .products({ category: section.category, search: query, currency, page: 1, limit: BULK_MAX })
+            .then((r) => r.data.map((product) => ({ product, section })))
+            .catch(() => []),
+        ),
+      ).then((groups) => alive && setHits({ query, items: groups.flat() }));
+    }, BULK_DEBOUNCE_MS);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [query, currency]);
+  return hits;
+}
 
 /**
  * A search box that suggests brands while typing (a combobox: arrows move,
@@ -52,24 +91,34 @@ export default function SearchSuggest({
   const input = useRef<HTMLInputElement>(null);
 
   const typing = value.trim().length > 0;
-  const list = useMemo(
+  const typed = value.trim().replace(/\s+/g, ' ').slice(0, 100);
+  const brandList = useMemo(
     () => (typing ? filterBrands(brands, null, value).slice(0, MAX) : popular.slice(0, MAX)),
     [brands, value, typing, popular],
   );
+  const bulk = useBulkHits(typing ? typed : '');
+  // نتائج الخادم لما كُتب الآن فقط (لا تبقى نتائج بحث سابق)
+  const bulkFresh = typing && bulk.query === typed;
+  const list: Item[] = useMemo(
+    () => [
+      ...brandList.map((brand): Item => ({ kind: 'brand', brand })),
+      ...(bulkFresh ? bulk.items : []).map(({ product, section }): Item => ({ kind: 'bulk', product, section })),
+    ],
+    [brandList, bulkFresh, bulk.items],
+  );
   const shown = open && list.length > 0;
 
-  // nothing in the whole catalog for what the visitor typed: tell the owner (once the catalog is in)
-  const typed = value.trim().replace(/\s+/g, ' ').slice(0, 100);
-  const miss = brands.length > 0 && typed.length >= 2 && typing && list.length === 0;
+  // nothing in the whole catalog for what the visitor typed: tell the owner (once the catalog and the server search are in)
+  const miss = brands.length > 0 && typed.length >= 2 && typing && list.length === 0 && bulk.query === typed;
   useEffect(() => {
     if (!miss) return;
     const timer = setTimeout(() => report('search_miss', typed), MISS_AFTER_MS);
     return () => clearTimeout(timer);
   }, [miss, typed]);
 
-  function go(b: Brand) {
+  function go(item: Item) {
     setOpen(false);
-    router.push(`/brands/${b.key}`);
+    router.push(item.kind === 'brand' ? `/brands/${item.brand.key}` : `/products/${encodeURIComponent(item.product.sku)}`);
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -153,7 +202,53 @@ export default function SearchSuggest({
               {t('الأكثر طلبًا')}
             </li>
           )}
-          {list.map((b, i) => {
+          {list.map((item, i) => {
+            const firstBulk = item.kind === 'bulk' && (i === 0 || list[i - 1].kind === 'brand');
+            const row = `flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl px-2 py-1.5 ${
+              i === active ? 'bg-[rgb(var(--surface-2))]' : ''
+            }`;
+            if (item.kind === 'bulk') {
+              const p = item.product;
+              const out = p.inStock === false;
+              return [
+                firstBulk && (
+                  <li key="bulk-head" role="presentation" className="px-2 pb-1 pt-2 text-xs font-bold text-muted">
+                    {t('من مفاتيح الألعاب وبطاقات الدول الأخرى')}
+                  </li>
+                ),
+                <li
+                  key={p.id}
+                  id={`${id}-${i}`}
+                  role="option"
+                  aria-selected={i === active}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => go(item)}
+                  onMouseEnter={() => setActive(i)}
+                  className={row}
+                >
+                  <span className="h-10 w-10 flex-none overflow-hidden rounded-xl bg-[rgb(var(--surface-2))]">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={p.imageUrl || item.section.fallbackImage}
+                      alt=""
+                      className={`h-full w-full ${p.imageUrl && item.section.imageFit === 'contain' ? 'object-contain p-1' : 'object-cover'} ${out ? 'opacity-45 grayscale' : ''}`}
+                    />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-bold">
+                      <bdi>{p.nameAr || p.nameEn}</bdi>
+                    </span>
+                    <span className="block truncate text-xs text-muted">{t(item.section.title)}</span>
+                  </span>
+                  {out ? (
+                    <span className="flex-none text-end text-xs font-bold text-muted">{t('غير متوفّر')}</span>
+                  ) : (
+                    <span className="tnum flex-none text-end text-[13px] font-bold text-teal">{money(p.sellPrice, p.currency)}</span>
+                  )}
+                </li>,
+              ];
+            }
+            const b = item.brand;
             // what can be ordered; a brand with nothing orderable is greyed but still opens
             const from = b.products.find((p) => p.inStock !== false);
             const allOut = !from;
@@ -165,11 +260,9 @@ export default function SearchSuggest({
                 aria-selected={i === active}
                 // keep the focus in the box so the tap lands before the list closes
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => go(b)}
+                onClick={() => go(item)}
                 onMouseEnter={() => setActive(i)}
-                className={`flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl px-2 py-1.5 ${
-                  i === active ? 'bg-[rgb(var(--surface-2))]' : ''
-                }`}
+                className={row}
               >
                 <span className="h-10 w-10 flex-none overflow-hidden rounded-xl bg-[rgb(var(--surface-2))]">
                   {b.image && (

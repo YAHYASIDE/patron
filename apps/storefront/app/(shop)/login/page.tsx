@@ -8,7 +8,7 @@ import { accounts, authError } from '@/lib/auth2';
 import { safeNext } from '@/lib/safe-next';
 import { useT, tNow } from '@/lib/i18n';
 import { refreshMe } from '@/lib/session';
-import { DEFAULT_COUNTRY, nationalNumberProblem, toE164 } from '@/lib/countries';
+import { COUNTRIES, DEFAULT_COUNTRY, nationalNumberProblem, toE164 } from '@/lib/countries';
 import PhoneField from '@/components/PhoneField';
 import WhatsAppHelp from '@/components/WhatsAppHelp';
 import { browseAsGuest } from '@/lib/guest';
@@ -35,6 +35,27 @@ function friendly(err: unknown): string {
   return err.message;
 }
 
+/** آخر رقم واسم دخل بهما الزبون على هذا الجهاز: لا يكتبهما من جديد إن خرج أو انتهت جلسته. */
+const LAST_KEY = 'patron_last_login';
+type Last = { country: string; number: string; name: string };
+
+function readLast(): Last | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(LAST_KEY) ?? 'null') as Partial<Last> | null;
+    return v && typeof v.country === 'string' && typeof v.number === 'string' && typeof v.name === 'string' ? (v as Last) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLast(v: Last) {
+  try {
+    localStorage.setItem(LAST_KEY, JSON.stringify(v));
+  } catch {
+    /* وضع التصفّح الخاص */
+  }
+}
+
 function LoginInner() {
   const router = useRouter();
   const params = useSearchParams();
@@ -52,6 +73,16 @@ function LoginInner() {
 
   // the submit is a POST (never auto-retried): wake the API while the form is filled
   useEffect(() => warmUp(), []);
+
+  // الرقم والاسم من آخر دخول على هذا الجهاز
+  useEffect(() => {
+    const last = readLast();
+    if (!last) return;
+    const c = COUNTRIES.find((x) => x.iso === last.country);
+    if (c) setCountry(c);
+    setNumber(last.number);
+    setName(last.name);
+  }, []);
 
   const phone = toE164(country, number);
 
@@ -82,6 +113,7 @@ function LoginInner() {
     setError(null);
     try {
       const status = await auth.phoneStart({ phone, fullName });
+      saveLast({ country: country.iso, number, name: fullName });
       if (status === 'SIGNED_IN') return done();
       setStep('code');
     } catch (err) {
