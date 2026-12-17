@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ProviderRegistry } from './provider-registry.service';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
-import { BRAND_CHECK_KEY, brandCheck, CENSUS_KEY, census, type CensusOffer } from './catalog-census';
+import { BRAND_CHECK_KEY, brandCheck, CENSUS_KEY, census, OPERATOR_BRANDS, OPERATOR_CHECK_KEY, WANTED_BRANDS, type CensusOffer } from './catalog-census';
 
 /** فئات GamesDrop الموثّقة؛ كل ما لا يدخل فيها يظهر في «أخرى». */
 export const CATEGORIES = ['Top Up', 'Gift Cards'] as const;
@@ -28,7 +28,6 @@ export class CatalogCensusService implements OnApplicationBootstrap {
     // بعد دقيقة من التشغيل حتى لا يزاحم بدء الخدمة
     setTimeout(() => {
       void this.runOnce()
-        .then(() => this.brandCheckOnce())
         .catch((e) => this.log.warn(`catalog census failed: ${(e as Error).message}`));
     }, 60_000).unref();
   }
@@ -55,20 +54,35 @@ export class CatalogCensusService implements OnApplicationBootstrap {
     return result;
   }
 
-  /** العلامات التي طلبها المالك: مرة واحدة، تُحفظ وتُكتب في السجل. قراءة فقط. */
-  async brandCheckOnce() {
-    if (await this.prisma.systemSetting.findUnique({ where: { key: BRAND_CHECK_KEY } })) return null;
-    const read = await this.readCatalog();
-    if (!read) return null;
+  /** هل بقي فحص علامات لم يُجرَ بعد؟ */
+  async hasPendingChecks() {
+    const done = await this.prisma.systemSetting.count({ where: { key: { in: [BRAND_CHECK_KEY, OPERATOR_CHECK_KEY] } } });
+    return done < 2;
+  }
+
+  /**
+   * العلامات (v1) وشركات الاتصال (v2) التي طلبها المالك: كل فحص مرة واحدة، يُحفظ ويُكتب في السجل.
+   * يُستدعى بالكتالوج الذي قرأه BulkCatalogService (قراءة كاملة واحدة: ذاكرة الخادم محدودة).
+   */
+  async brandChecks(providerId: string, unique: CensusOffer[]) {
+    const pending: Array<[string, ReadonlyArray<[string, RegExp]>]> = [];
+    for (const [key, wanted] of [[BRAND_CHECK_KEY, WANTED_BRANDS], [OPERATOR_CHECK_KEY, OPERATOR_BRANDS]] as const) {
+      if (!(await this.prisma.systemSetting.findUnique({ where: { key } }))) pending.push([key, wanted]);
+    }
+    if (!pending.length) return null;
     const linked = new Set((await this.prisma.productProvider.findMany({
-      where: { providerId: read.provider.id }, select: { providerSku: true },
+      where: { providerId }, select: { providerSku: true },
     })).map((l) => l.providerSku));
-    const result = { at: new Date().toISOString(), brands: brandCheck(read.unique, linked) };
-    await this.prisma.systemSetting.create({
-      data: { key: BRAND_CHECK_KEY, group: 'providers', value: result as Prisma.InputJsonValue, description: 'العلامات المطلوبة عند المورّد' },
-    });
-    for (const [name, b] of Object.entries(result.brands)) this.log.log(`brand check ${name} ${JSON.stringify(b)}`);
-    return result;
+    const results: Record<string, unknown> = {};
+    for (const [key, wanted] of pending) {
+      const result = { at: new Date().toISOString(), brands: brandCheck(unique, linked, wanted) };
+      await this.prisma.systemSetting.create({
+        data: { key, group: 'providers', value: result as Prisma.InputJsonValue, description: 'العلامات المطلوبة عند المورّد' },
+      });
+      for (const [name, b] of Object.entries(result.brands)) this.log.log(`brand check ${name} ${JSON.stringify(b)}`);
+      results[key] = result;
+    }
+    return results;
   }
 
   /**

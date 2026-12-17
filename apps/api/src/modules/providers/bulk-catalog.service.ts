@@ -54,7 +54,14 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     try {
       const last = await this.prisma.systemSetting.findUnique({ where: { key: BULK_KEY } });
       const at = (last?.value as { at?: string } | null)?.at;
-      if (at && Date.now() - Date.parse(at) < MIN_GAP_MS) return { skipped: 'recent' as const };
+      if (at && Date.now() - Date.parse(at) < MIN_GAP_MS) {
+        // فحص جديد للعلامات لا ينتظر التشغيل التالي: قراءة واحدة للفحص وحده
+        if (await this.census.hasPendingChecks()) {
+          const read = await this.census.readCatalog([...CATEGORIES, null], ALL_PAGES);
+          if (read) await this.census.brandChecks(read.provider.id, read.unique);
+        }
+        return { skipped: 'recent' as const };
+      }
       return await this.runOnce(source, limits);
     } finally {
       this.running = false;
@@ -66,6 +73,8 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     if (!read) return { skipped: 'no_provider' as const };
     const { provider, unique } = read;
     const at = new Date().toISOString();
+    // فحوص العلامات المطلوبة (مرة لكل فحص) من القراءة نفسها
+    await this.census.brandChecks(provider.id, unique).catch((e) => this.log.warn(`brand checks failed: ${(e as Error).message}`));
 
     // 1) أسعار ما أُضيف في الأقسام الكبيرة
     const links = await this.prisma.productProvider.findMany({
