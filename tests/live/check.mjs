@@ -29,14 +29,17 @@ const WIDTHS = [320, 390, 1280];
 const LANGS = ['ar', 'fr'];
 const PAGES = ['/', '/products', '/brands/g-pubg-mobile', '/brands/g-usdt-binance', '/login', '/cart', '/help', '/terms'];
 const PWA_FILES = ['/manifest.webmanifest', '/sw.js', '/offline.html', '/icons/icon-192.png'];
-// موريتانيا وحدها (17 ديسمبر 2026): أربع وسائل مفعّلة، والباقي مجمّد حتى يقرّر المالك
+// موريتانيا وحدها: فعّل المالك بنفسه BIM Bank وNita وOrange Money وأكّد أرقامها (17 ديسمبر 2026)، وKlic ما زال مجمّدًا
 const MANUAL_METHODS = {
   Bankily: null,
   Masrvi: null,
   Sedad: null,
   Click: null,
+  'BIM Bank': null,
+  Nita: null,
+  'Orange Money': null,
 };
-const FROZEN_METHODS = ['Klic', 'BIM Bank', 'Nita', 'Orange Money'];
+const FROZEN_METHODS = ['Klic'];
 
 const log = (...a) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...a);
 
