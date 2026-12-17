@@ -1,15 +1,18 @@
 'use client';
 
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { ApiError, catalog } from '@/lib/api';
 import { groupBrands, useCatalog, type Brand } from '@/lib/brands';
+import { bulkOf } from '@/lib/bulk';
 import { useCurrency } from '@/lib/currency';
-import { useT } from '@/lib/i18n';
+import { tNow, useT } from '@/lib/i18n';
 import { sectionOf } from '@/lib/sections';
 import { noteCatalog } from '@/lib/fresh';
 import { useBrandRestriction } from '@/lib/markets';
 import { useRegion } from '@/lib/regions';
 import { useMe } from '@/lib/session';
+import type { Product } from '@/lib/types';
 import BrandView from './BrandView';
 import { ShieldIcon } from './icons';
 
@@ -43,8 +46,41 @@ function MarketNotice({ brandKey }: { brandKey: string }) {
 }
 
 /**
+ * منتج ليس في الكتالوج المحمَّل (الأقسام الكبيرة مستبعدة منه لكثرتها) يُجلب وحده
+ * بمعرّفه أو SKU. `missing` حين لا يوجد (404)، و`error` لأي فشل آخر.
+ */
+type Single = { ref: string; currency: string; product: Product | null; missing: boolean; error: string | null };
+
+function useSingleProduct(ref: string | undefined, currency: string, enabled: boolean) {
+  const [state, setState] = useState<Single | null>(null);
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    if (!ref || !enabled) return;
+    let alive = true;
+    setState(null);
+    catalog
+      .product(ref, currency)
+      .then((product) => alive && setState({ ref, currency, product, missing: false, error: null }))
+      .catch((err: unknown) => {
+        if (!alive) return;
+        const missing = err instanceof ApiError && err.status === 404;
+        setState({ ref, currency, product: null, missing, error: missing ? null : tNow('تعذّر تحميل المنتجات. حاول مرة أخرى.') });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [ref, currency, enabled, tick]);
+
+  // نتيجة طلب سابق (مرجع أو عملة أخرى) لا تُعرض
+  const current = state && state.ref === ref && state.currency === currency ? state : null;
+  return { single: current, retry: () => setTick((n) => n + 1) };
+}
+
+/**
  * Loads the catalog and shows one brand: by its key (/brands/gc-apple-us), or
  * the brand of a product id or SKU with that denomination selected (/products/:id).
+ * منتج غير موجود في الكتالوج المحمَّل (مفتاح لعبة، بطاقة دولة أخرى) يُجلب وحده ويُعرض علامةً من منتج واحد.
  */
 export default function BrandPage({ brandKey, productRef }: { brandKey?: string; productRef?: string }) {
   const t = useT();
@@ -53,9 +89,21 @@ export default function BrandPage({ brandKey, productRef }: { brandKey?: string;
   const brands: Brand[] = useMemo(() => (products ? groupBrands(products) : []), [products]);
   useEffect(() => noteCatalog(brands), [brands]);
   const product = productRef ? products?.find((p) => p.id === productRef || p.sku === productRef) : undefined;
-  const brand = brands.find((b) => (product ? b.products.includes(product) : b.key === brandKey));
+  const catalogBrand = brands.find((b) => (product ? b.products.includes(product) : b.key === brandKey));
 
-  if (loading) {
+  // بعد تحميل الكتالوج فقط، وحين لا يكون المنتج فيه
+  const needSingle = !!productRef && !!products && !product;
+  const { single, retry } = useSingleProduct(productRef, currency, needSingle);
+  const singleBrand = useMemo(() => {
+    if (!single?.product) return undefined;
+    const b = groupBrands([single.product])[0];
+    // بطاقة مورّد بلا صورة: صورة قسمها البديلة بدل الحرف الأول
+    return { ...b, image: b.image ?? bulkOf(b.categorySlug)?.fallbackImage ?? null };
+  }, [single]);
+  const brand = catalogBrand ?? (needSingle ? singleBrand : undefined);
+  const singleError = needSingle ? (single?.error ?? null) : null;
+
+  if (loading || (needSingle && !single)) {
     return (
       <div className="mx-auto grid max-w-page gap-5 px-4 py-8 lg:grid-cols-[320px_1fr]">
         <div className="h-32 animate-pulse rounded-2xl bg-[rgb(var(--surface-2))] lg:h-96" />
@@ -67,13 +115,14 @@ export default function BrandPage({ brandKey, productRef }: { brandKey?: string;
     );
   }
 
-  if (error || !brand) {
+  const failure = error ?? singleError;
+  if (failure || !brand) {
     return (
       <div className="mx-auto max-w-page px-4 py-20 text-center">
-        <p className="text-muted">{error ?? t('هذا المنتج غير متاح حاليًا.')}</p>
+        <p className="text-muted">{failure ?? t('هذا المنتج غير متاح حاليًا.')}</p>
         <div className="mt-4 flex justify-center gap-4">
-          {error && (
-            <button onClick={reload} className="font-bold text-teal hover:underline">
+          {failure && (
+            <button onClick={error ? reload : retry} className="font-bold text-teal hover:underline">
               {t('إعادة المحاولة')}
             </button>
           )}
@@ -82,6 +131,17 @@ export default function BrandPage({ brandKey, productRef }: { brandKey?: string;
           </Link>
         </div>
       </div>
+    );
+  }
+
+  if (!catalogBrand) {
+    // منتج منفرد: لا منتجات مشابهة من الكتالوج، ولا صفحة علامة يُشارك رابطها
+    return (
+      <>
+        <MarketNotice brandKey={brand.key} />
+        {/* مفاتيح المنصة الواحدة علامتها واحدة (key-steam، key-xbox…، وبطاقات المورّد gd)، فالمفتاح هنا معرّف المنتج حتى لا تنتقل حالة صفحة إلى أخرى */}
+        <BrandView key={single?.product?.id ?? brand.key} brand={brand} initialId={single?.product?.id} related={[]} standalone />
+      </>
     );
   }
 

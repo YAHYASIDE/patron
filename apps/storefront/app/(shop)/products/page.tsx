@@ -1,6 +1,7 @@
 'use client';
 
 import { Suspense, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCurrency } from '@/lib/currency';
 import { groupBrands, useCatalog, type Brand } from '@/lib/brands';
@@ -12,6 +13,8 @@ import SearchSuggest from '@/components/SearchSuggest';
 import SuggestButton from '@/components/SuggestProduct';
 import BrandTile from '@/components/BrandTile';
 import { SearchIcon } from '@/components/icons';
+import BulkLinks from '@/components/BulkEntry';
+import { BULK_SECTIONS, type BulkSection } from '@/lib/bulk';
 
 const SORTS = [
   { id: 'best', label: 'الأنسب' },
@@ -35,6 +38,14 @@ function arrange(list: Brand[], sort: SortId, offers: boolean, lang: Lang): Bran
   return out;
 }
 
+
+/** مداخل الأقسام الكبيرة في كل تبويب: كلها في «الكل»، والمفاتيح مع بطاقات الألعاب، وبطاقات الدول مع بطاقات المتاجر. */
+function bulkFor(sectionId: string | null): BulkSection['id'][] {
+  if (!sectionId) return BULK_SECTIONS.map((b) => b.id);
+  if (sectionId === 'game-cards') return ['keys'];
+  if (sectionId === 'cards') return ['cards'];
+  return [];
+}
 
 function ProductsInner() {
   const t = useT();
@@ -137,7 +148,10 @@ function ProductsInner() {
           : null}
       </p>
 
-      <div className="mt-2">
+      {/* الأقسام الكبيرة ليست في هذه الشبكة: مداخلها في «الكل» وفي القسم الأقرب إليها */}
+      {!search.trim() && !offers && <BulkLinks ids={bulkFor(sectionId)} className="mt-2" />}
+
+      <div className="mt-4">
         <BrandGrid brands={shown} loading={loading} />
       </div>
 
@@ -175,6 +189,20 @@ function ProductsInner() {
               </button>
             )}
           </div>
+          {search.trim() && (
+            // ما لم يوجد هنا قد يكون بين مفاتيح الألعاب أو بطاقات الدول الأخرى، وهي خارج هذا الكتالوج
+            <div className="mt-4 flex flex-col items-center">
+              {BULK_SECTIONS.map((b) => (
+                <Link
+                  key={b.id}
+                  href={`${b.path}?q=${encodeURIComponent(search.trim())}`}
+                  className="inline-flex min-h-10 items-center font-bold text-teal hover:underline"
+                >
+                  {t(b.searchIn)}
+                </Link>
+              ))}
+            </div>
+          )}
           {search.trim() && (
             <SuggestButton text={search} className="mt-4 block w-full text-sm font-bold text-teal hover:underline">
               {t('لم تجد ما تبحث عنه؟ اقترح علينا')}
