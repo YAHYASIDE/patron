@@ -68,8 +68,13 @@
     "@typescript-eslint/typescript-estree": {
       "minimatch": "^11.0.8"
     },
-    "gaxios": {
-      "glob": "^14.0.6"
+    "gaxios": "^7.3.1",
+    "effect": "^3.22.6",
+    "flat-cache": {
+      "rimraf": "^6.1.5"
+    },
+    "bullmq": {
+      "semver": "^7.8.6"
     }
   }
 }
