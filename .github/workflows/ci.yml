@@ -330,12 +330,21 @@ jobs:
         working-directory: apps/admin_app
     steps:
       - uses: actions/checkout@v4
+      # ذاكرة Gradle وFlutter: تقلّل التنزيل من Maven Central الذي يرد أحيانًا «طلبات كثيرة» (429)
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            apps/admin_app/android/*.gradle*
+            apps/admin_app/android/app/*.gradle*
+            apps/admin_app/android/gradle/wrapper/gradle-wrapper.properties
       - uses: subosito/flutter-action@v2
-        with: { channel: stable }
+        with: { channel: stable, cache: true }
       - run: flutter pub get
-      - run: flutter build apk --release
+      # محاولة ثانية واحدة بعد دقيقة إن فشل التنزيل من الشبكة؛ خطأ الكود يفشل في المرتين
+      - run: flutter build apk --release || { sleep 60; flutter build apk --release; }
       - uses: actions/upload-artifact@v4
         with:
           name: patron-admin-apk
