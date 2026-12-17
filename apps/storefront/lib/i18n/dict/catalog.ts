@@ -90,6 +90,33 @@ const dict: Dict = {
       'Aucun résultat pour « {search} ». Essayez un autre nom ou choisissez une rubrique.',
     'جارٍ التحميل…': 'Chargement…',
     'تعذّر تحميل المنتجات. حاول مرة أخرى.': 'Impossible de charger les produits. Veuillez réessayer.',
+    // game keys page (/keys) and its entry points
+    'مفاتيح الألعاب': 'Clés de jeux',
+    'مفاتيح ستيم وإكس بوكس وEA ويوبيسوفت. ابحث باسم اللعبة.':
+      'Clés Steam, Xbox, EA et Ubisoft. Cherchez par nom de jeu.',
+    'مفاتيح تفعيل ألعاب ستيم وإكس بوكس وEA ويوبيسوفت. يصلك الرمز بعد الدفع؛ تحقّق من المنطقة المكتوبة في اسم المفتاح.':
+      'Clés d’activation de jeux Steam, Xbox, EA et Ubisoft. Vous recevez le code après le paiement ; vérifiez la région indiquée dans le nom de la clé.',
+    'ابحث باسم اللعبة: Cyberpunk، FIFA، GTA…': 'Nom du jeu : Cyberpunk, FIFA, GTA…',
+    'ابحث في مفاتيح الألعاب': 'Chercher dans les clés de jeux',
+    'تعذّر تحميل المفاتيح. حاول مرة أخرى.': 'Impossible de charger les clés. Veuillez réessayer.',
+    'لا توجد مفاتيح لـ «{search}»': 'Aucune clé pour « {search} »',
+    'لا توجد مفاتيح متاحة الآن.': 'Aucune clé disponible pour le moment.',
+    'جرّب اسم اللعبة بالإنجليزية كما يظهر في متجرها، أو جزءًا منه.':
+      'Essayez le nom anglais du jeu tel qu’il apparaît dans sa boutique, ou une partie de ce nom.',
+    'يُعرض {shown} من {total}': '{shown} sur {total}',
+    // other countries' cards page (/cards)
+    'بطاقات الدول الأخرى': 'Cartes d’autres pays',
+    'بطاقات وهدايا واشتراكات من دول أخرى (جوجل بلاي، نتفلكس، أمازون، بلايستيشن، إكس بوكس…). كل بطاقة تعمل بحساب من دولتها؛ تحقّق قبل الشراء.':
+      'Cartes cadeaux et abonnements d’autres pays (Google Play, Netflix, Amazon, PlayStation, Xbox…). Chaque carte fonctionne avec un compte de son pays : vérifiez avant d’acheter.',
+    'بطاقات وهدايا واشتراكات من دول أخرى. ابحث باسم البطاقة أو الدولة.':
+      'Cartes cadeaux et abonnements d’autres pays. Cherchez par carte ou par pays.',
+    'ابحث: جوجل بلاي، نتفلكس، أمازون…': 'Chercher : Google Play, Netflix, Amazon…',
+    'ابحث في بطاقات الدول الأخرى': 'Chercher dans les cartes d’autres pays',
+    'تعذّر تحميل البطاقات. حاول مرة أخرى.': 'Impossible de charger les cartes. Veuillez réessayer.',
+    'لا توجد بطاقات لـ «{search}»': 'Aucune carte pour « {search} »',
+    'لا توجد بطاقات متاحة الآن.': 'Aucune carte disponible pour le moment.',
+    'جرّب اسم البطاقة أو اسم الدولة، بالعربية أو الإنجليزية.':
+      'Essayez le nom de la carte ou du pays, en arabe ou en anglais.',
   },
   en: {
     'قبل الدفع': 'Before you pay',
@@ -180,6 +207,32 @@ const dict: Dict = {
       'Nothing matches “{search}”. Try another name or pick a category.',
     'جارٍ التحميل…': 'Loading…',
     'تعذّر تحميل المنتجات. حاول مرة أخرى.': 'Couldn’t load the products. Please try again.',
+    // game keys page (/keys) and its entry points
+    'مفاتيح الألعاب': 'Game keys',
+    'مفاتيح ستيم وإكس بوكس وEA ويوبيسوفت. ابحث باسم اللعبة.':
+      'Steam, Xbox, EA and Ubisoft keys. Search by game name.',
+    'مفاتيح تفعيل ألعاب ستيم وإكس بوكس وEA ويوبيسوفت. يصلك الرمز بعد الدفع؛ تحقّق من المنطقة المكتوبة في اسم المفتاح.':
+      'Activation keys for Steam, Xbox, EA and Ubisoft games. You get the code after payment; check the region written in the key’s name.',
+    'ابحث باسم اللعبة: Cyberpunk، FIFA، GTA…': 'Game name: Cyberpunk, FIFA, GTA…',
+    'ابحث في مفاتيح الألعاب': 'Search game keys',
+    'تعذّر تحميل المفاتيح. حاول مرة أخرى.': 'Couldn’t load the keys. Please try again.',
+    'لا توجد مفاتيح لـ «{search}»': 'No keys for “{search}”',
+    'لا توجد مفاتيح متاحة الآن.': 'No keys available right now.',
+    'جرّب اسم اللعبة بالإنجليزية كما يظهر في متجرها، أو جزءًا منه.':
+      'Try the game’s English name as it appears in its store, or part of it.',
+    'يُعرض {shown} من {total}': '{shown} of {total}',
+    // other countries' cards page (/cards)
+    'بطاقات الدول الأخرى': 'Cards from other countries',
+    'بطاقات وهدايا واشتراكات من دول أخرى (جوجل بلاي، نتفلكس، أمازون، بلايستيشن، إكس بوكس…). كل بطاقة تعمل بحساب من دولتها؛ تحقّق قبل الشراء.':
+      'Gift cards and subscriptions from other countries (Google Play, Netflix, Amazon, PlayStation, Xbox…). Each card works with an account from its own country; check before you buy.',
+    'بطاقات وهدايا واشتراكات من دول أخرى. ابحث باسم البطاقة أو الدولة.':
+      'Gift cards and subscriptions from other countries. Search by card or country.',
+    'ابحث: جوجل بلاي، نتفلكس، أمازون…': 'Search: Google Play, Netflix, Amazon…',
+    'ابحث في بطاقات الدول الأخرى': 'Search cards from other countries',
+    'تعذّر تحميل البطاقات. حاول مرة أخرى.': 'Couldn’t load the cards. Please try again.',
+    'لا توجد بطاقات لـ «{search}»': 'No cards for “{search}”',
+    'لا توجد بطاقات متاحة الآن.': 'No cards available right now.',
+    'جرّب اسم البطاقة أو اسم الدولة، بالعربية أو الإنجليزية.': 'Try the card’s or the country’s name, in Arabic or English.',
   },
 };
 

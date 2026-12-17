@@ -321,6 +321,10 @@ export const catalog = {
       currency?: string;
       page?: number;
       limit?: number;
+      /** رابط قسم (slug): منتجات هذا القسم وحده، مثل `pc-keys`. */
+      category?: string;
+      /** روابط أقسام (slug) تُستبعد من النتائج، مفصولة بفواصل (حتى 6)، مثل `pc-keys,intl-cards`. */
+      excludeCategory?: string;
     } = {},
   ) {
     return request<Paginated<Product>>(`/catalog/products${qs(params)}`).then((r) => ({
