@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { Readable } from 'stream';
 import { DataExportService } from '../../src/modules/admin-tools/data-export.service';
 import { escapeCell, toCsv } from '../../src/modules/admin-tools/csv';
 
@@ -125,12 +126,12 @@ describe('DataExportService', () => {
 
   describe('backup', () => {
     it('hands out the full backup through the logged download', async () => {
-      const body = Buffer.from('{"version":3}');
-      runs.plainDownload.mockResolvedValue({ filename: 'patron-backup-2026-10-20T08-15-30.json', body, file: {}, run: {} });
+      const body = Readable.from([Buffer.from('{"version":3}')]);
+      runs.plainDownload.mockResolvedValue({ filename: 'patron-backup-2026-10-20T08-15-30.json', body, length: 13, summary: {}, run: {} });
 
       const res = await service.backup('owner-1');
 
-      expect(res).toEqual({ filename: 'patron-backup-2026-10-20T08-15-30.json', body });
+      expect(res).toEqual({ filename: 'patron-backup-2026-10-20T08-15-30.json', body, length: 13 });
       expect(runs.plainDownload).toHaveBeenCalledWith('owner-1');
     });
 

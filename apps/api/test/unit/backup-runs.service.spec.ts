@@ -1,5 +1,12 @@
 import { randomBytes, randomUUID } from 'crypto';
-import { BackupFile } from '../../src/modules/admin-tools/backup.service';
+import { existsSync } from 'fs';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { Readable } from 'stream';
+import { buffer } from 'stream/consumers';
+import { pipeline } from 'stream/promises';
+import { BackupFile, BackupSinks } from '../../src/modules/admin-tools/backup.service';
 import {
   BackupRunsService, dailySlot, DEFAULT_SCHEDULE, MAX_TRIES_PER_SLOT, weeklySlot,
 } from '../../src/modules/admin-tools/backup-runs.service';
@@ -48,12 +55,24 @@ function setup(env: Record<string, string | undefined> = {}) {
       }),
     },
   };
-  const backups = { export: jest.fn(() => Promise.resolve({ ...FILE, exportedAt: FILE.exportedAt })) };
+  // التصدير يكتب JSON في المراحل التي تُعطى له، على قطعتين، كما يفعل الحقيقي
+  const backups = {
+    exportTo: jest.fn(async (sinks: BackupSinks) => {
+      const text = JSON.stringify(FILE);
+      await pipeline([Readable.from([text.slice(0, 20), text.slice(20)]), ...sinks]);
+      return { version: FILE.version, exportedAt: FILE.exportedAt, counts: FILE.counts };
+    }),
+  };
+  // ما وصل إلى Drive، يُقرأ من الملف المؤقت ما دام موجودًا
+  const uploads: Array<{ path: string; bytes: Buffer }> = [];
   const drive = {
     assertConfigured: jest.fn(),
     status: jest.fn(() =>
       Promise.resolve({ configured: true, missing: [] as string[], connected: true, account: { email: 'o@g.test', connectedAt: 'x' } as unknown })),
-    upload: jest.fn<Promise<{ id: string; name: string }>, [string, Buffer, string]>(() => Promise.resolve({ id: 'drive-file-1', name: 'n' })),
+    uploadFile: jest.fn<Promise<{ id: string; name: string }>, [string, string, string]>(async (_name, path) => {
+      uploads.push({ path, bytes: await readFile(path) });
+      return { id: 'drive-file-1', name: 'n' };
+    }),
     prune: jest.fn(() => Promise.resolve(['old-1'])),
   };
   const notices = { notify: jest.fn(() => Promise.resolve(null)), resolve: jest.fn(() => Promise.resolve()) };
@@ -62,8 +81,20 @@ function setup(env: Record<string, string | undefined> = {}) {
   const values: Record<string, string | undefined> = { BACKUP_ENCRYPTION_KEY: key, ...env };
   const config = { get: jest.fn((k: string) => values[k]) };
   const service = new BackupRunsService(prisma as never, backups as never, drive as never, notices as never, audit as never, config as never);
-  return { service, runs, settings, prisma, backups, drive, notices, audit, key };
+  return { service, runs, settings, prisma, backups, drive, uploads, notices, audit, key };
 }
+
+/** ملفات التحقق على القرص، كما يتركها معترض الرفع. */
+let dir = '';
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'patron-verify-test-'));
+});
+afterAll(() => rm(dir, { recursive: true, force: true }));
+const onDisk = async (bytes: Buffer) => {
+  const path = join(dir, randomUUID());
+  await writeFile(path, bytes);
+  return path;
+};
 
 const errCode = async (p: Promise<unknown>) => {
   try {
@@ -81,11 +112,15 @@ describe('BackupRunsService', () => {
       const out = await s.service.plainDownload('owner-1');
 
       expect(out.filename).toBe('patron-backup-2026-10-20T08-15-30.json');
-      expect(JSON.parse(out.body.toString())).toEqual(FILE);
+      // يُسلَّم كمجرى من ملف مؤقت حُذف من القرص بعد فتحه
+      expect(existsSync(String(out.body.path))).toBe(false);
+      const body = await buffer(out.body);
+      expect(JSON.parse(body.toString())).toEqual(FILE);
+      expect(out.length).toBe(body.length);
       expect(s.runs).toHaveLength(1);
       expect(s.runs[0]).toMatchObject({
         trigger: 'download', destination: 'download', encrypted: false, triggeredById: 'owner-1', status: 'SUCCEEDED',
-        sizeBytes: out.body.length, sha256: sha256Hex(out.body), counts: FILE.counts,
+        sizeBytes: body.length, sha256: sha256Hex(body), counts: FILE.counts,
       });
       expect(s.runs[0].finishedAt).toBeInstanceOf(Date);
       expect(s.notices.resolve).toHaveBeenCalledWith('backup.failed');
@@ -94,7 +129,7 @@ describe('BackupRunsService', () => {
 
     it('logs a failure, raises one urgent notice and rethrows', async () => {
       const s = setup();
-      s.backups.export.mockRejectedValueOnce(new Error('database\nunreachable'));
+      s.backups.exportTo.mockRejectedValueOnce(new Error('database\nunreachable'));
       await expect(s.service.plainDownload('owner-1')).rejects.toThrow('unreachable');
 
       expect(s.runs[0]).toMatchObject({ status: 'FAILED', error: 'database unreachable' });
@@ -110,7 +145,7 @@ describe('BackupRunsService', () => {
       s.notices.resolve.mockRejectedValueOnce(new Error('inbox down'));
       await expect(s.service.plainDownload()).resolves.toBeDefined();
 
-      s.backups.export.mockRejectedValueOnce(new Error('boom'));
+      s.backups.exportTo.mockRejectedValueOnce(new Error('boom'));
       s.prisma.backupRun.update.mockRejectedValueOnce(new Error('db gone'));
       await expect(s.service.plainDownload()).rejects.toThrow('boom');
       expect(s.notices.notify).toHaveBeenCalled();
@@ -129,12 +164,14 @@ describe('BackupRunsService', () => {
     const s = setup();
     const passphrase = `test-${randomUUID()}`;
     const out = await s.service.encryptedDownload(passphrase, 'owner-1');
+    const body = await buffer(out.body);
 
     expect(out.filename).toBe('patron-backup-2026-10-20T08-15-30.patronbak');
-    expect(out.body.toString('latin1')).not.toContain('currency');
-    expect(out.body.toString('latin1')).not.toContain(passphrase);
-    expect(JSON.parse((await decryptBackup(out.body, { passphrase })).toString())).toEqual(FILE);
-    expect(s.runs[0]).toMatchObject({ encrypted: true, status: 'SUCCEEDED', sha256: sha256Hex(out.body) });
+    expect(body.toString('latin1')).not.toContain('currency');
+    expect(body.toString('latin1')).not.toContain(passphrase);
+    // مرّ بالضغط والتشفير كمجرى، ويفتحه فكّ التشفير القديم دفعة واحدة: الصيغة نفسها
+    expect(JSON.parse((await decryptBackup(body, { passphrase })).toString())).toEqual(FILE);
+    expect(s.runs[0]).toMatchObject({ encrypted: true, status: 'SUCCEEDED', sha256: sha256Hex(body), sizeBytes: body.length });
     expect(s.audit.recordAsync).toHaveBeenCalledWith(expect.objectContaining({ action: 'backup.download.encrypted' }));
     expect(JSON.stringify(s.audit.recordAsync.mock.calls)).not.toContain(passphrase);
   });
@@ -145,10 +182,14 @@ describe('BackupRunsService', () => {
       s.settings.set('backup.schedule', { ...DEFAULT_SCHEDULE, keep: 4 });
       const res = await s.service.toDrive('scheduled_daily');
 
-      const [name, bytes, kind] = s.drive.upload.mock.calls[0];
+      const [name, , kind] = s.drive.uploadFile.mock.calls[0];
       expect(name).toBe('patron-backup-daily-2026-10-20T08-15-30.patronbak');
       expect(kind).toBe('daily');
+      const { path, bytes } = s.uploads[0];
       expect(JSON.parse((await decryptBackup(bytes, { keyHex: s.key })).toString())).toEqual(FILE);
+      // رُفع من ملف مؤقت حُذف بعده
+      expect(existsSync(path)).toBe(false);
+      expect(s.runs[0]).toMatchObject({ sizeBytes: bytes.length, sha256: sha256Hex(bytes) });
       expect(s.drive.prune).toHaveBeenCalledWith('daily', 4);
       expect(res.trashed).toBe(1);
       expect(s.runs[0]).toMatchObject({ trigger: 'scheduled_daily', destination: 'google_drive', encrypted: true, remoteId: 'drive-file-1', status: 'SUCCEEDED' });
@@ -159,7 +200,7 @@ describe('BackupRunsService', () => {
       expect(await errCode(missing.service.toDrive('scheduled_weekly'))).toBe('BACKUP_KEY_NOT_CONFIGURED');
       expect(missing.runs[0]).toMatchObject({ status: 'FAILED', error: 'BACKUP_ENCRYPTION_KEY is not set on the server' });
       expect(missing.notices.notify).toHaveBeenCalled();
-      expect(missing.drive.upload).not.toHaveBeenCalled();
+      expect(missing.drive.uploadFile).not.toHaveBeenCalled();
 
       const invalid = setup({ BACKUP_ENCRYPTION_KEY: 'nope' });
       await expect(invalid.service.toDrive('manual_drive')).rejects.toThrow('not 64 hex');
@@ -176,7 +217,7 @@ describe('BackupRunsService', () => {
     it('"send now" is audited', async () => {
       const s = setup();
       await s.service.sendToDriveNow('owner-1');
-      expect(s.drive.upload.mock.calls[0][2]).toBe('manual');
+      expect(s.drive.uploadFile.mock.calls[0][2]).toBe('manual');
       expect(s.audit.recordAsync).toHaveBeenCalledWith(expect.objectContaining({ action: 'backup.drive.run', actorId: 'owner-1', entityId: 'run-1' }));
     });
   });
@@ -236,7 +277,7 @@ describe('BackupRunsService', () => {
     it('does nothing while the schedule is off', async () => {
       const s = setup();
       await expect(s.service.tick(now)).resolves.toEqual({ ran: [] });
-      expect(s.drive.upload).not.toHaveBeenCalled();
+      expect(s.drive.uploadFile).not.toHaveBeenCalled();
     });
 
     it('runs each copy once per slot, catching up after the server slept', async () => {
@@ -250,7 +291,7 @@ describe('BackupRunsService', () => {
     it('retries a failed slot a few times, not forever, and leaves a running one alone', async () => {
       const s = setup();
       s.settings.set('backup.schedule', { daily: true, weekly: false, hourUtc: 2, weekday: 0, keep: 7 });
-      s.drive.upload.mockRejectedValue(new Error('Drive down'));
+      s.drive.uploadFile.mockRejectedValue(new Error('Drive down'));
       for (let i = 0; i < MAX_TRIES_PER_SLOT; i++) {
         await expect(s.service.tick(now)).resolves.toEqual({ ran: ['scheduled_daily:failed'] });
       }
@@ -290,11 +331,23 @@ describe('BackupRunsService', () => {
     });
   });
 
+  it('removes the temp file when the upload fails', async () => {
+    const s = setup();
+    let path = '';
+    s.drive.uploadFile.mockImplementationOnce((_name, p) => {
+      path = p;
+      return Promise.reject(new Error('Drive down'));
+    });
+    await expect(s.service.toDrive('manual_drive')).rejects.toThrow('Drive down');
+    expect(path).not.toBe('');
+    expect(existsSync(path)).toBe(false);
+  });
+
   describe('verify', () => {
     it('checks a plain file and counts its rows, writing nothing', async () => {
       const s = setup();
       const bytes = Buffer.from(JSON.stringify(FILE));
-      await expect(s.service.verify(bytes)).resolves.toMatchObject({
+      await expect(s.service.verify(await onDisk(bytes))).resolves.toMatchObject({
         ok: true, encrypted: false, version: 3, totalRows: 3, sizeBytes: bytes.length, sha256: sha256Hex(bytes), problems: [],
       });
       expect(s.prisma.backupRun.create).not.toHaveBeenCalled();
@@ -304,25 +357,37 @@ describe('BackupRunsService', () => {
     it('opens a passphrase file, and a scheduled copy with this server key', async () => {
       const s = setup();
       const passphrase = `test-${randomUUID()}`;
-      const locked = await encryptWithPassphrase(Buffer.from(JSON.stringify(FILE)), passphrase, { N: 2 ** 14, r: 8, p: 1 });
+      const locked = await onDisk(await encryptWithPassphrase(Buffer.from(JSON.stringify(FILE)), passphrase, { N: 2 ** 14, r: 8, p: 1 }));
       await expect(s.service.verify(locked, passphrase)).resolves.toMatchObject({ ok: true, encrypted: true, counts: { user: 2 } });
       expect(await errCode(s.service.verify(locked, `${passphrase}!`))).toBe('WRONG_PASSPHRASE_OR_DAMAGED');
       expect(await errCode(s.service.verify(locked))).toBe('PASSPHRASE_REQUIRED');
 
       await s.service.toDrive('manual_drive');
-      const scheduled = s.drive.upload.mock.calls[0][1];
+      const scheduled = await onDisk(s.uploads[0].bytes);
       await expect(s.service.verify(scheduled)).resolves.toMatchObject({ ok: true, encrypted: true });
       expect(await errCode(setup().service.verify(scheduled))).toBe('WRONG_KEY');
       const badKey = setup({ BACKUP_ENCRYPTION_KEY: 'zz' });
       await expect(badKey.service.verify(scheduled)).rejects.toThrow('on this server is not 64 hex');
     });
 
+    it('calls a damaged or cut encrypted file damaged', async () => {
+      const s = setup();
+      await s.service.toDrive('manual_drive');
+      const good = s.uploads[0].bytes;
+      const flipped = Buffer.from(good);
+      flipped[flipped.length - 30] ^= 0xff;
+      expect(await errCode(s.service.verify(await onDisk(flipped)))).toBe('WRONG_PASSPHRASE_OR_DAMAGED');
+      const cut = good.subarray(0, good.indexOf(0x0a) + 8);
+      expect(await errCode(s.service.verify(await onDisk(cut)))).toBe('WRONG_PASSPHRASE_OR_DAMAGED');
+    });
+
     it('reports what is wrong with a file that would not restore', async () => {
       const s = setup();
-      const res = await s.service.verify(Buffer.from(JSON.stringify({ version: 1, tables: {} })));
+      const res = await s.service.verify(await onDisk(Buffer.from(JSON.stringify({ version: 1, tables: {} }))));
       expect(res.ok).toBe(false);
       expect(res.problems[0]).toContain('found version 1');
-      expect(await errCode(s.service.verify(Buffer.from('not a backup')))).toBe('NOT_A_BACKUP');
+      expect(await errCode(s.service.verify(await onDisk(Buffer.from('not a backup'))))).toBe('NOT_A_BACKUP');
+      expect(await errCode(s.service.verify(await onDisk(Buffer.from(JSON.stringify(FILE).slice(0, -1)))))).toBe('NOT_A_BACKUP');
     });
   });
 });

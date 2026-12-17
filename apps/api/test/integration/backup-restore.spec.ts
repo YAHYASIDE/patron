@@ -2,6 +2,10 @@ import { PrismaService } from '../../src/common/prisma/prisma.service';
 import { BackupService, BackupFile } from '../../src/modules/admin-tools/backup.service';
 import { WalletService } from '../../src/modules/wallet/wallet.service';
 import { randomBytes, randomUUID } from 'crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { buffer } from 'stream/consumers';
 import { BackupRunsService } from '../../src/modules/admin-tools/backup-runs.service';
 import { readBackupFile } from '../../src/modules/admin-tools/backup-crypto';
 import { StaffNotificationsService } from '../../src/modules/staff-notifications/staff-notifications.service';
@@ -284,9 +288,13 @@ describe('Backup and restore', () => {
   it('restores from encrypted files (passphrase and server key), logs each copy and raises/clears the alert', async () => {
     await buildShop();
     const key = randomBytes(32).toString('hex');
+    const uploaded: Buffer[] = [];
     const drive = {
       assertConfigured: jest.fn(),
-      upload: jest.fn<Promise<{ id: string; name: string }>, [string, Buffer, string]>(() => Promise.resolve({ id: 'drive-1', name: 'n' })),
+      uploadFile: jest.fn<Promise<{ id: string; name: string }>, [string, string, string]>(async (_name, path) => {
+        uploaded.push(await readFile(path));
+        return { id: 'drive-1', name: 'n' };
+      }),
       prune: jest.fn(() => Promise.resolve([])),
     };
     const config = { get: (k: string) => (k === 'BACKUP_ENCRYPTION_KEY' ? key : undefined) };
@@ -296,12 +304,12 @@ describe('Backup and restore', () => {
     const before = await backups.fingerprint();
 
     // a failed scheduled copy: logged, one urgent notice
-    drive.upload.mockRejectedValueOnce(new Error('Google Drive: uploading failed (quota)'));
+    drive.uploadFile.mockRejectedValueOnce(new Error('Google Drive: uploading failed (quota)'));
     await expect(runs.toDrive('scheduled_daily')).rejects.toThrow('quota');
     const passphrase = `test-${randomUUID()}`;
-    const download = await runs.encryptedDownload(passphrase);
+    const download = await buffer((await runs.encryptedDownload(passphrase)).body);
     await runs.toDrive('scheduled_daily');
-    const scheduled = drive.upload.mock.calls[1][1];
+    const scheduled = uploaded[0];
 
     const log = await prisma.backupRun.findMany({ orderBy: { startedAt: 'asc' } });
     expect(log.map((r) => [r.trigger, r.destination, r.status, r.encrypted])).toEqual([
@@ -317,11 +325,18 @@ describe('Backup and restore', () => {
 
     // the dry run reads both files and writes nothing
     const runsBefore = await prisma.backupRun.count();
-    await expect(runs.verify(download.body, passphrase)).resolves.toMatchObject({ ok: true, encrypted: true });
-    await expect(runs.verify(scheduled)).resolves.toMatchObject({ ok: true, encrypted: true });
+    const dir = await mkdtemp(join(tmpdir(), 'patron-verify-it-'));
+    try {
+      await writeFile(join(dir, 'download'), download);
+      await writeFile(join(dir, 'scheduled'), scheduled);
+      await expect(runs.verify(join(dir, 'download'), passphrase)).resolves.toMatchObject({ ok: true, encrypted: true });
+      await expect(runs.verify(join(dir, 'scheduled'))).resolves.toMatchObject({ ok: true, encrypted: true, counts: { order: 1, agent: 1 } });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
     expect(await prisma.backupRun.count()).toBe(runsBefore);
 
-    for (const [bytes, secrets] of [[download.body, { passphrase }], [scheduled, { keyHex: key }]] as const) {
+    for (const [bytes, secrets] of [[download, { passphrase }], [scheduled, { keyHex: key }]] as const) {
       await wipe();
       const { data } = await readBackupFile(bytes, secrets);
       await backups.restore(data as BackupFile);

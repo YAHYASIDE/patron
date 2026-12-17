@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import { open, readFile, stat } from 'fs/promises';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
@@ -35,7 +36,13 @@ const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const APP_TAG = 'patronBackup';
 /** Google's limit for a one-request (multipart) upload; larger files go resumable. */
 const MULTIPART_MAX_BYTES = 5 * 1024 * 1024;
+/**
+ * قطعة الرفع المستأنف: مضاعف 256 KiB كما تشترط Google، وهي أقصى ما يُحمَّل من الملف في الذاكرة
+ * أثناء الرفع مهما كبرت النسخة.
+ */
+export const RESUMABLE_CHUNK_BYTES = 8 * 1024 * 1024;
 const STATE_TTL_MS = 10 * 60_000;
+const UPLOAD_FIELDS = 'id,name,size,createdTime';
 
 export type DriveFileKind = 'daily' | 'weekly' | 'manual';
 
@@ -320,45 +327,100 @@ export class GoogleDriveService {
 
   /** Upload one backup file into the folder, tagged with its kind for retention. */
   async upload(name: string, data: Buffer, kind: DriveFileKind): Promise<DriveFile> {
-    const parent = await this.folderId();
-    const metadata = { name, parents: [parent], mimeType: 'application/octet-stream', appProperties: { [APP_TAG]: kind } };
-    const token = await this.accessToken();
-    const fields = 'id,name,size,createdTime';
-
-    if (data.length <= MULTIPART_MAX_BYTES) {
-      const boundary = `patron-${randomBytes(12).toString('hex')}`;
-      const body = Buffer.concat([
-        Buffer.from(`--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\ncontent-type: application/octet-stream\r\n\r\n`),
-        data,
-        Buffer.from(`\r\n--${boundary}--\r\n`),
-      ]);
-      const res = await fetch(`${UPLOAD}/files?uploadType=multipart&fields=${fields}`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': `multipart/related; boundary=${boundary}` },
-        body,
-      });
-      const out = (await res.json().catch(() => ({}))) as DriveFile;
-      if (!res.ok) throw driveError('uploading', res.status, out);
-      return out;
+    if (data.length > MULTIPART_MAX_BYTES) {
+      return this.resumable(name, kind, data.length, (offset, length) => Promise.resolve(data.subarray(offset, offset + length)));
     }
+    const parent = await this.folderId();
+    const metadata = this.metadata(name, parent, kind);
+    const token = await this.accessToken();
+    const boundary = `patron-${randomBytes(12).toString('hex')}`;
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\ncontent-type: application/octet-stream\r\n\r\n`),
+      data,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const res = await fetch(`${UPLOAD}/files?uploadType=multipart&fields=${UPLOAD_FIELDS}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': `multipart/related; boundary=${boundary}` },
+      body,
+    });
+    const out = (await res.json().catch(() => ({}))) as DriveFile;
+    if (!res.ok) throw driveError('uploading', res.status, out);
+    return out;
+  }
 
-    // a large shop: one resumable session, sent in a single PUT
-    const start = await fetch(`${UPLOAD}/files?uploadType=resumable&fields=${fields}`, {
+  /**
+   * رفع ملف من القرص: الصغير في طلب واحد، والكبير رفعًا مستأنفًا قطعة قطعة من الملف نفسه، فلا
+   * تُحمَّل النسخة كلها في الذاكرة.
+   */
+  async uploadFile(name: string, path: string, kind: DriveFileKind): Promise<DriveFile> {
+    const { size } = await stat(path);
+    if (size <= MULTIPART_MAX_BYTES) return this.upload(name, await readFile(path), kind);
+    const fh = await open(path, 'r');
+    try {
+      const buf = Buffer.alloc(RESUMABLE_CHUNK_BYTES);
+      return await this.resumable(name, kind, size, async (offset, length) => {
+        const { bytesRead } = await fh.read(buf, 0, length, offset);
+        return buf.subarray(0, bytesRead);
+      });
+    } finally {
+      await fh.close();
+    }
+  }
+
+  private metadata(name: string, parent: string, kind: DriveFileKind) {
+    return { name, parents: [parent], mimeType: 'application/octet-stream', appProperties: { [APP_TAG]: kind } };
+  }
+
+  /**
+   * متجر كبير: جلسة رفع مستأنف واحدة تُرسل بقطع من RESUMABLE_CHUNK_BYTES. تجيب Google بـ 308 ومعه
+   * ما حفظته (Range) حتى القطعة الأخيرة، التي تعيد الملف.
+   */
+  private async resumable(
+    name: string,
+    kind: DriveFileKind,
+    size: number,
+    read: (offset: number, length: number) => Promise<Buffer>,
+  ): Promise<DriveFile> {
+    const parent = await this.folderId();
+    const token = await this.accessToken();
+    const start = await fetch(`${UPLOAD}/files?uploadType=resumable&fields=${UPLOAD_FIELDS}`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${token}`,
         'content-type': 'application/json; charset=UTF-8',
         'x-upload-content-type': 'application/octet-stream',
-        'x-upload-content-length': String(data.length),
+        'x-upload-content-length': String(size),
       },
-      body: JSON.stringify(metadata),
+      body: JSON.stringify(this.metadata(name, parent, kind)),
     });
     const session = start.headers.get('location');
     if (!start.ok || !session) throw driveError('starting the upload', start.status, await start.json().catch(() => ({})));
-    const res = await fetch(session, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(data) });
-    const out = (await res.json().catch(() => ({}))) as DriveFile;
-    if (!res.ok) throw driveError('uploading', res.status, out);
-    return out;
+
+    let offset = 0;
+    for (;;) {
+      const length = Math.min(RESUMABLE_CHUNK_BYTES, size - offset);
+      const chunk = await read(offset, length);
+      if (chunk.length !== length) throw new BadRequestException({ error: 'GDRIVE_ERROR', message: 'The backup file changed while it was uploaded' });
+      const res = await fetch(session, {
+        method: 'PUT',
+        // 308 هنا «استمر» لا تحويل
+        redirect: 'manual',
+        headers: { 'content-type': 'application/octet-stream', 'content-range': `bytes ${offset}-${offset + length - 1}/${size}` },
+        body: new Uint8Array(chunk.buffer as ArrayBuffer, chunk.byteOffset, chunk.length),
+      });
+      if (res.status === 308) {
+        // Range: bytes=0-N هو ما حفظته Google؛ نكمل من بعده (قد يكون أقل مما أُرسل)
+        const kept = /bytes=0-(\d+)/.exec(res.headers.get('range') ?? '');
+        const next = kept ? Number(kept[1]) + 1 : 0;
+        if (next <= offset || next >= size) throw driveError('uploading', 308, {});
+        offset = next;
+        continue;
+      }
+      const out = (await res.json().catch(() => ({}))) as DriveFile;
+      if (!res.ok) throw driveError('uploading', res.status, out);
+      return out;
+    }
   }
 
   /**

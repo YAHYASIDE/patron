@@ -5,6 +5,9 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Response } from 'express';
+import { rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { Readable } from 'stream';
 
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
@@ -16,6 +19,15 @@ import { GoogleDriveService } from './google-drive.service';
 
 /** A backup file to check: a shop's JSON or .patronbak can be tens of megabytes. */
 export const MAX_VERIFY_BYTES = 200 * 1024 * 1024;
+
+/**
+ * يرسل ملف النسخة كمجرى. إن أغلق المتصفح الاتصال قبل النهاية يُغلق الملف أيضًا (Nest يكتفي بـ
+ * pipe، فيبقى الملف مفتوحًا بلا ذلك).
+ */
+export function streamBackup(res: Response, body: Readable, length: number) {
+  res.once('close', () => body.destroy());
+  return new StreamableFile(body, { length });
+}
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -63,21 +75,26 @@ export class BackupController {
   @Throttle({ default: { limit: 3, ttl: 60_000 } })
   @RequirePermissions('backup.manage') @Post('encrypted') @HttpCode(200)
   async encrypted(@Body() dto: EncryptedBackupDto, @Res({ passthrough: true }) res: Response, @CurrentUser('id') actorId: string) {
-    const { filename, body } = await this.runs.encryptedDownload(dto.passphrase, actorId);
+    const { filename, body, length } = await this.runs.encryptedDownload(dto.passphrase, actorId);
     res.setHeader('content-type', 'application/octet-stream');
     res.setHeader('content-disposition', `attachment; filename="${filename}"`);
     res.setHeader('cache-control', 'no-store');
-    return new StreamableFile(body, { length: body.length });
+    return streamBackup(res, body, length);
   }
 
   @ApiOperation({ summary: 'Check a backup file (JSON or .patronbak) the way a restore would, writing nothing' })
   @ApiConsumes('multipart/form-data')
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @RequirePermissions('backup.manage') @Post('verify') @HttpCode(200)
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_VERIFY_BYTES, files: 1 } }))
-  verify(@UploadedFile() file: { buffer: Buffer } | undefined, @Body() dto: VerifyBackupDto) {
-    if (!file?.buffer?.length) throw new BadRequestException({ error: 'FILE_REQUIRED', message: 'Choose a backup file to check' });
-    return this.runs.verify(file.buffer, dto.passphrase);
+  // الملف المرفوع يُكتب إلى القرص المؤقت لا إلى الذاكرة (حتى 200MB)، ويُحذف بعد الفحص
+  @UseInterceptors(FileInterceptor('file', { dest: tmpdir(), limits: { fileSize: MAX_VERIFY_BYTES, files: 1 } }))
+  async verify(@UploadedFile() file: { path?: string; size?: number } | undefined, @Body() dto: VerifyBackupDto) {
+    try {
+      if (!file?.path || !file.size) throw new BadRequestException({ error: 'FILE_REQUIRED', message: 'Choose a backup file to check' });
+      return await this.runs.verify(file.path, dto.passphrase);
+    } finally {
+      if (file?.path) await rm(file.path, { force: true });
+    }
   }
 
   @ApiOperation({ summary: 'Change the scheduled copies to Google Drive' })

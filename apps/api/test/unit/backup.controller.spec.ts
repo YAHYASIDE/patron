@@ -1,4 +1,10 @@
 import { BadRequestException, StreamableFile } from '@nestjs/common';
+import { EventEmitter } from 'events';
+import { existsSync } from 'fs';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { Readable } from 'stream';
 import { PERMISSIONS_KEY } from '../../src/common/decorators/require-permissions.decorator';
 import { IS_PUBLIC_KEY } from '../../src/common/decorators/public.decorator';
 import { BackupController } from '../../src/modules/admin-tools/backup.controller';
@@ -11,8 +17,8 @@ function setup() {
   const runs = {
     overview: jest.fn(() => 'overview'),
     runs: jest.fn(() => 'runs'),
-    encryptedDownload: jest.fn(() => Promise.resolve({ filename: 'patron-backup-x.patronbak', body: Buffer.from('LOCKED') })),
-    verify: jest.fn(() => 'checked'),
+    encryptedDownload: jest.fn(() => Promise.resolve({ filename: 'patron-backup-x.patronbak', body: Readable.from([Buffer.from('LOCKED')]), length: 6 })),
+    verify: jest.fn(() => Promise.resolve('checked')),
     setSchedule: jest.fn((patch: object) => Promise.resolve({ ...patch })),
     schedule: jest.fn(() => Promise.resolve({ daily: true, weekly: false })),
     sendToDriveNow: jest.fn(() => 'sent'),
@@ -26,13 +32,13 @@ function setup() {
   const audit = { recordAsync: jest.fn(() => Promise.resolve()) };
   const c = new BackupController(runs as never, drive as never, audit as never);
   const res = () => {
-    const r: { [k in 'setHeader' | 'redirect' | 'status' | 'type' | 'send']: jest.Mock } = {
+    const r: { [k in 'setHeader' | 'redirect' | 'status' | 'type' | 'send']: jest.Mock } & EventEmitter = Object.assign(new EventEmitter(), {
       setHeader: jest.fn(),
       redirect: jest.fn(),
       status: jest.fn(),
       type: jest.fn(),
       send: jest.fn(),
-    };
+    });
     r.status.mockReturnValue(r);
     r.type.mockReturnValue(r);
     r.send.mockReturnValue(r);
@@ -72,14 +78,34 @@ describe('BackupController', () => {
     expect(runs.encryptedDownload).toHaveBeenCalledWith('a long passphrase', 'owner-1');
     expect(r.setHeader).toHaveBeenCalledWith('content-disposition', 'attachment; filename="patron-backup-x.patronbak"');
     expect(r.setHeader).toHaveBeenCalledWith('cache-control', 'no-store');
+    // أغلق المتصفح الاتصال: يُغلق مجرى الملف أيضًا
+    const body = file.getStream();
+    r.emit('close');
+    expect(body.destroyed).toBe(true);
   });
 
-  it('checks an uploaded file, and asks for one when missing', () => {
+  it('checks an uploaded file from the disk and removes it, and asks for one when missing', async () => {
     const { c, runs } = setup();
-    expect(c.verify({ buffer: Buffer.from('{}') }, { passphrase: 'p' })).toBe('checked');
-    expect(runs.verify).toHaveBeenCalledWith(Buffer.from('{}'), 'p');
-    expect(() => c.verify(undefined, {})).toThrow(BadRequestException);
-    expect(() => c.verify({ buffer: Buffer.alloc(0) }, {})).toThrow('Choose a backup file');
+    const dir = await mkdtemp(join(tmpdir(), 'patron-verify-test-'));
+    try {
+      const path = join(dir, 'upload');
+      await writeFile(path, '{}');
+      await expect(c.verify({ path, size: 2 }, { passphrase: 'p' })).resolves.toBe('checked');
+      expect(runs.verify).toHaveBeenCalledWith(path, 'p');
+      expect(existsSync(path)).toBe(false);
+
+      await expect(c.verify(undefined, {})).rejects.toThrow(BadRequestException);
+      await writeFile(path, '');
+      await expect(c.verify({ path, size: 0 }, {})).rejects.toThrow('Choose a backup file');
+      expect(existsSync(path)).toBe(false);
+
+      await writeFile(path, 'x');
+      runs.verify.mockRejectedValueOnce(new Error('bad'));
+      await expect(c.verify({ path, size: 1 }, {})).rejects.toThrow('bad');
+      expect(existsSync(path)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('hands out the consent link', async () => {

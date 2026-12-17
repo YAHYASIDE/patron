@@ -1,7 +1,12 @@
 import nock from 'nock';
 import { randomBytes, randomUUID } from 'crypto';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { CryptoService } from '../../src/common/crypto/crypto.service';
-import { GDRIVE_SCOPE, GDRIVE_SETTING, GoogleDriveService } from '../../src/modules/admin-tools/google-drive.service';
+import {
+  GDRIVE_SCOPE, GDRIVE_SETTING, GoogleDriveService, RESUMABLE_CHUNK_BYTES,
+} from '../../src/modules/admin-tools/google-drive.service';
 
 const GOOGLE_OAUTH = 'https://oauth2.googleapis.com';
 const DRIVE = 'https://www.googleapis.com';
@@ -248,6 +253,82 @@ describe('GoogleDriveService', () => {
     nock(DRIVE).get('/drive/v3/files/folder-2').query(true).reply(200, { id: 'folder-2', trashed: false });
     await expect(s.drive.folderId()).resolves.toBe('folder-2');
     expect(nock.isDone()).toBe(true);
+  });
+
+  describe('uploading a file from the disk', () => {
+    let dir = '';
+    beforeAll(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'patron-drive-test-'));
+    });
+    afterAll(() => rm(dir, { recursive: true, force: true }));
+
+    const ready = () => {
+      const s = setup();
+      connected(s);
+      s.rows.set(GDRIVE_SETTING.folderId, 'f');
+      nock(GOOGLE_OAUTH).post('/token').reply(200, { access_token: 'at', expires_in: 3600 });
+      nock(DRIVE).get('/drive/v3/files/f').query(true).reply(200, { id: 'f' });
+      return s;
+    };
+
+    it('sends a small file in one multipart request', async () => {
+      const s = ready();
+      const path = join(dir, 'small');
+      await writeFile(path, 'SMALL-BYTES');
+      let sent = '';
+      nock(DRIVE)
+        .post('/upload/drive/v3/files', (body) => {
+          sent = String(body);
+          return true;
+        })
+        .query((q) => q.uploadType === 'multipart')
+        .reply(200, { id: 'file-small' });
+      await expect(s.drive.uploadFile('s.patronbak', path, 'daily')).resolves.toEqual({ id: 'file-small' });
+      expect(sent).toContain('SMALL-BYTES');
+      expect(nock.isDone()).toBe(true);
+    });
+
+    it('sends a big one in chunks read from the file, resuming from what Drive kept', async () => {
+      const s = ready();
+      const size = RESUMABLE_CHUNK_BYTES + 1024 * 1024;
+      const path = join(dir, 'big');
+      await writeFile(path, Buffer.alloc(size, 'b'));
+      nock(DRIVE)
+        .post('/upload/drive/v3/files')
+        .query((q) => q.uploadType === 'resumable')
+        .matchHeader('x-upload-content-length', String(size))
+        .reply(200, {}, { location: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=session-2' });
+      const ranges: string[] = [];
+      const lengths: number[] = [];
+      const put = () => nock(DRIVE)
+        .put('/upload/drive/v3/files', (body) => {
+          lengths.push(String(body).length);
+          return true;
+        })
+        .query({ upload_id: 'session-2' })
+        .matchHeader('content-range', (v) => {
+          ranges.push(v);
+          return true;
+        });
+      // القطعة الأولى 8 MiB، وDrive يحفظ منها أول 4 MiB فقط
+      put().reply(308, '', { range: 'bytes=0-4194303' });
+      put().reply(200, { id: 'file-chunked' });
+
+      await expect(s.drive.uploadFile('big.patronbak', path, 'weekly')).resolves.toEqual({ id: 'file-chunked' });
+      expect(ranges).toEqual([`bytes 0-${RESUMABLE_CHUNK_BYTES - 1}/${size}`, `bytes 4194304-${size - 1}/${size}`]);
+      expect(lengths).toEqual([RESUMABLE_CHUNK_BYTES, size - 4194304]);
+      expect(nock.isDone()).toBe(true);
+    });
+
+    it('stops when Drive keeps nothing of a chunk', async () => {
+      const s = ready();
+      const path = join(dir, 'stuck');
+      await writeFile(path, Buffer.alloc(RESUMABLE_CHUNK_BYTES + 10, 'c'));
+      nock(DRIVE).post('/upload/drive/v3/files').query(true)
+        .reply(200, {}, { location: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=session-3' });
+      nock(DRIVE).put('/upload/drive/v3/files').query(true).reply(308, '');
+      await expect(s.drive.uploadFile('x', path, 'manual')).rejects.toThrow('Google Drive: uploading failed (HTTP 308)');
+    });
   });
 
   it('says what Drive answered when an upload fails', async () => {
