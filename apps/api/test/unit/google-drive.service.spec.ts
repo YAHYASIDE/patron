@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { CryptoService } from '../../src/common/crypto/crypto.service';
 import {
-  GDRIVE_SCOPE, GDRIVE_SETTING, GoogleDriveService, RESUMABLE_CHUNK_BYTES,
+  GDRIVE_SCOPE, GDRIVE_SETTING, GoogleDriveService, MAX_UPLOAD_STALLS, RESUMABLE_CHUNK_BYTES,
 } from '../../src/modules/admin-tools/google-drive.service';
 
 const GOOGLE_OAUTH = 'https://oauth2.googleapis.com';
@@ -326,8 +326,33 @@ describe('GoogleDriveService', () => {
       await writeFile(path, Buffer.alloc(RESUMABLE_CHUNK_BYTES + 10, 'c'));
       nock(DRIVE).post('/upload/drive/v3/files').query(true)
         .reply(200, {}, { location: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=session-3' });
-      nock(DRIVE).put('/upload/drive/v3/files').query(true).reply(308, '');
+      // يعيد القطعة بضع مرات ثم يتوقف
+      nock(DRIVE).put('/upload/drive/v3/files').query(true).times(MAX_UPLOAD_STALLS + 1).reply(308, '');
       await expect(s.drive.uploadFile('x', path, 'manual')).rejects.toThrow('Google Drive: uploading failed (HTTP 308)');
+      expect(nock.isDone()).toBe(true);
+    });
+
+    it('sends a chunk again when Drive kept nothing of it once', async () => {
+      const s = ready();
+      const path = join(dir, 'again');
+      await writeFile(path, Buffer.alloc(RESUMABLE_CHUNK_BYTES + 10, 'd'));
+      nock(DRIVE).post('/upload/drive/v3/files').query(true)
+        .reply(200, {}, { location: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=session-4' });
+      const ranges: string[] = [];
+      const put = () => nock(DRIVE).put('/upload/drive/v3/files').query(true).matchHeader('content-range', (v) => {
+        ranges.push(v);
+        return true;
+      });
+      put().reply(308, '');
+      put().reply(308, '', { range: `bytes=0-${RESUMABLE_CHUNK_BYTES - 1}` });
+      put().reply(200, { id: 'file-again' });
+      await expect(s.drive.uploadFile('x', path, 'manual')).resolves.toEqual({ id: 'file-again' });
+      const size = RESUMABLE_CHUNK_BYTES + 10;
+      expect(ranges).toEqual([
+        `bytes 0-${RESUMABLE_CHUNK_BYTES - 1}/${size}`,
+        `bytes 0-${RESUMABLE_CHUNK_BYTES - 1}/${size}`,
+        `bytes ${RESUMABLE_CHUNK_BYTES}-${size - 1}/${size}`,
+      ]);
     });
   });
 

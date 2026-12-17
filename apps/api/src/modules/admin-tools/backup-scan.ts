@@ -59,6 +59,12 @@ const ESCAPES = '"\\/bfnrt';
 const MAX_CAPTURE = 10_000;
 /** كائن الأعداد صغير (سطر لكل جدول)؛ إن تجاوز هذا فهو ليس من ملفاتنا ولا يُحفظ. */
 const MAX_COUNTS = 1024 * 1024;
+/** أعمق تداخل مقبول: نسخنا لا تتجاوز بضعة مستويات، والحد يمنع ملفًا مصنوعًا من ملء الذاكرة بالأقواس. */
+export const MAX_DEPTH = 256;
+/** أكثر عدد من الجداول يُقبل في `tables` (عندنا بضع عشرات)؛ ملف بملايين المفاتيح ليس من ملفاتنا. */
+export const MAX_TABLES = 1000;
+/** أكبر نص يُفحص بعد فكّ الضغط: يمنع ملفًا صغيرًا مضغوطًا من التضخّم بلا نهاية. */
+export const MAX_SCAN_BYTES = 1024 * 1024 * 1024;
 
 const skip = (re: RegExp, s: string, i: number) => {
   re.lastIndex = i;
@@ -300,6 +306,7 @@ export class BackupShapeScanner {
         this.shape.tables = kind === 'object' || kind === 'array' ? new Map() : null;
       }
     } else if (top.role === 'tables' && top.key !== null && this.shape.tables) {
+      if (this.shape.tables.size >= MAX_TABLES && !this.shape.tables.has(top.key)) throw new BackupJsonError('Too many tables');
       if (kind === 'array') {
         role = 'table';
         table = top.key;
@@ -318,6 +325,7 @@ export class BackupShapeScanner {
 
     if (top) top.state = top.arr ? S.ArrCommaOrEnd : S.ObjCommaOrEnd;
     if (kind === 'object' || kind === 'array') {
+      if (this.stack.length >= MAX_DEPTH) throw new BackupJsonError('Nested too deeply');
       this.stack.push({ arr: kind === 'array', state: kind === 'array' ? S.ArrValueOrEnd : S.ObjKeyOrEnd, role, key: null, table });
     }
   }
@@ -334,8 +342,12 @@ class ScannerSink extends Writable {
   private readonly decoder = new StringDecoder('utf8');
   shape: BackupShape | null = null;
 
+  private bytes = 0;
+
   _write(chunk: Buffer, _enc: BufferEncoding, done: (e?: Error | null) => void) {
     try {
+      this.bytes += chunk.length;
+      if (this.bytes > MAX_SCAN_BYTES) throw new BackupJsonError('The file is too large to check');
       this.scanner.feed(this.decoder.write(chunk));
       done();
     } catch (e) {

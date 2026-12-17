@@ -6,7 +6,7 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { createWriteStream } from 'fs';
 
-import { BackupShapeScanner, BackupJsonError, hashFile, scanBackupFile } from '../../src/modules/admin-tools/backup-scan';
+import { BackupShapeScanner, BackupJsonError, MAX_DEPTH, MAX_TABLES, hashFile, scanBackupFile } from '../../src/modules/admin-tools/backup-scan';
 import { encryptingStreams, encryptWithKey, sha256Hex } from '../../src/modules/admin-tools/backup-crypto';
 import { inspectBackup, inspectShape, shapeOf } from '../../src/modules/admin-tools/backup.service';
 
@@ -66,6 +66,13 @@ describe('BackupShapeScanner', () => {
     ]) {
       expect(() => scan(bad, 2)).toThrow(BackupJsonError);
     }
+  });
+
+  it('refuses a made-up file that would fill the memory: deep nesting or a huge list of tables', () => {
+    expect(() => scan('['.repeat(MAX_DEPTH + 1), 1000)).toThrow('Nested too deeply');
+    expect(() => scan(`${'['.repeat(MAX_DEPTH)}${']'.repeat(MAX_DEPTH)}`)).not.toThrow();
+    const keys = Array.from({ length: MAX_TABLES + 1 }, (_, i) => `"t${i}":[]`).join(',');
+    expect(() => scan(`{"version":3,"tables":{${keys}}}`)).toThrow('Too many tables');
   });
 });
 

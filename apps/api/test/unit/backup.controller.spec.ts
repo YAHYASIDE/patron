@@ -7,7 +7,8 @@ import { join } from 'path';
 import { Readable } from 'stream';
 import { PERMISSIONS_KEY } from '../../src/common/decorators/require-permissions.decorator';
 import { IS_PUBLIC_KEY } from '../../src/common/decorators/public.decorator';
-import { BackupController } from '../../src/modules/admin-tools/backup.controller';
+import { lastValueFrom, throwError } from 'rxjs';
+import { BackupController, RemoveUploadInterceptor, streamBackup, verifyUploadDir } from '../../src/modules/admin-tools/backup.controller';
 import { DataExportController } from '../../src/modules/admin-tools/admin-tools.controller';
 
 const meta = (key: string, cls: { prototype: object }, method: string) =>
@@ -86,9 +87,9 @@ describe('BackupController', () => {
 
   it('checks an uploaded file from the disk and removes it, and asks for one when missing', async () => {
     const { c, runs } = setup();
-    const dir = await mkdtemp(join(tmpdir(), 'patron-verify-test-'));
+    const dir = verifyUploadDir();
+    const path = join(dir, 'upload');
     try {
-      const path = join(dir, 'upload');
       await writeFile(path, '{}');
       await expect(c.verify({ path, size: 2 }, { passphrase: 'p' })).resolves.toBe('checked');
       expect(runs.verify).toHaveBeenCalledWith(path, 'p');
@@ -104,8 +105,41 @@ describe('BackupController', () => {
       await expect(c.verify({ path, size: 1 }, {})).rejects.toThrow('bad');
       expect(existsSync(path)).toBe(false);
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(path, { force: true });
     }
+  });
+
+  it('refuses a file path outside its private upload folder and leaves that file alone', async () => {
+    const { c, runs } = setup();
+    const other = await mkdtemp(join(tmpdir(), 'patron-verify-other-'));
+    try {
+      const path = join(other, 'upload');
+      await writeFile(path, '{}');
+      await expect(c.verify({ path, size: 2 }, {})).rejects.toThrow('Choose a backup file');
+      await expect(c.verify({ path: join(verifyUploadDir(), '..', 'x'), size: 2 }, {})).rejects.toThrow('Choose a backup file');
+      expect(runs.verify).not.toHaveBeenCalled();
+      expect(existsSync(path)).toBe(true);
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+
+  it('removes the uploaded file even when the request is refused before the handler', async () => {
+    const path = join(verifyUploadDir(), 'refused');
+    await writeFile(path, '{}');
+    const req = { file: { path } };
+    const ctx = { switchToHttp: () => ({ getRequest: () => req }) } as never;
+    const out = new RemoveUploadInterceptor().intercept(ctx, { handle: () => throwError(() => new BadRequestException('bad body')) });
+    await expect(lastValueFrom(out)).rejects.toThrow('bad body');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it('closes the file at once when the download was closed before the backup was ready', () => {
+    const res = Object.assign(new EventEmitter(), { destroyed: true, writableEnded: false });
+    const body = Readable.from([Buffer.from('x')]);
+    streamBackup(res as never, body, 1);
+    expect(body.destroyed).toBe(true);
   });
 
   it('hands out the consent link', async () => {

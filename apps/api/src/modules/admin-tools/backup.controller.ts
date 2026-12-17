@@ -1,12 +1,16 @@
 import {
-  BadRequestException, Body, Controller, Get, HttpCode, Post, Put, Query, Res, StreamableFile, UploadedFile, UseInterceptors,
+  BadRequestException, Body, CallHandler, Controller, ExecutionContext, Get, HttpCode, Injectable, NestInterceptor, Post, Put, Query, Res,
+  StreamableFile, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Response } from 'express';
+import { mkdtempSync } from 'fs';
 import { rm } from 'fs/promises';
 import { tmpdir } from 'os';
+import { join, resolve, sep } from 'path';
+import { finalize } from 'rxjs';
 import { Readable } from 'stream';
 
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -25,8 +29,42 @@ export const MAX_VERIFY_BYTES = 200 * 1024 * 1024;
  * pipe، فيبقى الملف مفتوحًا بلا ذلك).
  */
 export function streamBackup(res: Response, body: Readable, length: number) {
-  res.once('close', () => body.destroy());
+  // التصدير قد يستغرق دقائق: إن كان الاتصال قد أُغلق قبل ذلك فلن يتكرر حدث 'close'، فنغلق الملف الآن
+  if (res.destroyed || res.writableEnded) body.destroy();
+  else res.once('close', () => body.destroy());
   return new StreamableFile(body, { length });
+}
+
+let verifyDir: string | null = null;
+
+/** مجلد خاص (0700) لملفات التحقق المرفوعة، يُنشأ مرة عند تحميل الوحدة. */
+export function verifyUploadDir(): string {
+  if (!verifyDir) verifyDir = resolve(mkdtempSync(join(tmpdir(), 'patron-verify-')));
+  return verifyDir;
+}
+
+/** مسار الملف المرفوع إن كان داخل مجلد التحقق الخاص فقط؛ أي مسار آخر يُرفض. */
+export function uploadedPath(path: unknown): string | null {
+  if (typeof path !== 'string' || !verifyDir) return null;
+  const full = resolve(path);
+  return full.startsWith(verifyDir + sep) ? full : null;
+}
+
+/**
+ * يحذف ملف التحقق المرفوع بعد الطلب مهما كانت نتيجته، حتى إن رُفض جسم الطلب في ValidationPipe
+ * قبل أن يصل إلى المعالج (multer يكتب الملف قبل ذلك ولا يحذفه إلا عند أخطائه هو).
+ */
+@Injectable()
+export class RemoveUploadInterceptor implements NestInterceptor {
+  intercept(ctx: ExecutionContext, next: CallHandler) {
+    const req = ctx.switchToHttp().getRequest<{ file?: { path?: unknown } }>();
+    return next.handle().pipe(
+      finalize(() => {
+        const path = uploadedPath(req.file?.path);
+        if (path) void rm(path, { force: true }).catch(() => undefined);
+      }),
+    );
+  }
 }
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -86,14 +124,15 @@ export class BackupController {
   @ApiConsumes('multipart/form-data')
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @RequirePermissions('backup.manage') @Post('verify') @HttpCode(200)
-  // الملف المرفوع يُكتب إلى القرص المؤقت لا إلى الذاكرة (حتى 200MB)، ويُحذف بعد الفحص
-  @UseInterceptors(FileInterceptor('file', { dest: tmpdir(), limits: { fileSize: MAX_VERIFY_BYTES, files: 1 } }))
+  // الملف المرفوع يُكتب إلى مجلد مؤقت خاص لا إلى الذاكرة (حتى 200MB)، ويُحذف بعد الطلب دائمًا
+  @UseInterceptors(FileInterceptor('file', { dest: verifyUploadDir(), limits: { fileSize: MAX_VERIFY_BYTES, files: 1 } }), RemoveUploadInterceptor)
   async verify(@UploadedFile() file: { path?: string; size?: number } | undefined, @Body() dto: VerifyBackupDto) {
+    const path = uploadedPath(file?.path);
     try {
-      if (!file?.path || !file.size) throw new BadRequestException({ error: 'FILE_REQUIRED', message: 'Choose a backup file to check' });
-      return await this.runs.verify(file.path, dto.passphrase);
+      if (!path || !file?.size) throw new BadRequestException({ error: 'FILE_REQUIRED', message: 'Choose a backup file to check' });
+      return await this.runs.verify(path, dto.passphrase);
     } finally {
-      if (file?.path) await rm(file.path, { force: true });
+      if (path) await rm(path, { force: true });
     }
   }
 

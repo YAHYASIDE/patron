@@ -41,6 +41,8 @@ const MULTIPART_MAX_BYTES = 5 * 1024 * 1024;
  * أثناء الرفع مهما كبرت النسخة.
  */
 export const RESUMABLE_CHUNK_BYTES = 8 * 1024 * 1024;
+/** كم مرة تُعاد القطعة نفسها إن ردّت Google بـ 308 دون أن تحفظ منها شيئًا. */
+export const MAX_UPLOAD_STALLS = 3;
 const STATE_TTL_MS = 10 * 60_000;
 const UPLOAD_FIELDS = 'id,name,size,createdTime';
 
@@ -398,6 +400,8 @@ export class GoogleDriveService {
     if (!start.ok || !session) throw driveError('starting the upload', start.status, await start.json().catch(() => ({})));
 
     let offset = 0;
+    // ردود 308 متتالية لم تتقدّم فيها Google: نعيد إرسال القطعة بضع مرات ثم نتوقف
+    let stalls = 0;
     for (;;) {
       const length = Math.min(RESUMABLE_CHUNK_BYTES, size - offset);
       const chunk = await read(offset, length);
@@ -410,10 +414,13 @@ export class GoogleDriveService {
         body: new Uint8Array(chunk.buffer as ArrayBuffer, chunk.byteOffset, chunk.length),
       });
       if (res.status === 308) {
-        // Range: bytes=0-N هو ما حفظته Google؛ نكمل من بعده (قد يكون أقل مما أُرسل)
+        // Range: bytes=0-N هو ما حفظته Google؛ نكمل من بعده (قد يكون أقل مما أُرسل، أو لا شيء
+        // إطلاقًا حين يغيب Range، فنعيد إرسال القطعة نفسها)
         const kept = /bytes=0-(\d+)/.exec(res.headers.get('range') ?? '');
         const next = kept ? Number(kept[1]) + 1 : 0;
-        if (next <= offset || next >= size) throw driveError('uploading', 308, {});
+        if (next >= size) throw driveError('uploading', 308, {});
+        stalls = next > offset ? 0 : stalls + 1;
+        if (stalls > MAX_UPLOAD_STALLS) throw driveError('uploading', 308, {});
         offset = next;
         continue;
       }
