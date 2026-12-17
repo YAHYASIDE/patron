@@ -63,7 +63,7 @@ export default function SettingsPage() {
 
 /** The shop's WhatsApp: customers in a hurry message it (with their name and number filled in). */
 function ShopWhatsapp() {
-  const { data, error } = useFetch<{ supportWhatsapp: string | null }>('/shop/info');
+  const { data, error } = useFetch<{ supportWhatsapp: string | null }>('/shop/info', { live: false });
   const [value, setValue] = useState('');
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -179,7 +179,7 @@ const preview = (body: string) => PLACEHOLDERS.reduce((t, p) => t.replaceAll(p.k
 
 /** Ready-made WhatsApp messages the order page fills in and opens in one tap. */
 function QuickReplies() {
-  const { data, error, loading } = useFetch<Template[]>('/admin/shop/templates');
+  const { data, error, loading } = useFetch<Template[]>('/admin/shop/templates', { live: false });
   const [rows, setRows] = useState<Template[]>([]);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);

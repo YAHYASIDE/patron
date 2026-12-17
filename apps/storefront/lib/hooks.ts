@@ -5,7 +5,35 @@ import { ApiError } from './api';
 import { cart, type CartItem } from './cart';
 import { tNow } from './i18n';
 
-/** Client-side data fetching with loading/error, and a manual reload. */
+/** كل كم تتحدّث صفحات الزبون وحدها، ما دامت ظاهرة أمامه. */
+export const LIVE_MS = 20_000;
+
+/**
+ * يستدعي `tick` كل `every` ملّي ثانية ما دامت الصفحة ظاهرة، وفور عودة الزبون إليها
+ * (تبديل التبويب أو فتح الهاتف). لا شيء يعمل والصفحة مخفية.
+ */
+export function useLive(tick: () => void, every: number | false = LIVE_MS) {
+  useEffect(() => {
+    if (!every) return;
+    const run = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    const t = setInterval(run, every);
+    document.addEventListener('visibilitychange', run);
+    window.addEventListener('focus', run);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', run);
+      window.removeEventListener('focus', run);
+    };
+  }, [tick, every]);
+}
+
+/**
+ * Client-side data fetching with loading/error, and a manual reload. The page
+ * also refreshes itself quietly (no spinner, errors ignored) every LIVE_MS while
+ * it is visible, so a delivered order or a new balance shows without a tap.
+ */
 export function useFetch<T>(fn: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
@@ -28,6 +56,14 @@ export function useFetch<T>(fn: () => Promise<T>, deps: unknown[] = []) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run, tick]);
+
+  // تحديث صامت: نفس المحتوى يبقى نفس الكائن، والفشل لا يمحو الصفحة
+  const quiet = useCallback(() => {
+    run()
+      .then((d) => setData((prev) => (JSON.stringify(prev) === JSON.stringify(d) ? prev : d)))
+      .catch(() => undefined);
+  }, [run]);
+  useLive(quiet);
 
   return { data, loading, error, reload: () => setTick((t) => t + 1) };
 }

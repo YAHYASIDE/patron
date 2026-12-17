@@ -38,7 +38,7 @@ function parseRate(text: string): number | null {
  * local price do not follow them, every other price does.
  */
 export default function CurrenciesPage() {
-  const { data, error, loading, reload } = useFetch<Rate[]>('/admin/fx');
+  const { data, error, loading, reload } = useFetch<Rate[]>('/admin/fx', { live: false });
   // the shop's own markets first, in the order the owner thinks of them
   const ORDER = ['MRU', 'XOF', 'DZD', 'EUR'];
   const rank = (code: string) => (ORDER.includes(code) ? ORDER.indexOf(code) : ORDER.length);

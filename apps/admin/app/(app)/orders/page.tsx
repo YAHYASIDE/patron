@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
-import { useFetch } from '@/lib/hooks';
+import { useFetch, useLive } from '@/lib/hooks';
 import { moneyIn, date, dateTime, statusChip, GATEWAY_LABEL } from '@/lib/format';
 import { MAIN_COUNTRIES, countryName, flagOf } from '@/lib/countries';
 import ExportButton from '@/components/ExportButton';
@@ -142,6 +142,29 @@ export default function OrdersPage() {
   useEffect(() => {
     load(null);
   }, [load]);
+
+  // طلبات جديدة وتغيّر حالاتها تظهر وحدها: الصفحة الأولى تُجلب بصمت وتوضع فوق ما حُمّل
+  const refreshTop = useCallback(async () => {
+    const id = latest.current;
+    const qs = new URLSearchParams({ limit: '20' });
+    if (status) qs.set('status', status);
+    if (search) qs.set('search', search);
+    if (gateway) qs.set('gateway', gateway);
+    if (country) qs.set('country', country);
+    if (from) qs.set('from', dayIso(from));
+    if (to) qs.set('to', dayIso(to, true));
+    try {
+      const resp = await api.get<OrdersResp>(`/admin/orders?${qs.toString()}`);
+      if (id !== latest.current) return; // تغيّر البحث أثناء الطلب
+      setRows((prev) => {
+        const fresh = new Set(resp.data.map((r) => r.id));
+        return [...resp.data, ...prev.filter((r) => !fresh.has(r.id))];
+      });
+    } catch {
+      /* يُعاد في الدورة التالية */
+    }
+  }, [status, search, gateway, country, from, to]);
+  useLive(refreshTop);
 
   const transfers = pending.data ?? [];
 
