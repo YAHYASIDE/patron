@@ -10,6 +10,7 @@ describe('MaintenanceProcessor', () => {
   let idempotency: any;
   let rollup: any;
   let retention: any;
+  let priceWatch: any;
   let processor: MaintenanceProcessor;
 
   const job = (name: string): any => ({ name, data: {}, id: '1', attemptsMade: 0 });
@@ -29,8 +30,9 @@ describe('MaintenanceProcessor', () => {
       runAll: jest.fn().mockResolvedValue({ purged: 9 }),
       tableSizes: jest.fn().mockResolvedValue([]),
     };
+    priceWatch = { run: jest.fn().mockResolvedValue({ checked: 5, frozen: 1 }) };
     processor = new MaintenanceProcessor(
-      quotes, orders, fx, providers, wallet, idempotency, rollup, retention,
+      quotes, orders, fx, providers, wallet, idempotency, rollup, retention, priceWatch,
     );
   });
 
@@ -116,6 +118,11 @@ describe('MaintenanceProcessor', () => {
       // only the top five are logged.
       expect(msg).not.toContain('f=1GB');
     });
+  });
+
+  it('runs the daily supplier price watch as a scheduled run', async () => {
+    expect(await processor.process(job(JOBS.PRICE_WATCH))).toEqual({ checked: 5, frozen: 1 });
+    expect(priceWatch.run).toHaveBeenCalledWith('schedule');
   });
 
   it('throws on an unknown maintenance job so BullMQ retries/parks it', async () => {

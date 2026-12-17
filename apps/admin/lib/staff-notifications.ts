@@ -54,6 +54,8 @@ export const NOTICE_TYPES: Record<string, string> = {
   'backup.failed': 'فشل النسخ الاحتياطي',
   'usdt.new': 'طلب USDT',
   'recovery.request': 'طلب استعادة حساب',
+  'supplier.price_rose': 'ارتفع سعر المورّد',
+  'supplier.product_frozen': 'منتج جُمِّد لضعف ربحه',
 };
 export const typeLabel = (type: string) => NOTICE_TYPES[type] ?? type;
 

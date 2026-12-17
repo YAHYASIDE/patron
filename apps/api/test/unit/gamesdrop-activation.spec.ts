@@ -1,4 +1,4 @@
-import { activationStatus, afterDiscount, mapLimit } from '../../src/modules/providers/gamesdrop-activation';
+import { activationStatus, afterDiscount, mapLimit, raisedPrices } from '../../src/modules/providers/gamesdrop-activation';
 
 describe('تفعيل كل المتوفّر من GamesDrop: القرار لكل منتج', () => {
   const base = { linkActive: false, productActive: false, autoDelivery: false, maxCost: 1.03, lowestSellUsd: 1.1, productCurrency: 'USD' };
@@ -16,13 +16,18 @@ describe('تفعيل كل المتوفّر من GamesDrop: القرار لكل �
     expect(activationStatus({ ...base, linkActive: true, autoDelivery: true }, ok(1))).toBe('ready');
   });
 
-  it('supplier price above the most we pay stays off', () => {
-    expect(activationStatus(base, ok(1.05))).toBe('price_rose');
+  it('supplier price above the most we pay: our price is raised, then it is switched on', () => {
+    expect(activationStatus(base, ok(1.05))).toBe('raise');
   });
 
-  it('a selling price that does not cover the supplier stays off, whatever the link allows', () => {
-    expect(activationStatus({ ...base, maxCost: 2, lowestSellUsd: 1 }, ok(1))).toBe('below_cost');
-    expect(activationStatus({ ...base, maxCost: 2, lowestSellUsd: 1 }, ok(1.5))).toBe('below_cost');
+  it('a selling price that does not cover the supplier is raised too', () => {
+    expect(activationStatus({ ...base, maxCost: 2, lowestSellUsd: 1 }, ok(1))).toBe('raise');
+    expect(activationStatus({ ...base, maxCost: 2, lowestSellUsd: 1 }, ok(1.5))).toBe('raise');
+  });
+
+  it('a jump above three times our price is left for the owner', () => {
+    expect(activationStatus(base, ok(3.31))).toBe('price_rose');
+    expect(activationStatus(base, ok(3.3))).toBe('raise');
   });
 
   it('out of stock, gone, blocked or no answer stays off with its reason', () => {
@@ -55,5 +60,29 @@ describe('تفعيل كل المتوفّر من GamesDrop: القرار لكل �
     });
     expect(out).toEqual([50, 10, 40, 20, 30]);
     expect(peak).toBeLessThanOrEqual(2);
+  });
+
+  describe('الأسعار الجديدة عند غلاء المورّد', () => {
+    const rates = new Map([['MRU', 46]]);
+    const steps = new Map([['MRU', 1]]);
+
+    it('raises the dollar price to cost + 10% and the most we pay to cost + 3%', () => {
+      expect(raisedPrices(10, { sellPrice: 10.5, discountPercent: null, fixed: [] }, rates, steps))
+        .toEqual({ sellPrice: 11, maxCost: 10.3, fixed: [] });
+    });
+
+    it('never lowers a price that is already higher', () => {
+      expect(raisedPrices(10, { sellPrice: 15, discountPercent: null, fixed: [] }, rates, steps).sellPrice).toBe(15);
+    });
+
+    it('keeps 10% after the product discount', () => {
+      expect(raisedPrices(10, { sellPrice: 10, discountPercent: 50, fixed: [] }, rates, steps).sellPrice).toBe(22);
+    });
+
+    it('raises a fixed ouguiya price below the floor, rounded up to a whole ouguiya; leaves a higher one', () => {
+      const fixed = [{ id: 'a', currencyCode: 'MRU', sellPrice: 400 }, { id: 'b', currencyCode: 'MRU', sellPrice: 600 }];
+      expect(raisedPrices(10, { sellPrice: 11, discountPercent: null, fixed }, rates, steps).fixed)
+        .toEqual([{ id: 'a', currencyCode: 'MRU', from: 400, to: 506 }]);
+    });
   });
 });

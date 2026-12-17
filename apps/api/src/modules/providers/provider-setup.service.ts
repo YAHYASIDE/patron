@@ -1,14 +1,15 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { DeliveryMode, Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
+import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { ProviderRegistry } from './provider-registry.service';
 import { ProviderEngine } from './provider-engine.service';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { BRAND_SEARCH_PAGES, brandKeyOf, brandSearchTerm, draftFingerprint, draftPlan } from './gamesdrop-draft-plan';
-import { activationStatus, afterDiscount, mapLimit, type OfferNow } from './gamesdrop-activation';
+import { activationStatus, afterDiscount, mapLimit, raisedPrices, type OfferNow } from './gamesdrop-activation';
 import { hasCatalog, type CatalogOffer } from './adapters/provider-adapter.interface';
 import { ProviderHttpError } from './adapters/base-http.adapter';
 import { ConnectProviderDto, LinkProductDto, ProviderLimitsDto } from './dto/provider-setup.dto';
@@ -18,6 +19,14 @@ const DEFAULTS: Record<string, { name: string; baseUrl: string }> = {
 };
 
 /** Why a supplier did not answer, as a short code the dashboard explains. */
+/** بيانات المنتج دون علامة «جُمِّد تلقائيًا»؛ undefined إن لم تكن فيها. */
+export function withoutAutoFrozen(metadata: Prisma.JsonValue | null | undefined): Prisma.InputJsonValue | undefined {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) || !('autoFrozen' in metadata)) return undefined;
+  const rest = { ...(metadata as Record<string, Prisma.JsonValue>) };
+  delete rest.autoFrozen;
+  return rest as Prisma.InputJsonValue;
+}
+
 export type ConnectionProblem = {
   reason: 'invalid_token' | 'forbidden' | 'timeout' | 'unreachable' | 'supplier_error' | 'unexpected';
   /** The supplier's own error code (e.g. INVALID_TOKEN), or the HTTP status. Never the token. */
@@ -51,6 +60,7 @@ export class ProviderSetupService {
     private registry: ProviderRegistry,
     private crypto: CryptoService,
     private engine: ProviderEngine,
+    @Optional() private staff?: StaffNotificationsService,
   ) {}
 
   async connect(dto: ConnectProviderDto, actorId: string) {
@@ -324,13 +334,14 @@ export class ProviderSetupService {
         product: {
           select: {
             id: true, sku: true, nameAr: true, isActive: true, delivery: true, sellPrice: true, currency: true, discountPercent: true,
-            prices: { where: { isActive: true }, select: { currencyCode: true, sellPrice: true } },
+            prices: { where: { isActive: true }, select: { id: true, currencyCode: true, sellPrice: true } },
           },
         },
       },
       orderBy: { createdAt: 'asc' },
     });
-    const rates = await this.usdRates([...new Set(rows.flatMap((r) => r.product.prices.map((p) => p.currencyCode)))]);
+    const codes = [...new Set(rows.flatMap((r) => r.product.prices.map((p) => p.currencyCode)))];
+    const [rates, steps] = await Promise.all([this.usdRates(codes), this.currencySteps(codes)]);
 
     // اثنان في الوقت نفسه فقط: المورّد يرفض الطلبات الكثيرة المتزامنة
     const items = await mapLimit(rows, 2, async (r) => {
@@ -349,6 +360,14 @@ export class ProviderSetupService {
       };
       const checked = r.isActive && autoDelivery && p.isActive ? null : await this.quoteWithRetry(adapter, creds, r.providerSku);
       const offer = checked?.offer ?? null;
+      const status = activationStatus(input, offer);
+      // «زد سعر البيع»: الأسعار التي سيضعها التفعيل، ليراها المالك قبل التأكيد
+      const raise = status === 'raise' && offer?.ok
+        ? raisedPrices(offer.price, {
+          sellPrice: Number(p.sellPrice), discountPercent: p.discountPercent,
+          fixed: p.prices.map((f) => ({ id: f.id, currencyCode: f.currencyCode, sellPrice: Number(f.sellPrice) })),
+        }, rates, steps)
+        : null;
       return {
         linkId: r.id,
         productId: p.id,
@@ -359,7 +378,8 @@ export class ProviderSetupService {
         maxCost: input.maxCost,
         price: offer?.ok ? offer.price : null,
         lowestSellUsd: Math.round(input.lowestSellUsd * 100) / 100,
-        status: activationStatus(input, offer),
+        status,
+        raise,
         /** سبب عدم الإجابة (مثل 429 أو timeout)، دون أي سر. */
         detail: checked?.detail ?? null,
       };
@@ -369,7 +389,7 @@ export class ProviderSetupService {
   }
 
   /** يسأل عن عرض واحد، ويعيد السؤال مرتين بعد مهلة إن لم يُجب المورّد (ازدحام أو انقطاع). */
-  private async quoteWithRetry(adapter: GamesDropAdapter, creds: Parameters<GamesDropAdapter['quoteOffer']>[0], sku: string) {
+  async quoteWithRetry(adapter: GamesDropAdapter, creds: Parameters<GamesDropAdapter['quoteOffer']>[0], sku: string) {
     let last: unknown;
     for (let attempt = 0; attempt <= this.retryDelaysMs.length; attempt++) {
       try {
@@ -394,33 +414,57 @@ export class ProviderSetupService {
     if (!provider) throw new NotFoundException({ error: 'PROVIDER_NOT_FOUND', message: 'Unknown provider' });
     if (!provider.isActive) throw new BadRequestException({ error: 'PROVIDER_INACTIVE', message: 'شغّل المورّد أولًا.' });
     const plan = await this.activationPlan(providerId, linkIds);
-    const ready = plan.items.filter((i) => i.status === 'ready');
-    const skipped = plan.items.filter((i) => i.status !== 'ready' && i.status !== 'already');
+    const ready = plan.items.filter((i) => i.status === 'ready' || (i.status === 'raise' && i.raise));
+    const skipped = plan.items.filter((i) => !ready.includes(i) && i.status !== 'already');
+    const raised = ready.filter((i) => i.raise).map((i) => ({
+      sku: i.sku, cost: i.price, sellUsd: i.raise!.sellPrice, maxCost: i.raise!.maxCost,
+      fixed: i.raise!.fixed.map((f) => ({ currency: f.currencyCode, from: f.from, to: f.to })),
+    }));
     if (ready.length) {
       await this.prisma.$transaction(async (tx) => {
         for (const item of ready) {
-          await tx.productProvider.update({ where: { id: item.linkId }, data: { isActive: true } });
+          const r = item.raise;
+          await tx.productProvider.update({
+            where: { id: item.linkId },
+            data: { isActive: true, ...(r && { providerCost: r.maxCost }) },
+          });
+          const frozen = await tx.product.findUnique({ where: { id: item.productId }, select: { metadata: true } });
           await tx.product.update({
             where: { id: item.productId },
-            data: { delivery: DeliveryMode.AUTO_PROVIDER, isActive: true },
+            data: {
+              delivery: DeliveryMode.AUTO_PROVIDER, isActive: true,
+              ...(r && { sellPrice: r.sellPrice, costPrice: item.price! }),
+              // تفعيل المالك يرفع التجميد التلقائي الذي وضعه الفحص اليومي
+              ...(withoutAutoFrozen(frozen?.metadata) !== undefined && { metadata: withoutAutoFrozen(frozen?.metadata) }),
+            },
           });
+          for (const f of r?.fixed ?? []) await tx.productPrice.update({ where: { id: f.id }, data: { sellPrice: f.to } });
         }
         await tx.auditLog.create({
           data: {
             userId: actorId, action: 'providers.activate_available', entityType: 'Provider', entityId: providerId,
-            after: { activated: ready.length, skus: ready.map((i) => i.sku), skipped: skipped.length },
+            after: { activated: ready.length, skus: ready.map((i) => i.sku), skipped: skipped.length, raised },
           },
         });
       }, { timeout: 30_000 });
+      // المنتج عاد للبيع: تنبيه «جُمِّد» لم يعد يحتاج المالك
+      for (const item of ready) await this.staff?.resolve(`supplier.product_frozen:${item.productId}`);
     }
     return {
       activated: ready.length,
+      raised: raised.length,
       skipped: skipped.map((i) => ({ sku: i.sku, name: i.name, status: i.status })),
     };
   }
 
+  /** خطوة تقريب كل عملة (الأوقية 1 مثلًا). */
+  private async currencySteps(codes: string[]) {
+    const rows = codes.length ? await this.prisma.currency.findMany({ where: { code: { in: codes } } }) : [];
+    return new Map(rows.map((c) => [c.code, c.roundingStep?.gt(0) ? Number(c.roundingStep) : 10 ** -c.decimals]));
+  }
+
   /** سعر الدولار الحالي بكل عملة (كم وحدة منها في الدولار). */
-  private async usdRates(codes: string[]) {
+  async usdRates(codes: string[]) {
     const now = new Date();
     const rates = new Map<string, number>([['USD', 1]]);
     const wanted = codes.filter((c) => c !== 'USD');
