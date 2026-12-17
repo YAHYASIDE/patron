@@ -9,6 +9,10 @@ import { CENSUS_KEY } from './catalog-census';
 
 /** أقصى ما يُضاف في دفعة واحدة؛ الباقي في الدفعة التالية. */
 export const IMPORT_BATCH = 500;
+/** علامات الإضافة التلقائية بعد النشر، كل واحدة مرة. */
+export const AUTO_KEYS = ['supplier.catalog_import.auto.v1', 'supplier.catalog_import.auto.v2'];
+/** أقصى دفعات متتالية في إضافة تلقائية واحدة. */
+const MAX_AUTO_BATCHES = 5;
 /** منتجات تُكتب في معاملة واحدة. */
 const CHUNK = 50;
 
@@ -39,10 +43,34 @@ export class CatalogImportService implements OnApplicationBootstrap {
   onApplicationBootstrap() {
     if (process.env.NODE_ENV === 'test') return;
     setTimeout(() => {
-      void this.prisma.systemSetting.findUnique({ where: { key: IMPORT_KEY } })
-        .then((done) => (done ? null : this.run(null)))
-        .catch((e) => this.log.error(`catalog import failed: ${(e as Error).message}`));
+      void this.autoOnce().catch((e) => this.log.error(`catalog import failed: ${(e as Error).message}`));
     }, 3 * 60_000).unref();
+  }
+
+  /**
+   * إضافة تلقائية مرة واحدة لكل علامة في AUTO_KEYS: الأولى (17 ديسمبر 2026) أضافت الدفعة الأولى،
+   * والثانية (طلب المالك: «أضف الدفعة الثانية تلقائيًا») تضيف ما بقي، دفعة بعد دفعة حتى ينتهي.
+   */
+  async autoOnce() {
+    const pending = [];
+    for (const key of AUTO_KEYS) {
+      if (!(await this.prisma.systemSetting.findUnique({ where: { key } }))) pending.push(key);
+    }
+    if (!pending.length) return null;
+    // الدفعة الأولى القديمة كانت تُعلَّم بوجود IMPORT_KEY نفسه
+    const firstDone = !!(await this.prisma.systemSetting.findUnique({ where: { key: IMPORT_KEY } }));
+    let last: Awaited<ReturnType<CatalogImportService['run']>> | null = null;
+    const shouldRun = !firstDone || pending.includes(AUTO_KEYS[AUTO_KEYS.length - 1]);
+    for (let i = 0; shouldRun && i < MAX_AUTO_BATCHES; i++) {
+      last = await this.run(null);
+      if (!('created' in last) || !last.created || !last.remaining) break;
+    }
+    for (const key of pending) {
+      await this.prisma.systemSetting.upsert({
+        where: { key }, create: { key, group: 'providers', value: { at: new Date().toISOString() } }, update: {},
+      });
+    }
+    return last;
   }
 
   async state() {
