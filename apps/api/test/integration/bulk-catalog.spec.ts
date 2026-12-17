@@ -55,6 +55,10 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     expect(elden.providers[0]).toMatchObject({ providerId, providerSku: '11', isActive: true });
     expect(Number(elden.providers[0].providerCost)).toBe(41.2);
     expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.bulk_catalog' }));
+    // مفاتيح اللعبة الواحدة على كل المنصات تحت اسمها
+    expect(elden.metadata).toMatchObject({ cardBrand: { key: 'elden-ring', ar: 'Elden Ring' } });
+    const keyGames = await new ProductsService(prisma as never, {} as never).cardBrands(Object.assign(new QueryCatalogDto(), { category: 'pc-keys' }));
+    expect(keyGames.data.map((g) => [g.key, g.count])).toEqual([['elden-ring', 2], ['portal-2', 1]]);
 
     expect(await svc.run('schedule')).toEqual({ skipped: 'recent' });
     expect(census.brandChecks).toHaveBeenCalledTimes(1);
@@ -93,7 +97,7 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     await svc.run('boot');
     // بطاقة أُضيفت قبل التجميع: بلا علامة، والتجميع لم يجرِ بعد
     await prisma.$executeRaw`UPDATE products SET metadata = metadata - 'cardBrand' WHERE sku = 'GD-23'`;
-    await prisma.systemSetting.delete({ where: { key: 'supplier.card_brands.v1' } });
+    await prisma.systemSetting.delete({ where: { key: 'supplier.card_brands.v2' } });
     expect(await svc.run('schedule')).toEqual({ skipped: 'recent' });
     expect(census.readCatalog).toHaveBeenCalledTimes(2);
     expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-23' } })).metadata).toMatchObject({ cardBrand: { key: 'zalando' } });

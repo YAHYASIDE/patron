@@ -86,7 +86,10 @@ export function keyNames(o: Pick<CensusOffer, 'offerName' | 'region'>, platform:
   };
 }
 
-export type KeyOffer = { offerId: string; sku: string; cost: number; sell: number; maxCost: number; nameAr: string; nameEn: string; description: string; region: string | null };
+export type KeyOffer = {
+  offerId: string; sku: string; cost: number; sell: number; maxCost: number; nameAr: string; nameEn: string; description: string; region: string | null;
+  game: { key: string; ar: string; en: string };
+};
 
 /** عناوين ليست لعبة بعينها: مفاتيح عشوائية وصناديق مفاجآت («€100 (full game)»). */
 const RANDOM = /^[€$£]\s?\d|\brandom\b|\bmystery\b|\bsurprise\b|\(full game\)/i;
@@ -99,6 +102,19 @@ const EDITION = /\b(deluxe|gold|ultimate|standard|complete|definitive|premium|di
 /** اسم اللعبة دون الطبعة والمنطقة: «Elden Ring Deluxe Edition EU» ← «elden ring». */
 export function baseTitle(offerName: string, platform?: Pick<Platform, 'strip'>): string {
   return keyTitle(offerName, platform).toLowerCase().replace(EDITION, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+/**
+ * اللعبة التي تُجمع تحتها مفاتيحها في صفحة المفاتيح (طلب المالك: «اجمعها بنفس طريقة البطاقات»):
+ * كل المنصات والمناطق والطبعات تحت اسم اللعبة. يُحفظ في metadata.cardBrand كعلامات البطاقات.
+ */
+export function keyGame(o: Pick<CensusOffer, 'offerName' | 'platform'> & Partial<CensusOffer>): { key: string; ar: string; en: string } {
+  const platform = platformOf(o as CensusOffer) ?? undefined;
+  const base = baseTitle(o.offerName, platform);
+  const key = base.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 70) || 'game';
+  const shown = keyTitle(o.offerName, platform).replace(new RegExp(EDITION.source, 'gi'), ' ')
+    .replace(/\s*[([]\s*[)\]]/g, ' ').replace(/[\s:\-–|/]+$/g, '').replace(/\s+/g, ' ').trim() || keyTitle(o.offerName, platform);
+  return { key, ar: shown.slice(0, 120), en: shown.slice(0, 120) };
 }
 
 export type KeyStats = Map<string, { count: number; min: number }>;
@@ -153,7 +169,7 @@ export function keysPlan(rows: CensusOffer[], taken: ReadonlySet<string>, max: n
     const platform = platformOf(r)!;
     return {
       offerId: r.sku, sku: `${KEY_SKU_PREFIX}${platform.code}-${r.sku}`, cost: r.price, sell, maxCost: maxCost(r.price, sell),
-      region: keyRegion(r.region), ...keyNames(r, platform),
+      region: keyRegion(r.region), ...keyNames(r, platform), game: keyGame(r),
     };
   });
   return { offers: picked, total, remaining: ordered.length - picked.length };

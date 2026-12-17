@@ -1,4 +1,4 @@
-import { isGameKey, keyNames, keysPlan, keysPriceCheck, keysPrune, keyTitle, PLATFORMS } from '../../src/modules/providers/game-keys';
+import { isGameKey, keyGame, keyNames, keysPlan, keysPriceCheck, keysPrune, keyTitle, PLATFORMS } from '../../src/modules/providers/game-keys';
 import type { CensusOffer } from '../../src/modules/providers/catalog-census';
 
 /** مفاتيح الألعاب: الاختيار والأسماء والدفعات وفحص الأسعار من الكتالوج. */
@@ -73,5 +73,14 @@ describe('game keys', () => {
     );
     expect(res.pause).toEqual(['p2', 'p3', 'p4']);
     expect(res.resume).toEqual(['p5']);
+  });
+
+  it('one game for all its keys: every platform, region and edition under the game name', () => {
+    expect(keyGame(key('1', 'Elden Ring Steam CD Key'))).toEqual({ key: 'elden-ring', ar: 'Elden Ring', en: 'Elden Ring' });
+    expect(keyGame(key('2', 'ELDEN RING Deluxe Edition EU Steam CD Key')).key).toBe('elden-ring');
+    expect(keyGame(key('3', 'Elden Ring XBOX One CD Key', { platform: 'Xbox' })).key).toBe('elden-ring');
+    expect(keyGame(key('4', 'Call of Duty: Black Ops 6 - Vault Edition XBOX Series X|S CD Key', { platform: 'Xbox' }))).toMatchObject({
+      key: 'call-of-duty-black-ops-6-vault',
+    });
   });
 });

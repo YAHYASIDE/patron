@@ -7,7 +7,7 @@ import { StaffNotificationsService } from '../staff-notifications/staff-notifica
 import { CatalogCensusService, CATEGORIES } from './catalog-census.service';
 import type { CensusOffer } from './catalog-census';
 import { cardBrand, INTL_CATEGORY, INTL_PER_DAY, intlPlan } from './intl-cards';
-import { KEY_SKU_PREFIX, KEYS_CATEGORY, KEYS_PER_DAY, keysPlan, keysPriceCheck, keysPrune } from './game-keys';
+import { KEY_SKU_PREFIX, KEYS_CATEGORY, KEYS_PER_DAY, keyGame, keysPlan, keysPriceCheck, keysPrune } from './game-keys';
 
 export const BULK_KEY = 'supplier.bulk_catalog';
 /** أقسام آلاف المنتجات: تُفحص أسعارها من الكتالوج يوميًا، ولا يحمّلها المتجر كاملة. */
@@ -20,8 +20,8 @@ const CHUNK = 500;
 const MIN_GAP_MS = 20 * 3600_000;
 /** أول فحص لجودة المفاتيح (يُخفي ما أُضيف قبله دون انتظار التشغيل اليومي). */
 const QUALITY_KEY = 'supplier.keys_quality.v1';
-/** أول تجميع لبطاقات الدول الأخرى تحت علاماتها (metadata.cardBrand) لما أُضيف قبله. */
-const CARD_BRANDS_KEY = 'supplier.card_brands.v1';
+/** أول تجميع للبطاقات تحت علاماتها وللمفاتيح تحت ألعابها (metadata.cardBrand) لما أُضيف قبله. */
+const CARD_BRANDS_KEY = 'supplier.card_brands.v2';
 
 type NewProduct = {
   offerId: string; sku: string; nameAr: string; nameEn: string; description: string; imageUrl: string | null;
@@ -119,7 +119,7 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     const keysCreated = await this.create(provider.id, KEYS_CATEGORY, keys.offers.map((o) => ({
       offerId: o.offerId, sku: o.sku, nameAr: o.nameAr, nameEn: o.nameEn, description: o.description,
       imageUrl: keyImage, type: ProductType.LICENSE, cost: o.cost, sell: o.sell, maxCost: o.maxCost,
-      metadata: { gamesdropKey: { region: o.region, at } },
+      metadata: { gamesdropKey: { region: o.region, at }, cardBrand: o.game },
     })));
 
     const intl = intlPlan(unique, takenCards, limits.intl);
@@ -197,22 +197,24 @@ export class BulkCatalogService implements OnApplicationBootstrap {
   }
 
   /**
-   * بطاقات الدول الأخرى بلا علامة (أُضيفت قبل التجميع): تُعطى metadata.cardBrand من اسم المورّد،
-   * فتظهر في صفحة البطاقات تحت علامتها (أديداس، نتفليكس…) بدل آلاف الأسطر المتكررة.
+   * بطاقات ومفاتيح بلا علامة (أُضيفت قبل التجميع): تُعطى metadata.cardBrand من اسم المورّد، فتظهر
+   * البطاقة تحت علامتها (أديداس، نتفليكس…) والمفتاح تحت لعبته بدل آلاف الأسطر المتكررة.
    */
   private async brandCards(providerId: string, unique: CensusOffer[]) {
     const links = await this.prisma.productProvider.findMany({
       where: {
         providerId,
-        product: { deletedAt: null, category: { slug: INTL_CATEGORY.slug }, NOT: { metadata: { path: ['cardBrand'], not: Prisma.AnyNull } } },
+        product: { deletedAt: null, category: { slug: { in: [INTL_CATEGORY.slug, KEYS_CATEGORY.slug] } }, NOT: { metadata: { path: ['cardBrand'], not: Prisma.AnyNull } } },
       },
-      select: { productId: true, providerSku: true },
+      select: { productId: true, providerSku: true, product: { select: { sku: true } } },
     });
     const bySku = new Map<string, CensusOffer>();
     for (const r of unique) if (!bySku.has(r.sku)) bySku.set(r.sku, r);
     const rows = links.flatMap((l) => {
       const o = bySku.get(l.providerSku);
-      return o ? [{ id: l.productId, brand: JSON.stringify(cardBrand(o)) }] : [];
+      if (!o) return [];
+      const group = l.product.sku.startsWith(KEY_SKU_PREFIX) ? keyGame(o) : cardBrand(o);
+      return [{ id: l.productId, brand: JSON.stringify(group) }];
     });
     for (let i = 0; i < rows.length; i += CHUNK) {
       const chunk = rows.slice(i, i + CHUNK);
@@ -224,7 +226,7 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     const value = { at: new Date().toISOString(), branded: rows.length } as Prisma.InputJsonValue;
     await this.prisma.systemSetting.upsert({
       where: { key: CARD_BRANDS_KEY },
-      create: { key: CARD_BRANDS_KEY, group: 'providers', value, description: 'تجميع بطاقات الدول الأخرى تحت علاماتها' },
+      create: { key: CARD_BRANDS_KEY, group: 'providers', value, description: 'تجميع البطاقات تحت علاماتها والمفاتيح تحت ألعابها' },
       update: { value },
     });
     if (rows.length) this.log.log(`card brands ${rows.length}`);
