@@ -111,7 +111,7 @@ function BrandCard({ b, section }: { b: CardBrand; section: BulkSection }) {
         <div className="line-clamp-2 text-[13px] font-bold leading-[1.25] [overflow-wrap:anywhere] sm:text-sm">
           <bdi>{b.nameAr}</bdi>
         </div>
-        <div className="mt-1 text-xs text-muted">{b.count === 1 ? t('بطاقة واحدة') : t('{n} بطاقة', { n: b.count })}</div>
+        <div className="mt-1 text-xs text-muted">{b.count === 1 ? t(section.countOne) : t(section.countMany, { n: b.count })}</div>
       </div>
     </Link>
   );
@@ -233,7 +233,7 @@ function BulkInner({ section, brand }: { section: BulkSection; brand: string | n
           </Link>
           <h1 className="text-2xl font-extrabold">{brandName ? <bdi>{brandName}</bdi> : t(section.title)}</h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
-            {t('كل فئات هذه البطاقة ودولها. كل بطاقة تعمل بحساب من دولتها؛ تحقّق قبل الشراء.')}
+            {t(section.groupIntro)}
           </p>
         </>
       ) : (
@@ -256,7 +256,7 @@ function BulkInner({ section, brand }: { section: BulkSection; brand: string | n
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder={brand ? t('ابحث بالدولة أو القيمة: تركيا، 50…') : t(section.placeholder)}
+          placeholder={brand ? t(section.groupPlaceholder) : t(section.placeholder)}
           aria-label={t(section.searchIn)}
           enterKeyHint="search"
           autoComplete="off"
@@ -278,7 +278,7 @@ function BulkInner({ section, brand }: { section: BulkSection; brand: string | n
       <p className="mt-4 min-h-5 text-xs font-semibold text-muted" aria-live="polite">
         {!loading && !failed && list.total > 0
           ? brandsView
-            ? t('العلامات: {n}', { n: list.total })
+            ? t(section.groupsCount, { n: list.total })
             : t('النتائج: {n}', { n: list.total })
           : null}
       </p>
