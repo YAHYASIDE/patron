@@ -135,7 +135,9 @@ describe('Auth & permissions (e2e)', () => {
       .send({ refreshToken: login.body.refreshToken }).expect(200);
     expect(rotated.body.refreshToken).not.toBe(login.body.refreshToken);
 
-    // Replaying the original must revoke the whole family.
+    // Replaying the original after the one-minute grace (two requests of the same
+    // device renewing together) must revoke the whole family.
+    await prisma.refreshToken.updateMany({ where: { replacedBy: { not: null }, revokedAt: { not: null } }, data: { revokedAt: new Date(Date.now() - 5 * 60_000) } });
     await http().post('/auth/refresh').send({ refreshToken: login.body.refreshToken }).expect(401);
     await http().post('/auth/refresh').send({ refreshToken: rotated.body.refreshToken }).expect(401);
   });
