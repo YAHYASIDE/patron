@@ -52,6 +52,21 @@ export type SupplierLink = {
 
 export type ProductHit = { id: string; sku: string; nameAr: string };
 
+export type DraftBrand = { key: string; label: string; linked: number; search: string };
+
+export type GamesDropDraftPreview = {
+  brand: string;
+  search: string;
+  anchors: number;
+  excluded: number;
+  duplicates: number;
+  fingerprint: string;
+  offers: Array<{
+    offerId: string; title: string; cost: number; sell: number; maxCost: number;
+    local: Record<'MRU' | 'DZD', string | null>;
+  }>;
+};
+
 export const suppliers = {
   list: () => api.get<ProviderRow[]>('/admin/providers'),
   connect: (body: { code: 'gamesdrop'; apiKey: string; countryCode?: string; dailyLimit?: number; lowBalanceAlert?: number }) =>
@@ -63,6 +78,11 @@ export const suppliers = {
     api.get<{ total: number; offers: CatalogOffer[] }>(
       `/admin/providers/${id}/catalog?page=${page}${search.trim() ? `&search=${encodeURIComponent(search.trim())}` : ''}`,
     ),
+  draftBrands: (id: string) => api.get<DraftBrand[]>(`/admin/providers/${id}/draft-import/brands`),
+  draftPreview: (id: string, brand: string) =>
+    api.get<GamesDropDraftPreview>(`/admin/providers/${id}/draft-import?brand=${encodeURIComponent(brand)}`),
+  saveDrafts: (id: string, brand: string, fingerprint: string) =>
+    api.post<{ created: number }>(`/admin/providers/${id}/draft-import`, { brand, fingerprint }),
   links: (id: string) => api.get<SupplierLink[]>(`/admin/providers/${id}/links`),
   link: (id: string, body: { productId: string; providerSku: string; providerCost: number }) =>
     api.post<SupplierLink>(`/admin/providers/${id}/links`, body),

@@ -6,7 +6,9 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { ProviderRegistry } from './provider-registry.service';
 import { ProviderEngine } from './provider-engine.service';
-import { hasCatalog } from './adapters/provider-adapter.interface';
+import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
+import { BRAND_SEARCH_PAGES, brandKeyOf, brandSearchTerm, draftFingerprint, draftPlan } from './gamesdrop-draft-plan';
+import { hasCatalog, type CatalogOffer } from './adapters/provider-adapter.interface';
 import { ProviderHttpError } from './adapters/base-http.adapter';
 import { ConnectProviderDto, LinkProductDto, ProviderLimitsDto } from './dto/provider-setup.dto';
 
@@ -149,6 +151,157 @@ export class ProviderSetupService {
     });
     const bySku = new Map(linked.map((l) => [l.providerSku, l.productId]));
     return { total: res.total, offers: res.offers.map((o) => ({ ...o, linkedProductId: bySku.get(o.sku) ?? null })) };
+  }
+
+  /** منتجاتنا المرتبطة بهذا المورّد، مجمّعة بالعلامة كما يجمّعها المتجر. */
+  private async brandsOf(providerId: string) {
+    const rows = await this.prisma.productProvider.findMany({
+      where: { providerId, product: { deletedAt: null } },
+      select: {
+        providerSku: true,
+        product: {
+          select: {
+            id: true, sku: true, nameAr: true, nameEn: true, type: true, imageUrl: true,
+            categoryId: true, gameId: true, currency: true, maxPerOrder: true, etaMinutes: true,
+            game: { select: { slug: true, nameAr: true, nameEn: true } },
+          },
+        },
+      },
+    });
+    const brands = new Map<string, { offers: Set<string>; products: (typeof rows)[number]['product'][] }>();
+    for (const { providerSku, product } of rows) {
+      const key = brandKeyOf({ sku: product.sku, gameSlug: product.game?.slug ?? null });
+      const b = brands.get(key) ?? { offers: new Set<string>(), products: [] };
+      b.offers.add(providerSku);
+      b.products.push(product);
+      brands.set(key, b);
+    }
+    return brands;
+  }
+
+  /** العلامات التي يبيعها المتجر عبر هذا المورّد، ليختار المالك منها. */
+  async draftBrands(providerId: string) {
+    const brands = await this.brandsOf(providerId);
+    return [...brands.entries()]
+      .map(([key, b]) => {
+        const first = b.products[0];
+        return {
+          key,
+          label: first.game?.nameAr ?? first.nameAr,
+          linked: b.products.length,
+          search: brandSearchTerm(b.products.map((p) => ({
+            sku: p.sku, nameAr: p.nameAr, nameEn: p.nameEn, gameSlug: p.game?.slug ?? null, gameNameEn: p.game?.nameEn ?? null,
+          }))),
+        };
+      })
+      .filter((b) => b.search)
+      .sort((a, b) => a.label.localeCompare(b.label, 'ar'));
+  }
+
+  async previewDrafts(providerId: string, brand: string) {
+    const { adapter, creds } = await this.registry.credentialsFor(providerId);
+    if (!(adapter instanceof GamesDropAdapter)) {
+      throw new BadRequestException('الاستيراد متاح لحساب GamesDrop فقط.');
+    }
+    const b = (await this.brandsOf(providerId)).get(brand);
+    if (!b) throw new NotFoundException('هذه العلامة غير مرتبطة بهذا المورّد.');
+    const search = brandSearchTerm(b.products.map((p) => ({
+      sku: p.sku, nameAr: p.nameAr, nameEn: p.nameEn, gameSlug: p.game?.slug ?? null, gameNameEn: p.game?.nameEn ?? null,
+    })));
+    if (!search) throw new BadRequestException('لا اسم يُبحث به عن هذه العلامة لدى المورّد.');
+
+    // بلد الحساب فقط (موريتانيا عادةً): الشراء نفسه يتم بهذا البلد
+    const rows: CatalogOffer[] = [];
+    for (let page = 1; page <= BRAND_SEARCH_PAGES; page++) {
+      const res = await adapter.searchCatalog(creds, { search, page, strict: true });
+      rows.push(...res.offers);
+      if (rows.length >= res.total || res.offers.length === 0) break;
+    }
+    const [links, gdSkus] = await Promise.all([
+      this.prisma.productProvider.findMany({ where: { providerId }, select: { providerSku: true } }),
+      this.prisma.product.findMany({ where: { sku: { startsWith: 'GD-' } }, select: { sku: true } }),
+    ]);
+    const taken = new Set(links.map((l) => l.providerSku));
+    for (const { sku } of gdSkus) taken.add(sku.slice(3)); // مسودة سابقة، ولو حُذفت
+    const plan = draftPlan(rows, b.offers, taken);
+
+    const local = await this.localPrices(plan.offers.map((o) => o.sell));
+    const offers = plan.offers.map((o, i) => ({ ...o, local: local[i] }));
+    return {
+      brand, search, anchors: plan.anchors, excluded: plan.excluded, duplicates: plan.duplicates, offers,
+      fingerprint: draftFingerprint({ providerId, brand, offers }),
+    };
+  }
+
+  /** تقدير بالأوقية والدينار الجزائري بسعر الصرف الحالي، مقرّبًا للأعلى بخطوة كل عملة. */
+  private async localPrices(sells: number[]) {
+    const now = new Date();
+    const codes = ['MRU', 'DZD'] as const;
+    const fx = await Promise.all(codes.map(async (quoteCurrency) => {
+      const [currency, rate] = await Promise.all([
+        this.prisma.currency.findUnique({ where: { code: quoteCurrency } }),
+        this.prisma.fxRate.findFirst({
+          where: { baseCurrency: 'USD', quoteCurrency, isActive: true, effectiveAt: { lte: now },
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+          orderBy: { effectiveAt: 'desc' },
+        }),
+      ]);
+      return currency?.isActive && rate?.rate.gt(0)
+        ? { rate: rate.rate, decimals: currency.decimals, step: currency.roundingStep } : null;
+    }));
+    return sells.map((sell) => Object.fromEntries(codes.map((code, i) => {
+      const f = fx[i];
+      if (!f) return [code, null];
+      const step = f.step?.gt(0) ? f.step : new Prisma.Decimal(10).pow(-f.decimals);
+      const price = new Prisma.Decimal(sell).times(f.rate).div(step).ceil().times(step);
+      return [code, price.toDecimalPlaces(f.decimals, Prisma.Decimal.ROUND_CEIL).toFixed(f.decimals)];
+    })) as Record<'MRU' | 'DZD', string | null>);
+  }
+
+  async saveDrafts(providerId: string, brand: string, fingerprint: string, actorId: string) {
+    // تُعاد المعاينة قبل الحفظ حتى لا يُحفظ عرض تغيّر سعره أو توفره
+    const plan = await this.previewDrafts(providerId, brand);
+    if (plan.fingerprint !== fingerprint) {
+      throw new ConflictException('تغيّرت العروض أو الأسعار. أعد المعاينة ثم احفظ.');
+    }
+    if (!plan.offers.length) return { created: 0 };
+    // المسودة تأخذ لعبة العلامة وتصنيفها وصورتها، فتحمل خانة «معرّف اللاعب» نفسها
+    const model = (await this.brandsOf(providerId)).get(brand)!.products[0];
+    const label = model.game?.nameAr ?? model.nameAr;
+    await this.prisma.$transaction(async (tx) => {
+      for (const offer of plan.offers) {
+        await tx.product.create({
+          data: {
+            sku: 'GD-' + offer.offerId,
+            nameAr: `${label} — ${offer.title}`.slice(0, 200),
+            nameEn: offer.title,
+            type: model.type,
+            categoryId: model.categoryId,
+            gameId: model.gameId,
+            imageUrl: model.imageUrl,
+            currency: 'USD',
+            maxPerOrder: model.maxPerOrder,
+            etaMinutes: model.etaMinutes,
+            delivery: DeliveryMode.MANUAL,
+            costPrice: offer.cost,
+            sellPrice: offer.sell,
+            isActive: false,
+            selfDelivery: false,
+            metadata: { gamesdropDraft: { reviewRequired: true, brand, region: offer.region } },
+            providers: {
+              create: { providerId, providerSku: offer.offerId, providerCost: offer.maxCost, isActive: false },
+            },
+          },
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          userId: actorId, action: 'providers.gamesdrop_drafts', entityType: 'Provider', entityId: providerId,
+          after: { brand, created: plan.offers.length },
+        },
+      });
+    }, { timeout: 30_000 });
+    return { created: plan.offers.length };
   }
 
   /** Our products linked to this supplier, with the margin at today's prices. */

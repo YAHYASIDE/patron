@@ -34,6 +34,8 @@ interface Quote {
 
 interface SyncRow {
   offerGroupId: number;
+  /** منتج GamesDrop الذي تنتمي إليه الفئة (مثل «PUBG Mobile UC»). */
+  productId?: number | string;
   productName?: string;
   offerGroupName?: string;
   price: number;
@@ -240,7 +242,7 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
 
   async searchCatalog(
     creds: ProviderCredentials,
-    q: { search?: string; category?: string; page?: number },
+    q: { search?: string; category?: string; page?: number; strict?: boolean },
   ): Promise<{ total: number; offers: CatalogOffer[] }> {
     const res = await this.post<{ count?: number; rows?: SyncRow[] }>(creds, '/api/v1/offers/sync', {
       limit: 50,
@@ -249,16 +251,21 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
       ...(q.search && { search: q.search }),
       ...(q.category && { category: q.category }),
     });
+    // للاستيراد: رد ناقص يوقف المعاينة بدل أن يُفهم كقائمة فارغة
+    if (q.strict && (!Array.isArray(res?.rows) || !Number.isSafeInteger(res?.count) || res.count! < 0)) {
+      throw new ProviderHttpError('رد كتالوج GamesDrop غير صالح للاستيراد.', null, null, false);
+    }
     const rows = Array.isArray(res?.rows) ? res.rows : [];
     return {
       total: Number(res?.count ?? rows.length),
       offers: rows.map((r) => ({
         sku: String(r.offerGroupId),
+        ...(r.productId != null && { productId: String(r.productId) }),
         productName: String(r.productName ?? ''),
         offerName: String(r.offerGroupName ?? ''),
         price: Number(r.price),
         currency: String(r.currency ?? ''),
-        inStock: r.inStock !== false,
+        inStock: q.strict ? r.inStock === true : r.inStock !== false,
         needsPlayerId: r.isRequiredGameUserId === true,
         needsServer: r.isRequiredGameServerId === true,
         region: r.regionName ?? r.regionCode,

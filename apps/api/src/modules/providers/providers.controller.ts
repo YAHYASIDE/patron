@@ -5,7 +5,7 @@ import { ProvidersService } from './providers.service';
 import { ProviderEngine } from './provider-engine.service';
 import { ProviderSetupService } from './provider-setup.service';
 import {
-  AutoDeliveryDto, CatalogQueryDto, ConnectProviderDto, LinkProductDto, ProviderLimitsDto,
+  AutoDeliveryDto, CatalogQueryDto, ConnectProviderDto, LinkProductDto, ProviderLimitsDto, SaveGamesDropDraftsDto, DraftBrandQueryDto,
 } from './dto/provider-setup.dto';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -62,6 +62,23 @@ export class ProvidersController {
   @RequirePermissions('providers.read') @Get(':id/catalog')
   catalog(@Param('id', ParseUUIDPipe) id: string, @Query() q: CatalogQueryDto) {
     return this.setup.catalog(id, q);
+  }
+
+  /** العلامات التي يبيعها المتجر عبر هذا المورّد. */
+  @RequirePermissions('providers.read') @Get(':id/draft-import/brands')
+  draftBrands(@Param('id', ParseUUIDPipe) id: string) {
+    return this.setup.draftBrands(id);
+  }
+
+  /** معاينة الفئات الناقصة من علامة واحدة، دون كتابة أي شيء. */
+  @RequirePermissions('providers.read') @Get(':id/draft-import')
+  previewDrafts(@Param('id', ParseUUIDPipe) id: string, @Query() q: DraftBrandQueryDto) {
+    return this.setup.previewDrafts(id, q.brand);
+  }
+
+  @RequirePermissions('providers.write', 'catalog.write') @Post(':id/draft-import')
+  saveDrafts(@Param('id', ParseUUIDPipe) id: string, @Body() dto: SaveGamesDropDraftsDto, @CurrentUser('id') actorId: string) {
+    return this.setup.saveDrafts(id, dto.brand, dto.fingerprint, actorId);
   }
 
   @RequirePermissions('providers.read') @Get(':id/links')
