@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { OrderItemStatus, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -7,6 +7,12 @@ import { ProviderRegistry } from './provider-registry.service';
 import { MetricsService } from '../../common/metrics/metrics.service';
 import { TracingService } from '../../common/tracing/tracing.service';
 import { FulfilOutcome } from './adapters/provider-adapter.interface';
+
+/** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
+const PAID_ORDER: Prisma.OrderWhereInput = {
+  paidAt: { not: null },
+  status: { in: ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'] },
+};
 
 export interface FulfilmentResult {
   status: OrderItemStatus;
@@ -37,6 +43,19 @@ export class ProviderEngine {
     private metrics: MetricsService,
     private tracing: TracingService,
   ) {}
+
+  /**
+   * «إعادة المحاولة» من لوحة الإدارة: ترفض بوضوح طلبًا لم يُدفع أو اكتمل بدل أن تشتري له من المورّد.
+   */
+  async retry(orderItemId: string, forceProviderId?: string): Promise<FulfilmentResult & { orderId: string }> {
+    const paid = await this.prisma.orderItem.findFirst({ where: { id: orderItemId, order: { is: PAID_ORDER } }, select: { orderId: true } });
+    if (!paid) {
+      const exists = await this.prisma.orderItem.count({ where: { id: orderItemId } });
+      if (!exists) throw new NotFoundException('البند غير موجود');
+      throw new BadRequestException({ error: 'ORDER_NOT_RETRYABLE', message: 'لا شراء من المورّد لهذا الطلب: إمّا لم يُدفع، أو اكتمل تسليمه، أو أُلغي أو استُرجع.' });
+    }
+    return { ...(await this.fulfilItem(orderItemId, forceProviderId)), orderId: paid.orderId };
+  }
 
   async fulfilItem(orderItemId: string, forceProviderId?: string): Promise<FulfilmentResult> {
     const item = await this.claim(orderItemId);
@@ -228,7 +247,8 @@ export class ProviderEngine {
    */
   private async claim(orderItemId: string) {
     const { count } = await this.prisma.orderItem.updateMany({
-      where: { id: orderItemId, status: { in: ['PENDING', 'FAILED'] } },
+      // لا شراء من المورّد لطلب لم يُدفع أو أُلغي أو استُرجع، حتى عبر «إعادة المحاولة» اليدوية
+      where: { id: orderItemId, status: { in: ['PENDING', 'FAILED'] }, order: { is: PAID_ORDER } },
       data: { status: 'PROCESSING', attemptCount: { increment: 1 } },
     });
     if (count === 0) return null;

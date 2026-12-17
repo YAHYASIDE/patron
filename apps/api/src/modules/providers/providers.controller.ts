@@ -4,6 +4,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { ProvidersService } from './providers.service';
 import { ProviderEngine } from './provider-engine.service';
 import { ProviderSetupService } from './provider-setup.service';
+import { OrdersService } from '../orders/orders.service';
 import {
   AutoDeliveryDto, CatalogQueryDto, ConnectProviderDto, LinkProductDto, ProviderLimitsDto, SaveGamesDropDraftsDto, DraftBrandQueryDto,
 } from './dto/provider-setup.dto';
@@ -18,6 +19,7 @@ export class ProvidersController {
     private providers: ProvidersService,
     private engine: ProviderEngine,
     private setup: ProviderSetupService,
+    private orders: OrdersService,
   ) {}
 
   @RequirePermissions('providers.read') @Get()
@@ -110,7 +112,10 @@ export class ProvidersController {
 
   /** Operator retry, optionally pinned to a specific provider. */
   @RequirePermissions('orders.retry') @HttpCode(200) @Post('fulfil/:orderItemId')
-  retry(@Param('orderItemId') orderItemId: string, @Body('providerId') providerId?: string) {
-    return this.engine.fulfilItem(orderItemId, providerId);
+  async retry(@Param('orderItemId', ParseUUIDPipe) orderItemId: string, @Body('providerId') providerId?: string) {
+    const result = await this.engine.retry(orderItemId, providerId);
+    // مثل مسار الطابور: تُعاد حالة الطلب من بنوده، فلا يبقى «فاشلًا» بعد تسليم ناجح
+    await this.orders.syncStatus(result.orderId);
+    return result;
   }
 }

@@ -100,7 +100,7 @@ export class StaffEventsService {
     const partial = order.status === 'PARTIALLY_COMPLETED';
     // فرق سعر المورّد: رُفض الشراء لأن سعره تجاوز التكلفة المتفق عليها، فيُقال ذلك صراحة
     const priceRise = await this.prisma.orderItem.count({
-      where: { orderId, status: 'FAILED', lastError: { startsWith: 'price_above_cost' } },
+      where: { orderId, status: 'FAILED', lastError: { contains: 'price_above_cost' } },
     });
     await this.staff.notify({
       type: 'order.failed',

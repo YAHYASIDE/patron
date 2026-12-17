@@ -52,7 +52,7 @@ describe('StaffEventsService', () => {
       prisma.orderItem.count.mockResolvedValueOnce(1);
       await events.onOutboxEvent('order.failed', { orderId: 'o1' });
       expect(prisma.orderItem.count).toHaveBeenCalledWith({
-        where: { orderId: 'o1', status: 'FAILED', lastError: { startsWith: 'price_above_cost' } },
+        where: { orderId: 'o1', status: 'FAILED', lastError: { contains: 'price_above_cost' } },
       });
       expect(staff.notify.mock.calls[0][0].body).toContain('رفع المورّد سعره');
     });

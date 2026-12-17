@@ -32,6 +32,8 @@ describe('ProviderEngine', () => {
           id: 'item-1', productId: 'p1', quantity: 1, attemptCount: 1, inputs: [],
         }),
         update: jest.fn().mockResolvedValue({}),
+        findFirst: jest.fn().mockResolvedValue({ orderId: 'o-1' }),
+        count: jest.fn().mockResolvedValue(1),
       },
       providerCall: { create: jest.fn().mockResolvedValue({}) },
       provider: { update: jest.fn().mockResolvedValue({}) },
@@ -103,6 +105,34 @@ describe('ProviderEngine', () => {
     expect(result.status).toBe('FAILED');
     // The critical assertion: a bad player ID must not trigger a second purchase.
     expect(secondary.fulfil).not.toHaveBeenCalled();
+  });
+
+  it('claims only items whose order is paid, so nothing is bought for an unpaid order', async () => {
+    primary.fulfil.mockResolvedValue(delivered());
+    await engine.fulfilItem('item-1');
+    const claim = prisma.orderItem.updateMany.mock.calls[0][0];
+    expect(claim.where.order.is.paidAt).toEqual({ not: null });
+    for (const s of ['PENDING_PAYMENT', 'COMPLETED', 'CANCELLED', 'REFUNDED']) expect(claim.where.order.is.status.in).not.toContain(s);
+  });
+
+  it('operator retry on an unpaid or settled order is refused before any supplier call', async () => {
+    prisma.orderItem.findFirst.mockResolvedValue(null);
+    await expect(engine.retry('item-1')).rejects.toMatchObject({ response: { error: 'ORDER_NOT_RETRYABLE' } });
+    expect(prisma.orderItem.updateMany).not.toHaveBeenCalled();
+    expect(primary.fulfil).not.toHaveBeenCalled();
+  });
+
+  it('operator retry on an unknown item is a 404', async () => {
+    prisma.orderItem.findFirst.mockResolvedValue(null);
+    prisma.orderItem.count.mockResolvedValue(0);
+    await expect(engine.retry('nope')).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('operator retry on a paid order goes through to fulfilment and reports the order', async () => {
+    primary.fulfil.mockResolvedValue(delivered());
+    const result = await engine.retry('item-1');
+    expect(primary.fulfil).toHaveBeenCalledTimes(1);
+    expect(result.orderId).toBe('o-1');
   });
 
   it('refuses to start when another worker already claimed the item', async () => {
