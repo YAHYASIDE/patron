@@ -97,24 +97,45 @@ export const WANTED_BRANDS: ReadonlyArray<[string, RegExp]> = [
   ['Snapchat', /snapchat/i],
 ];
 
+export const OPERATOR_CHECK_KEY = 'supplier.brand_check.v2';
+
+/**
+ * رصيد شرائح الدول التي يسافر إليها الموريتانيون (طلب المالك، 17 ديسمبر 2026: تونس والسنغال
+ * والمغرب وتركيا «وإن أمكن أزيد»): شركات الاتصال عند المورّد.
+ */
+export const OPERATOR_BRANDS: ReadonlyArray<[string, RegExp]> = [
+  ['Tunisia', /ooredoo\s*(tn|tunisi)|tunisie\s*telecom|orange\s*(tn|tunisi)|\btunisi/i],
+  ['Senegal', /orange\s*(sn|s[eé]n[eé]gal)|free\s*(sn|s[eé]n[eé]gal)|expresso|\bs[eé]n[eé]gal/i],
+  ['Morocco', /maroc\s*telecom|\biam\b|\binwi\b|orange\s*(ma|maroc|morocco)|\bmaroc\b|\bmorocco/i],
+  ['Turkey', /turkcell|vodafone\s*(tr|turk)|t[uü]rk\s*telekom|\bbimcell|\bpttcell/i],
+  ['Algeria', /djezzy|mobilis|ooredoo\s*(dz|alg)|\balg[eé]ri/i],
+  ['Mali', /malitel|orange\s*(ml|mali)|moov\s*(ml|mali)|\bmali\b/i],
+  ['Mauritania', /mattel|mauritel|chinguitel|\bmauritan/i],
+  ['Saudi Arabia', /\bstc\b|mobily|zain\s*(ksa|sa)|\bsaudi/i],
+  ['UAE', /etisalat|\bdu\b\s*(uae|mobile|prepaid)|\bvirgin\s*mobile\s*uae/i],
+  ['Egypt', /vodafone\s*(eg|egypt)|orange\s*(eg|egypt)|\bwe\b\s*egypt|etisalat\s*(eg|egypt)|\begypt/i],
+  ['France / Spain', /lebara|lycamobile|\bsfr\b|bouygues|orange\s*(fr|france)|movistar|\bfree\s*mobile/i],
+  ['Any airtime', /airtime|recharge|top[\s-]?up\s*(mobile|phone)|prepaid\s*(mobile|phone|sim)|mobile\s*credit|pin\s*less/i],
+];
+
 /**
  * تقرير كل علامة مطلوبة من الكتالوج كاملًا (حتى غير القابل للبيع): العدد حسب التوافق مع بلدنا،
  * والمناطق، وأمثلة بالسعر. قراءة فقط.
  */
-export function brandCheck(rows: CensusOffer[], linked: ReadonlySet<string>) {
+export function brandCheck(rows: CensusOffer[], linked: ReadonlySet<string>, wanted: ReadonlyArray<[string, RegExp]> = WANTED_BRANDS) {
   const seen = new Set<string>();
   const out: Record<string, {
     total: number; sellable: number; linked: number; compat: Record<string, number>; regions: Record<string, number>;
     products: Record<string, number>; samples: string[]; minPrice: number | null; maxPrice: number | null;
   }> = {};
-  for (const [name] of WANTED_BRANDS) {
+  for (const [name] of wanted) {
     out[name] = { total: 0, sellable: 0, linked: 0, compat: {}, regions: {}, products: {}, samples: [], minPrice: null, maxPrice: null };
   }
   for (const o of rows) {
     if (seen.has(o.sku)) continue;
     seen.add(o.sku);
     const text = `${o.productName} ${o.offerName}`;
-    for (const [name, re] of WANTED_BRANDS) {
+    for (const [name, re] of wanted) {
       if (!re.test(text)) continue;
       const b = out[name];
       b.total++;

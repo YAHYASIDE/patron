@@ -29,13 +29,13 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
   });
 
   const service = () => {
-    const census = { readCatalog: jest.fn(() => Promise.resolve({ provider: { id: providerId }, creds: {}, reported: {}, unique: rows })) };
+    const census = { readCatalog: jest.fn(() => Promise.resolve({ provider: { id: providerId }, creds: {}, reported: {}, unique: rows })), brandChecks: jest.fn(() => Promise.resolve(null)), hasPendingChecks: jest.fn((): Promise<boolean> => Promise.resolve(false)) };
     const staff = { notify: jest.fn() };
-    return { svc: new BulkCatalogService(prisma as never, census as never, staff as never), staff };
+    return { svc: new BulkCatalogService(prisma as never, census as never, staff as never), staff, census };
   };
 
   it('adds a batch linked to the supplier, then pauses and brings back by the catalog price, once a day', async () => {
-    const { svc, staff } = service();
+    const { svc, staff, census } = service();
     expect(await svc.run('boot')).toMatchObject({ keys: { created: 2, remaining: 0 }, intl: { created: 1, remaining: 0 } });
     const gp = await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-21' }, include: { category: true, providers: true } });
     expect(gp).toMatchObject({ nameAr: 'بطاقة جوجل بلاي 10$ (الولايات المتحدة)', type: 'GIFT_CARD', isActive: true });
@@ -53,6 +53,12 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.bulk_catalog' }));
 
     expect(await svc.run('schedule')).toEqual({ skipped: 'recent' });
+    expect(census.brandChecks).toHaveBeenCalledTimes(1);
+
+    // فحص علامات جديد لم يُجرَ بعد: يُقرأ الكتالوج للفحص وحده حتى في فترة الانتظار
+    census.hasPendingChecks.mockResolvedValueOnce(true);
+    expect(await svc.run('schedule')).toEqual({ skipped: 'recent' });
+    expect(census.brandChecks).toHaveBeenCalledTimes(2);
 
     // اليوم التالي: Elden Ring غلا فوق أقصى تكلفة، والمالك أخفى Portal 2 بنفسه
     await prisma.systemSetting.update({ where: { key: 'supplier.bulk_catalog' }, data: { value: { at: '2026-01-01T00:00:00Z' } } });
