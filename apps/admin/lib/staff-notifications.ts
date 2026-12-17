@@ -56,6 +56,7 @@ export const NOTICE_TYPES: Record<string, string> = {
   'recovery.request': 'طلب استعادة حساب',
   'supplier.price_rose': 'ارتفع سعر المورّد',
   'supplier.product_frozen': 'منتج جُمِّد لضعف ربحه',
+  'supplier.catalog_import': 'منتجات جديدة من المورّد',
 };
 export const typeLabel = (type: string) => NOTICE_TYPES[type] ?? type;
 

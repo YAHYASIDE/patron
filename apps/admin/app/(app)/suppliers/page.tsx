@@ -5,7 +5,7 @@ import Notice from '@/components/Notice';
 import { useFetch } from '@/lib/hooks';
 import { Chip, ConfirmDialog, Empty, Sheet, Skeleton } from '@/components/IntelBits';
 import {
-  money, suppliers, type ActivationPlan, type ActivationStatus, type PriceWatchChange, type PriceWatchState, type CatalogOffer, type DraftBrand, type GamesDropDraftPreview, type ProductHit, type SupplierLink, type SupplierStatus,
+  money, suppliers, type ActivationPlan, type ActivationStatus, type CatalogImportState, type PriceWatchChange, type PriceWatchState, type CatalogOffer, type DraftBrand, type GamesDropDraftPreview, type ProductHit, type SupplierLink, type SupplierStatus,
 } from '@/lib/suppliers';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'حدث خطأ. حاول مجددا.');
@@ -57,6 +57,7 @@ export default function SuppliersPage() {
           <StatusCard s={status} onChange={setStatus} />
           <ActivateAvailable providerId={status.id} active={status.isActive} dailyLimit={status.dailyLimit} />
           <PriceWatch />
+          <CatalogImport active={status.isActive} />
           <DraftImport providerId={status.id} />
           <LinksSection providerId={status.id} active={status.isActive} />
         </>
@@ -78,6 +79,85 @@ const ACTIVATION_LABEL: Record<ActivationStatus, string> = {
   error: 'لم يُجب المورّد، افحص مجددًا',
 };
 const ACTIVATION_ORDER: ActivationStatus[] = ['ready', 'raise', 'already', 'price_rose', 'below_cost', 'out_of_stock', 'not_found', 'blocked', 'currency', 'error'];
+
+const CATEGORY_AR: Record<string, string> = { 'Top Up': 'شحن مباشر', 'Gift Cards': 'بطاقات وأكواد' };
+
+/**
+ * «أضف كل ما يبيعه المورّد»: كل عرض عند GamesDrop قابل للبيع وليس عندنا يُضاف ظاهرًا وبالشراء
+ * التلقائي، بسعر المورّد + 10%. لا يشتري شيئًا الآن. يُضاف على دفعات حتى لا يثقل المتجر.
+ */
+function CatalogImport({ active }: { active: boolean }) {
+  const { data, error, reload } = useFetch<CatalogImportState>('/admin/providers/catalog-import');
+  const [confirm, setConfirm] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const c = data?.census ?? null;
+  const last = data?.lastRun ?? null;
+
+  async function run() {
+    setConfirm(false);
+    setNotice(null);
+    try {
+      await suppliers.runCatalogImport();
+      setNotice({ ok: true, text: 'بدأت الإضافة. تظهر النتيجة هنا خلال دقائق، ويصلك تنبيه حين تنتهي.' });
+      reload();
+    } catch (e) {
+      setNotice({ ok: false, text: errText(e) });
+    }
+  }
+
+  return (
+    <section className="surface flex flex-col gap-4 p-5">
+      <div>
+        <h2 className="text-lg font-extrabold">منتجات عند المورّد ليست في متجرك</h2>
+        <p className="text-sm text-muted">
+          كل عرض عند GamesDrop متوفر ويعمل في موريتانيا وليس في متجرك يُضاف ظاهرًا للزبائن، ويُشترى تلقائيًا بعد تأكيد الدفع، بسعر المورّد + 10%.
+          الإضافة لا تشتري شيئًا، ولا تغيّر منتجاتك الموجودة.
+        </p>
+      </div>
+      {error && <Notice text={error} />}
+      {!data && !error && <Skeleton rows={1} h="h-16" />}
+      {data && (
+        <>
+          {c ? (
+            <div className="flex flex-wrap gap-2 text-sm">
+              <Chip label={`عروض المورّد: ${c.total}`} cls="bg-line/40" />
+              <Chip label={`قابلة للبيع: ${c.canSell}`} cls="bg-line/40" />
+              <Chip label={`عندك منها: ${c.alreadyLinked}`} cls="bg-ok/12 text-ok" />
+              <Chip label={`ليست عندك: ${c.notLinked}`} cls="bg-warn/12 text-warn" />
+              {Object.entries(c.newByCategory).map(([k, n]) => (
+                <Chip key={k} label={`${CATEGORY_AR[k] ?? k}: ${n}`} cls="bg-line/40" />
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-muted">يُحصى كتالوج المورّد بعد دقائق من آخر تحديث للمتجر.</p>
+          )}
+          {last && (
+            <p className="text-sm">
+              {`آخر إضافة: ${new Date(last.at).toLocaleString('ar', { dateStyle: 'medium', timeStyle: 'short' })} — أُضيف ${last.created} منتجًا`}
+              {last.remaining ? ` وبقي ${last.remaining} للدفعة التالية` : ''}.
+            </p>
+          )}
+          <div>
+            <button className="min-h-11 rounded-xl bg-teal px-4 font-bold text-white disabled:opacity-50"
+              disabled={!active || data.running} onClick={() => setConfirm(true)}>
+              {data.running ? 'جارٍ الإضافة…' : 'أضف الناقص من المورّد'}
+            </button>
+          </div>
+        </>
+      )}
+      {notice && <p role={notice.ok ? 'status' : 'alert'} className={notice.ok ? 'text-teal' : 'text-bad'}>{notice.text}</p>}
+      {confirm && (
+        <ConfirmDialog
+          title="إضافة منتجات المورّد الناقصة؟"
+          body="ستظهر للزبائن بسعر المورّد + 10%، وبعد أن تؤكّد دفع أي طلب منها يشتريه المتجر من GamesDrop تلقائيًا. تُضاف حتى 500 في كل دفعة. يمكنك إخفاء أي منتج لاحقًا."
+          confirmLabel="أضف الآن"
+          onConfirm={() => void run()}
+          onCancel={() => setConfirm(false)}
+        />
+      )}
+    </section>
+  );
+}
 
 const WATCH_ACTION: Record<PriceWatchChange['action'], string> = {
   rose: 'ارتفع سعره (لم يتغيّر سعر بيعك)',

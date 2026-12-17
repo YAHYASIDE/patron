@@ -8,13 +8,14 @@ import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { ProvidersController } from './providers.controller';
 import { PriceWatchService } from './price-watch.service';
 import { CatalogCensusService } from './catalog-census.service';
+import { CatalogImportService } from './catalog-import.service';
 import { ProviderSetupService } from './provider-setup.service';
 import { OrdersModule } from '../orders/orders.module';
 
 @Module({
   imports: [OrdersModule], // إعادة احتساب حالة الطلب بعد «إعادة المحاولة» اليدوية
   controllers: [ProvidersController],
-  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter],
+  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter],
   exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService],
 })
 export class ProvidersModule {}
