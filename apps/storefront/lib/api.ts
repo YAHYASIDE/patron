@@ -167,10 +167,8 @@ export async function request<T>(path: string, opts: Opts = {}): Promise<T> {
   const form = typeof FormData !== 'undefined' && body instanceof FormData;
   if (body !== undefined && !form) headers['Content-Type'] = 'application/json';
   if (idempotent) headers['Idempotency-Key'] = idempotencyKey();
-  if (auth) {
-    const token = getAccess();
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-  }
+  const sentToken = auth ? getAccess() : null;
+  if (sentToken) headers['Authorization'] = `Bearer ${sentToken}`;
 
   const res = await fetchWaking(
     `${BASE}${path}`,
@@ -187,8 +185,12 @@ export async function request<T>(path: string, opts: Opts = {}): Promise<T> {
 
   // transparent refresh once on 401 for authed requests
   if (res.status === 401 && auth && retry) {
-    const refreshed = await tryRefresh();
-    if (refreshed) return request<T>(path, { ...opts, retry: false });
+    // طلب آخر (أو تبويب آخر) جدّد الجلسة أثناء هذا الطلب: نعيده بالرمز الجديد دون تجديد ثانٍ
+    const now = getAccess();
+    const refreshed = now && now !== sentToken ? 'ok' : await tryRefresh();
+    if (refreshed === 'ok') return request<T>(path, { ...opts, retry: false });
+    // تعذّر الاتصال (الخادم يُعاد تشغيله أو الشبكة ضعيفة): الجلسة باقية، لا نُخرج الزبون
+    if (refreshed === 'offline') throw new ApiError(0, tNow('تعذّر الاتصال بالخادم. تحقّق من اتصالك بالإنترنت ثم حدّث الصفحة.'));
     // the session is over (signed out elsewhere, or expired): sign in again and come back here
     signInAgain();
     throw new ApiError(401, tNow('انتهت جلستك. سجّل الدخول من جديد.'));
@@ -225,16 +227,49 @@ function signInAgain() {
   }
 }
 
-async function tryRefresh(): Promise<boolean> {
+/**
+ * تجديد الجلسة مرة واحدة مهما كثرت الطلبات المرفوضة معًا: عند فتح المتجر بعد غياب تُرفض عدة طلبات
+ * في اللحظة نفسها، ولو جدّد كلٌّ منها بالرمز القديم لظنّ الخادم أنه مسروق وأنهى الجلسة.
+ * بين التبويبات يمنع قفل المتصفح (navigator.locks) التجديد المزدوج، ومن وجد الرمز قد تغيّر يكتفي به.
+ * الرموز تُمسح فقط إن رفضها الخادم (401/403)، لا عند انقطاع الاتصال.
+ */
+type Refresh = 'ok' | 'ended' | 'offline';
+let refreshing: Promise<Refresh> | null = null;
+
+function tryRefresh(): Promise<Refresh> {
+  if (refreshing) return refreshing;
+  const before = getRefresh();
+  const run = () => refreshOnce(before);
+  let locks: LockManager | undefined;
+  try {
+    locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  } catch {
+    locks = undefined;
+  }
+  const lockManager = locks;
+  const p: Promise<Refresh> = lockManager ? (async () => await lockManager.request('patron-refresh', run))() : run();
+  const shared = p.finally(() => {
+    refreshing = null;
+  });
+  refreshing = shared;
+  return shared;
+}
+
+async function refreshOnce(before: string | null): Promise<Refresh> {
   const refreshToken = getRefresh();
-  if (!refreshToken) return false;
+  if (!refreshToken) return 'ended';
+  // تبويب آخر جدّد قبلنا: رموزه الجديدة في التخزين المشترك
+  if (before && refreshToken !== before) return 'ok';
   try {
     const t = await request<TokenPair>('/auth/refresh', { method: 'POST', body: { refreshToken }, retry: false });
     storeTokens(t);
-    return true;
-  } catch {
-    clearTokens();
-    return false;
+    return 'ok';
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      clearTokens();
+      return 'ended';
+    }
+    return 'offline';
   }
 }
 
