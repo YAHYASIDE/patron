@@ -14,7 +14,7 @@ describe('ProvidersController', () => {
     };
     engine = { retry: jest.fn().mockResolvedValue({ status: 'DELIVERED', orderId: 'o-1' }) };
     orders = { syncStatus: jest.fn().mockResolvedValue({}) };
-    controller = new ProvidersController(providers, engine, {} as any, orders, {} as any);
+    controller = new ProvidersController(providers, engine, {} as any, orders, {} as any, {} as any);
   });
 
   it('lists providers', async () => {

@@ -95,6 +95,15 @@ export type PriceWatchState = {
   };
 };
 
+export type CatalogImportState = {
+  running: boolean;
+  lastRun: null | { at: string; created: number; newGames: number; groups: number; remaining: number; skipped: number; failed: string[] };
+  census: null | {
+    at: string; total: number; canSell: number; alreadyLinked: number; notLinked: number; newProductGroups: number;
+    newByCategory: Record<string, number>; newTopProducts: Record<string, number>;
+  };
+};
+
 export const suppliers = {
   list: () => api.get<ProviderRow[]>('/admin/providers'),
   connect: (body: { code: 'gamesdrop'; apiKey: string; countryCode?: string; dailyLimit?: number; lowBalanceAlert?: number }) =>
@@ -119,6 +128,7 @@ export const suppliers = {
   priceWatch: () => api.get<PriceWatchState>('/admin/providers/price-watch'),
   savePriceWatch: (body: { enabled: boolean; minMarginPercent: number }) => api.put<PriceWatchState>('/admin/providers/price-watch', body),
   runPriceWatch: () => api.post<{ started: boolean; running: boolean }>('/admin/providers/price-watch/run'),
+  runCatalogImport: () => api.post<{ started: boolean; running: boolean }>('/admin/providers/catalog-import/run'),
   links: (id: string) => api.get<SupplierLink[]>(`/admin/providers/${id}/links`),
   link: (id: string, body: { productId: string; providerSku: string; providerCost: number }) =>
     api.post<SupplierLink>(`/admin/providers/${id}/links`, body),

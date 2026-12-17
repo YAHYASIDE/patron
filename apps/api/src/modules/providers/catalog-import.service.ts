@@ -1,0 +1,196 @@
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { DeliveryMode, Prisma, ProductType } from '@prisma/client';
+
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
+import { CatalogCensusService, CATEGORIES } from './catalog-census.service';
+import { IMPORT_KEY, importPlan, type ImportGroup } from './catalog-import';
+import { CENSUS_KEY } from './catalog-census';
+
+/** أقصى ما يُضاف في دفعة واحدة؛ الباقي في الدفعة التالية. */
+export const IMPORT_BATCH = 500;
+/** منتجات تُكتب في معاملة واحدة. */
+const CHUNK = 50;
+
+const CATEGORY_FOR: Record<string, string> = { 'Top Up': 'games', 'Gift Cards': 'gift-cards' };
+const TYPE_FOR: Record<string, ProductType> = { 'Top Up': ProductType.GAME_TOPUP, 'Gift Cards': ProductType.GIFT_CARD };
+const PLAYER_ID = [{ key: 'player_id', labelAr: 'معرّف اللاعب (ID)', labelEn: 'Player ID', type: 'text', required: true, regex: '^[A-Za-z0-9._@#:-]{3,64}$', sensitive: false }];
+
+/**
+ * يضيف إلى المتجر كل عرض عند GamesDrop قابل للبيع وليس عندنا: ظاهرًا، بالشراء التلقائي،
+ * بسعر = سعر المورّد + 10% وأقصى تكلفة = سعر المورّد + 3%. لا يشتري شيئًا الآن: الشراء
+ * بعد دفع زبون فقط، وبفحص السعر الحي قبله (يرفض فوق أقصى تكلفة). لا يعدّل منتجًا موجودًا.
+ */
+@Injectable()
+export class CatalogImportService implements OnApplicationBootstrap {
+  private readonly log = new Logger(CatalogImportService.name);
+  private running = false;
+
+  constructor(
+    private prisma: PrismaService,
+    private census: CatalogCensusService,
+    private staff: StaffNotificationsService,
+  ) {}
+
+  /**
+   * الدفعة الأولى تُضاف وحدها مرة واحدة بعد النشر (طلب المالك: «أضفها كلها»)، بعد إحصاء الكتالوج؛
+   * الدفعات التالية بزر «أضف الناقص من المورّد».
+   */
+  onApplicationBootstrap() {
+    if (process.env.NODE_ENV === 'test') return;
+    setTimeout(() => {
+      void this.prisma.systemSetting.findUnique({ where: { key: IMPORT_KEY } })
+        .then((done) => (done ? null : this.run(null)))
+        .catch((e) => this.log.error(`catalog import failed: ${(e as Error).message}`));
+    }, 3 * 60_000).unref();
+  }
+
+  async state() {
+    const [row, census] = await Promise.all([
+      this.prisma.systemSetting.findUnique({ where: { key: IMPORT_KEY } }),
+      this.prisma.systemSetting.findUnique({ where: { key: CENSUS_KEY } }),
+    ]);
+    return { running: this.running, lastRun: row?.value ?? null, census: census?.value ?? null };
+  }
+
+  start(actorId: string | null) {
+    if (this.running) return { started: false, running: true };
+    void this.run(actorId).catch((e) => this.log.error(`catalog import failed: ${(e as Error).message}`));
+    return { started: true, running: true };
+  }
+
+  async run(actorId: string | null, max = IMPORT_BATCH) {
+    if (this.running) return { skipped: 'running' as const };
+    this.running = true;
+    try {
+      return await this.importOnce(actorId, max);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async importOnce(actorId: string | null, max: number) {
+    const read = await this.census.readCatalog(CATEGORIES);
+    if (!read) return { skipped: 'no_provider' as const };
+    const { provider, unique } = read;
+    const [links, gdSkus, categories] = await Promise.all([
+      this.prisma.productProvider.findMany({ where: { providerId: provider.id }, select: { providerSku: true, productId: true } }),
+      this.prisma.product.findMany({ where: { sku: { startsWith: 'GD-' } }, select: { sku: true } }),
+      this.prisma.category.findMany({ where: { slug: { in: Object.values(CATEGORY_FOR) } }, select: { id: true, slug: true } }),
+    ]);
+    const linked = new Map(links.map((l) => [l.providerSku, l.productId]));
+    const taken = new Set(gdSkus.map((p) => p.sku.slice(3))); // مسودة أو إضافة سابقة، ولو حُذفت
+    const categoryId = new Map(categories.map((c) => [c.slug, c.id]));
+    const plan = importPlan(unique, linked, taken, max);
+
+    let created = 0;
+    let games = 0;
+    const failed: string[] = [];
+    for (const group of plan.groups) {
+      try {
+        const base = await this.baseFor(group, categoryId);
+        if (!base) {
+          failed.push(group.productName);
+          continue;
+        }
+        games += base.newGame ? 1 : 0;
+        for (let i = 0; i < group.offers.length; i += CHUNK) {
+          const chunk = group.offers.slice(i, i + CHUNK);
+          await this.prisma.$transaction(async (tx) => {
+            for (const offer of chunk) {
+              await tx.product.create({
+                data: {
+                  sku: 'GD-' + offer.offerId,
+                  nameAr: `${base.label} — ${offer.title}`.slice(0, 200),
+                  nameEn: `${group.productName} — ${offer.title}`.slice(0, 200),
+                  type: base.type,
+                  categoryId: base.categoryId,
+                  gameId: base.gameId,
+                  imageUrl: base.imageUrl,
+                  currency: 'USD',
+                  maxPerOrder: base.maxPerOrder,
+                  etaMinutes: base.etaMinutes,
+                  delivery: DeliveryMode.AUTO_PROVIDER,
+                  costPrice: offer.cost,
+                  sellPrice: offer.sell,
+                  isActive: true,
+                  selfDelivery: false,
+                  metadata: {
+                    gamesdropImport: { productId: group.productId, region: offer.region, platform: offer.platform, at: new Date().toISOString() },
+                  },
+                  providers: {
+                    create: { providerId: provider.id, providerSku: offer.offerId, providerCost: offer.maxCost, isActive: true },
+                  },
+                },
+              });
+            }
+          }, { timeout: 60_000 });
+          created += chunk.length;
+        }
+      } catch (e) {
+        failed.push(group.productName);
+        this.log.warn(`catalog import ${group.productName}: ${(e as Error).message}`);
+      }
+    }
+
+    const summary = {
+      at: new Date().toISOString(), created, newGames: games, groups: plan.groups.length,
+      remaining: plan.remaining, skipped: plan.skipped, excluded: plan.excluded, failed: failed.slice(0, 50),
+    };
+    await this.prisma.systemSetting.upsert({
+      where: { key: IMPORT_KEY },
+      create: { key: IMPORT_KEY, group: 'providers', value: summary as Prisma.InputJsonValue, description: 'إضافة منتجات المورّد' },
+      update: { value: summary as Prisma.InputJsonValue },
+    });
+    await this.prisma.auditLog.create({
+      data: { userId: actorId, action: 'providers.catalog_import', entityType: 'Provider', entityId: provider.id, after: summary as Prisma.InputJsonValue },
+    });
+    if (created) {
+      await this.staff.notify({
+        type: 'supplier.catalog_import',
+        priority: 'NORMAL',
+        title: `أُضيف ${created} منتجًا جديدًا من المورّد`,
+        body:
+          `ظاهرة للزبائن وتُشترى تلقائيًا بعد تأكيد الدفع، بسعر المورّد + 10%.` +
+          (plan.remaining ? ` بقي ${plan.remaining} تُضاف في الدفعة التالية.` : '') +
+          ' راجع الأسماء والصور من «المنتجات» إن شئت.',
+        link: '/products',
+        dedupeKey: `supplier.catalog_import:${summary.at.slice(0, 10)}`,
+        data: summary as Prisma.InputJsonValue,
+      });
+    }
+    this.log.log(`catalog import ${JSON.stringify(summary)}`);
+    return summary;
+  }
+
+  /** لعبة المجموعة وتصنيفها وصورتها: من منتجنا المشابه، أو لعبة جديدة باسمها عند المورّد. */
+  private async baseFor(group: ImportGroup, categoryId: ReadonlyMap<string, string>) {
+    if (group.modelProductId) {
+      const m = await this.prisma.product.findUnique({
+        where: { id: group.modelProductId },
+        select: { type: true, categoryId: true, gameId: true, imageUrl: true, maxPerOrder: true, etaMinutes: true, nameAr: true, game: { select: { nameAr: true } } },
+      });
+      if (m) {
+        return {
+          newGame: false, label: m.game?.nameAr ?? group.productName, type: m.type, categoryId: m.categoryId, gameId: m.gameId,
+          imageUrl: m.imageUrl, maxPerOrder: m.maxPerOrder, etaMinutes: m.etaMinutes,
+        };
+      }
+    }
+    const cat = categoryId.get(CATEGORY_FOR[group.category] ?? 'games') ?? categoryId.get('games');
+    if (!cat) return null;
+    const slug = `gd-${(group.productId ?? group.productName).toString().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`;
+    const existing = await this.prisma.game.findUnique({ where: { slug }, select: { id: true } });
+    const game = existing ?? await this.prisma.game.create({
+      data: {
+        slug, nameAr: group.productName, nameEn: group.productName, categoryId: cat, isActive: true,
+        sortOrder: 500, inputSchema: group.needsPlayerId ? PLAYER_ID : [],
+      },
+      select: { id: true },
+    });
+    return {
+      newGame: !existing, label: group.productName, type: TYPE_FOR[group.category] ?? ProductType.GAME_TOPUP, categoryId: cat, gameId: game.id,
+      imageUrl: null, maxPerOrder: 5, etaMinutes: 5,
+    };
+  }
+}

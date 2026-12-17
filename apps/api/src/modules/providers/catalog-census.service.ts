@@ -7,7 +7,7 @@ import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { CENSUS_KEY, census, type CensusOffer } from './catalog-census';
 
 /** فئات GamesDrop الموثّقة؛ كل ما لا يدخل فيها يظهر في «أخرى». */
-const CATEGORIES = ['Top Up', 'Gift Cards'] as const;
+export const CATEGORIES = ['Top Up', 'Gift Cards'] as const;
 const PAGE = 1000;
 /** حدّ أمان: لا يُقرأ أكثر من هذا من الصفحات لكل فئة. */
 const MAX_PAGES = 30;
@@ -37,6 +37,24 @@ export class CatalogCensusService implements OnApplicationBootstrap {
   }
 
   async run() {
+    const read = await this.readCatalog();
+    if (!read) return null;
+    const { provider, creds, reported, unique } = read;
+    const linked = new Set((await this.prisma.productProvider.findMany({
+      where: { providerId: provider.id }, select: { providerSku: true },
+    })).map((l) => l.providerSku));
+    const result = { at: new Date().toISOString(), country: creds.config?.countryCode ?? 'MR', reported, ...census(unique, linked) };
+    await this.prisma.systemSetting.upsert({
+      where: { key: CENSUS_KEY },
+      create: { key: CENSUS_KEY, group: 'providers', value: result as Prisma.InputJsonValue, description: 'إحصاء كتالوج المورّد' },
+      update: { value: result as Prisma.InputJsonValue },
+    });
+    this.log.log(`catalog census ${JSON.stringify(result)}`);
+    return result;
+  }
+
+  /** كتالوج GamesDrop كاملًا لبلد الحساب (قراءة فقط)، كل عرض مرة واحدة مع فئته. */
+  async readCatalog(categories: ReadonlyArray<string | null> = [...CATEGORIES, null]) {
     const provider = await this.prisma.provider.findFirst({ where: { code: 'gamesdrop', isActive: true }, select: { id: true } });
     if (!provider) return null;
     const { adapter, creds } = await this.registry.credentialsFor(provider.id);
@@ -44,7 +62,7 @@ export class CatalogCensusService implements OnApplicationBootstrap {
 
     const rows: CensusOffer[] = [];
     const reported: Record<string, number> = {};
-    for (const category of [...CATEGORIES, null]) {
+    for (const category of categories) {
       const label = category ?? 'all';
       for (let page = 1; page <= MAX_PAGES; page++) {
         const res = await adapter.searchCatalog(creds, { page, limit: PAGE, strict: true, ...(category && { category }) });
@@ -59,17 +77,6 @@ export class CatalogCensusService implements OnApplicationBootstrap {
     const firstCategory = new Map<string, string>();
     for (const r of rows) if (!firstCategory.has(r.sku)) firstCategory.set(r.sku, r.category);
     const unique = rows.filter((r) => firstCategory.get(r.sku) === r.category);
-
-    const linked = new Set((await this.prisma.productProvider.findMany({
-      where: { providerId: provider.id }, select: { providerSku: true },
-    })).map((l) => l.providerSku));
-    const result = { at: new Date().toISOString(), country: creds.config?.countryCode ?? 'MR', reported, ...census(unique, linked) };
-    await this.prisma.systemSetting.upsert({
-      where: { key: CENSUS_KEY },
-      create: { key: CENSUS_KEY, group: 'providers', value: result as Prisma.InputJsonValue, description: 'إحصاء كتالوج المورّد' },
-      update: { value: result as Prisma.InputJsonValue },
-    });
-    this.log.log(`catalog census ${JSON.stringify(result)}`);
-    return result;
+    return { provider, creds, reported, unique };
   }
 }

@@ -5,6 +5,7 @@ import { ProvidersService } from './providers.service';
 import { ProviderEngine } from './provider-engine.service';
 import { ProviderSetupService } from './provider-setup.service';
 import { PriceWatchService } from './price-watch.service';
+import { CatalogImportService } from './catalog-import.service';
 import { OrdersService } from '../orders/orders.service';
 import {
   AutoDeliveryDto, CatalogQueryDto, ConnectProviderDto, LinkProductDto, ProviderLimitsDto, SaveGamesDropDraftsDto, DraftBrandQueryDto, ActivateAvailableDto, PriceWatchDto,
@@ -22,6 +23,7 @@ export class ProvidersController {
     private setup: ProviderSetupService,
     private orders: OrdersService,
     private priceWatch: PriceWatchService,
+    private catalogImport: CatalogImportService,
   ) {}
 
   @RequirePermissions('providers.read') @Get()
@@ -133,6 +135,18 @@ export class ProvidersController {
   @RequirePermissions('providers.write', 'catalog.write') @HttpCode(202) @Post('price-watch/run')
   runPriceWatch(@CurrentUser('id') actorId: string) {
     return this.priceWatch.start(actorId);
+  }
+
+  /** «أضف كل منتجات المورّد»: إحصاء الكتالوج ونتيجة آخر إضافة. */
+  @RequirePermissions('providers.read') @Get('catalog-import')
+  catalogImportState() {
+    return this.catalogImport.state();
+  }
+
+  /** يبدأ في الخلفية: يضيف دفعة من عروض المورّد غير الموجودة عندنا، ظاهرة وبالشراء التلقائي. لا يشتري شيئًا. */
+  @RequirePermissions('providers.write', 'catalog.write') @HttpCode(202) @Post('catalog-import/run')
+  runCatalogImport(@CurrentUser('id') actorId: string) {
+    return this.catalogImport.start(actorId);
   }
 
   /** The supplier's documented test purchase (GamesDrop offer 999): no real stock, no real money. */
