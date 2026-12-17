@@ -8,6 +8,7 @@ import { ProviderRegistry } from './provider-registry.service';
 import { ProviderEngine } from './provider-engine.service';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { BRAND_SEARCH_PAGES, brandKeyOf, brandSearchTerm, draftFingerprint, draftPlan } from './gamesdrop-draft-plan';
+import { activationFingerprint, activationStatus, afterDiscount, mapLimit, type OfferNow } from './gamesdrop-activation';
 import { hasCatalog, type CatalogOffer } from './adapters/provider-adapter.interface';
 import { ProviderHttpError } from './adapters/base-http.adapter';
 import { ConnectProviderDto, LinkProductDto, ProviderLimitsDto } from './dto/provider-setup.dto';
@@ -302,6 +303,120 @@ export class ProviderSetupService {
       });
     }, { timeout: 30_000 });
     return { created: plan.offers.length };
+  }
+
+  /**
+   * «تفعيل كل المتوفّر»: يفحص كل منتج مربوط بالمورّد بسعره وتوفّره الآن (قراءة فقط)،
+   * ويقول لكل واحد هل يُفعَّل أم لماذا لا. لا يكتب شيئًا ولا يشتري.
+   */
+  async activationPlan(providerId: string) {
+    const { adapter, creds } = await this.registry.credentialsFor(providerId);
+    if (!(adapter instanceof GamesDropAdapter)) {
+      throw new BadRequestException('التفعيل الجماعي متاح لحساب GamesDrop فقط.');
+    }
+    const rows = await this.prisma.productProvider.findMany({
+      where: { providerId, product: { deletedAt: null } },
+      select: {
+        id: true, providerSku: true, providerCost: true, isActive: true,
+        product: {
+          select: {
+            id: true, sku: true, nameAr: true, isActive: true, delivery: true, sellPrice: true, currency: true, discountPercent: true,
+            prices: { where: { isActive: true }, select: { currencyCode: true, sellPrice: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    const rates = await this.usdRates([...new Set(rows.flatMap((r) => r.product.prices.map((p) => p.currencyCode)))]);
+
+    const items = await mapLimit(rows, 4, async (r) => {
+      const p = r.product;
+      const autoDelivery = p.delivery === DeliveryMode.AUTO_PROVIDER;
+      // أقل ما يدفعه الزبون بالدولار: السعر الأساسي وكل سعر ثابت بعملة أخرى، بعد الخصم
+      const sells = [afterDiscount(Number(p.sellPrice), p.discountPercent)];
+      for (const fixed of p.prices) {
+        const rate = rates.get(fixed.currencyCode);
+        if (!rate) continue;
+        sells.push(afterDiscount(Number(fixed.sellPrice), p.discountPercent) / rate);
+      }
+      const input = {
+        linkActive: r.isActive, productActive: p.isActive, autoDelivery,
+        maxCost: Number(r.providerCost), lowestSellUsd: Math.min(...sells), productCurrency: p.currency,
+      };
+      let offer: OfferNow | null = null;
+      if (!(r.isActive && autoDelivery && p.isActive)) {
+        try {
+          offer = await adapter.quoteOffer(creds, r.providerSku);
+        } catch {
+          offer = { ok: false, reason: 'error' };
+        }
+      }
+      return {
+        linkId: r.id,
+        productId: p.id,
+        sku: p.sku,
+        name: p.nameAr,
+        visible: p.isActive,
+        offerId: r.providerSku,
+        maxCost: input.maxCost,
+        price: offer?.ok ? offer.price : null,
+        lowestSellUsd: Math.round(input.lowestSellUsd * 100) / 100,
+        status: activationStatus(input, offer),
+      };
+    });
+    const counts = items.reduce<Record<string, number>>((m, i) => ({ ...m, [i.status]: (m[i.status] ?? 0) + 1 }), {});
+    const ready = items.filter((i) => i.status === 'ready').map((i) => [i.linkId, i.price]);
+    return { counts, items, fingerprint: activationFingerprint({ providerId, ready }) };
+  }
+
+  /**
+   * يُظهر كل منتج «جاهز» ويشغّل شراءه التلقائي من المورّد. يعيد الفحص أولًا: إن تغيّر سعر
+   * أو توفّر منذ المعاينة يرفض ويطلب معاينة جديدة. لا يشتري شيئًا الآن؛ الشراء يحدث فقط
+   * بعد أن يدفع زبون وتُؤكَّد دفعته، وبحدّ «أقصى تكلفة» لكل منتج.
+   */
+  async activateAvailable(providerId: string, fingerprint: string, actorId: string) {
+    const provider = await this.prisma.provider.findUnique({ where: { id: providerId }, select: { isActive: true } });
+    if (!provider) throw new NotFoundException({ error: 'PROVIDER_NOT_FOUND', message: 'Unknown provider' });
+    if (!provider.isActive) throw new BadRequestException({ error: 'PROVIDER_INACTIVE', message: 'شغّل المورّد أولًا.' });
+    const plan = await this.activationPlan(providerId);
+    if (plan.fingerprint !== fingerprint) {
+      throw new ConflictException('تغيّرت الأسعار أو التوفّر منذ الفحص. افحص مجددًا ثم فعّل.');
+    }
+    const ready = plan.items.filter((i) => i.status === 'ready');
+    if (!ready.length) return { activated: 0 };
+    await this.prisma.$transaction(async (tx) => {
+      for (const item of ready) {
+        await tx.productProvider.update({ where: { id: item.linkId }, data: { isActive: true } });
+        await tx.product.update({
+          where: { id: item.productId },
+          data: { delivery: DeliveryMode.AUTO_PROVIDER, isActive: true },
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          userId: actorId, action: 'providers.activate_available', entityType: 'Provider', entityId: providerId,
+          after: { activated: ready.length, skus: ready.map((i) => i.sku) },
+        },
+      });
+    }, { timeout: 30_000 });
+    return { activated: ready.length };
+  }
+
+  /** سعر الدولار الحالي بكل عملة (كم وحدة منها في الدولار). */
+  private async usdRates(codes: string[]) {
+    const now = new Date();
+    const rates = new Map<string, number>([['USD', 1]]);
+    const wanted = codes.filter((c) => c !== 'USD');
+    if (!wanted.length) return rates;
+    const rows = await this.prisma.fxRate.findMany({
+      where: {
+        baseCurrency: 'USD', quoteCurrency: { in: wanted }, isActive: true, effectiveAt: { lte: now },
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      orderBy: { effectiveAt: 'desc' },
+    });
+    for (const r of rows) if (!rates.has(r.quoteCurrency) && r.rate.gt(0)) rates.set(r.quoteCurrency, Number(r.rate));
+    return rates;
   }
 
   /** Our products linked to this supplier, with the margin at today's prices. */

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Notice from '@/components/Notice';
 import { Chip, ConfirmDialog, Empty, Sheet, Skeleton } from '@/components/IntelBits';
 import {
-  money, suppliers, type CatalogOffer, type DraftBrand, type GamesDropDraftPreview, type ProductHit, type SupplierLink, type SupplierStatus,
+  money, suppliers, type ActivationPlan, type ActivationStatus, type CatalogOffer, type DraftBrand, type GamesDropDraftPreview, type ProductHit, type SupplierLink, type SupplierStatus,
 } from '@/lib/suppliers';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'حدث خطأ. حاول مجددا.');
@@ -54,11 +54,145 @@ export default function SuppliersPage() {
       {status && (
         <>
           <StatusCard s={status} onChange={setStatus} />
+          <ActivateAvailable providerId={status.id} active={status.isActive} dailyLimit={status.dailyLimit} />
           <DraftImport providerId={status.id} />
           <LinksSection providerId={status.id} active={status.isActive} />
         </>
       )}
     </div>
+  );
+}
+
+const ACTIVATION_LABEL: Record<ActivationStatus, string> = {
+  ready: 'جاهز للتفعيل',
+  already: 'مفعّل من قبل',
+  price_rose: 'سعر المورّد فوق أقصى تكلفة',
+  below_cost: 'سعر بيعك لا يغطي سعر المورّد',
+  out_of_stock: 'غير متوفّر الآن',
+  not_found: 'لم يعد عند المورّد',
+  blocked: 'لا يعمل في بلد الحساب',
+  currency: 'عملة مختلفة، راجعه يدويًا',
+  error: 'لم يُجب المورّد، أعد الفحص',
+};
+const ACTIVATION_ORDER: ActivationStatus[] = ['ready', 'already', 'price_rose', 'below_cost', 'out_of_stock', 'not_found', 'blocked', 'currency', 'error'];
+
+/**
+ * «تفعيل كل المتوفّر»: فحص كل منتج مربوط بسعر المورّد وتوفّره الآن، ثم إظهار الجاهز منها
+ * وتشغيل شرائه التلقائي بنقرة واحدة بعد تأكيد. الشراء نفسه لا يحدث إلا بعد دفع زبون.
+ */
+function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: string; active: boolean; dailyLimit: number | null }) {
+  const [plan, setPlan] = useState<ActivationPlan | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showAll, setShowAll] = useState(false);
+
+  async function check() {
+    setBusy(true);
+    setNotice(null);
+    try {
+      setPlan(await suppliers.activationPlan(providerId));
+    } catch (e) {
+      setNotice({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function activate() {
+    if (!plan) return;
+    setConfirm(false);
+    setBusy(true);
+    setNotice(null);
+    try {
+      const { activated } = await suppliers.activateAvailable(providerId, plan.fingerprint);
+      setNotice({ ok: true, text: `فُعّل ${activated} منتجًا: ظاهرة للزبائن وتُشترى من المورّد تلقائيًا بعد تأكيد الدفع.` });
+      setPlan(await suppliers.activationPlan(providerId));
+    } catch (e) {
+      setNotice({ ok: false, text: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const ready = plan?.counts.ready ?? 0;
+  const rows = plan ? [...plan.items].sort((a, b) => ACTIVATION_ORDER.indexOf(a.status) - ACTIVATION_ORDER.indexOf(b.status)) : [];
+  const shown = showAll ? rows : rows.slice(0, 30);
+  const pageButton = 'min-h-11 rounded-xl border border-line px-4 font-semibold disabled:opacity-50';
+  return (
+    <section className="surface flex flex-col gap-4 p-5">
+      <div>
+        <h2 className="text-lg font-extrabold">تفعيل كل المتوفّر عند المورّد</h2>
+        <p className="text-sm text-muted">
+          نفحص كل منتج مربوط بـ GamesDrop بسعره وتوفّره الآن، دون شراء. ثم تُظهر الجاهز منها للزبائن ويُشترى تلقائيًا بعد تأكيد الدفع،
+          ولا يُشترى أبدًا فوق «أقصى تكلفة» المحددة لكل منتج.
+        </p>
+      </div>
+      {!active && <p className="text-sm text-bad">المورّد متوقف. شغّله من البطاقة أعلاه أولًا.</p>}
+      {dailyLimit === null && (
+        <p className="text-sm text-warn">لا يوجد حدّ يومي للإنفاق عند المورّد. ننصح بوضعه قبل التفعيل.</p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button className={pageButton} disabled={busy} onClick={() => void check()}>
+          {busy && !plan ? 'جارٍ الفحص… (قد يستغرق دقيقة)' : plan ? 'افحص مجددًا' : 'افحص المتوفّر الآن'}
+        </button>
+        {plan && (
+          <button className="min-h-11 rounded-xl bg-teal px-4 font-bold text-white disabled:opacity-50"
+            disabled={busy || !active || ready === 0} onClick={() => setConfirm(true)}>
+            {`إظهار وتفعيل الشراء التلقائي (${ready})`}
+          </button>
+        )}
+      </div>
+      {plan && (
+        <>
+          <div className="flex flex-wrap gap-2">
+            {ACTIVATION_ORDER.filter((k) => plan.counts[k]).map((k) => (
+              <Chip key={k} label={`${ACTIVATION_LABEL[k]}: ${plan.counts[k]}`}
+                cls={k === 'ready' || k === 'already' ? 'bg-ok/12 text-ok' : 'bg-warn/12 text-warn'} />
+            ))}
+          </div>
+          {rows.length === 0 ? (
+            <Empty>لا منتجات مربوطة بهذا المورّد بعد.</Empty>
+          ) : (
+            <div className="max-h-96 overflow-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr>
+                    {['المنتج', 'الحالة', 'سعر المورّد $', 'أقصى تكلفة $', 'يدفع الزبون $'].map((h) => (
+                      <th key={h} className="p-2 text-start">{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((i) => (
+                    <tr key={i.linkId} className="border-t border-line">
+                      <td className="p-2"><bdi>{i.name}</bdi>{!i.visible && <span className="text-muted"> (مخفي)</span>}</td>
+                      <td className={`p-2 ${i.status === 'ready' || i.status === 'already' ? 'text-ok' : 'text-warn'}`}>{ACTIVATION_LABEL[i.status]}</td>
+                      <td className="p-2">{money(i.price)}</td>
+                      <td className="p-2">{money(i.maxCost)}</td>
+                      <td className="p-2">{money(i.lowestSellUsd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {rows.length > shown.length && (
+            <button className={pageButton} onClick={() => setShowAll(true)}>{`عرض الكل (${rows.length})`}</button>
+          )}
+        </>
+      )}
+      {notice && <p role={notice.ok ? 'status' : 'alert'} className={notice.ok ? 'text-teal' : 'text-bad'}>{notice.text}</p>}
+      {confirm && (
+        <ConfirmDialog
+          title={`تفعيل ${ready} منتجًا؟`}
+          body="ستظهر للزبائن، وبعد أن تؤكّد دفع أي طلب منها يشتريه المتجر من GamesDrop من رصيدك ويسلّمه تلقائيًا. يمكنك إيقاف أي منتج لاحقًا من القائمة أدناه."
+          confirmLabel="فعّل الآن"
+          onConfirm={() => void activate()}
+          onCancel={() => setConfirm(false)}
+        />
+      )}
+    </section>
   );
 }
 

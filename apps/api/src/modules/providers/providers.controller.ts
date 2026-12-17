@@ -6,7 +6,7 @@ import { ProviderEngine } from './provider-engine.service';
 import { ProviderSetupService } from './provider-setup.service';
 import { OrdersService } from '../orders/orders.service';
 import {
-  AutoDeliveryDto, CatalogQueryDto, ConnectProviderDto, LinkProductDto, ProviderLimitsDto, SaveGamesDropDraftsDto, DraftBrandQueryDto,
+  AutoDeliveryDto, CatalogQueryDto, ConnectProviderDto, LinkProductDto, ProviderLimitsDto, SaveGamesDropDraftsDto, DraftBrandQueryDto, ActivateAvailableDto,
 } from './dto/provider-setup.dto';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -102,6 +102,18 @@ export class ProvidersController {
   @RequirePermissions('providers.write') @HttpCode(200) @Post('links/:linkId/auto')
   auto(@Param('linkId', ParseUUIDPipe) linkId: string, @Body() dto: AutoDeliveryDto, @CurrentUser('id') actorId: string) {
     return this.setup.setAuto(linkId, dto.enabled, actorId);
+  }
+
+  /** فحص كل المنتجات المربوطة بسعر المورّد وتوفّره الآن (قراءة فقط). */
+  @RequirePermissions('providers.read') @Get(':id/activate-available')
+  activationPlan(@Param('id', ParseUUIDPipe) id: string) {
+    return this.setup.activationPlan(id);
+  }
+
+  /** إظهار كل «جاهز» وتشغيل شرائه التلقائي، بعد مطابقة الفحص. */
+  @RequirePermissions('providers.write', 'catalog.write') @HttpCode(200) @Post(':id/activate-available')
+  activateAvailable(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ActivateAvailableDto, @CurrentUser('id') actorId: string) {
+    return this.setup.activateAvailable(id, dto.fingerprint, actorId);
   }
 
   /** The supplier's documented test purchase (GamesDrop offer 999): no real stock, no real money. */
