@@ -6,6 +6,7 @@ import { api, ApiError, NOT_READY, isNotReady } from '@/lib/api';
 import { useFetch } from '@/lib/hooks';
 import { moneyIn, dateTime, statusChip, paymentChip, GATEWAY_LABEL } from '@/lib/format';
 import Receipt from '@/components/Receipt';
+import { ConfirmDialog } from '@/components/IntelBits';
 
 type Transfer = {
   method: string;
@@ -200,13 +201,14 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
               item={it}
               canDeliver={canDeliver && DELIVERABLE_ITEM.includes(it.status)}
               orderPaid={canDeliver}
-              busy={busy === `deliver-${it.id}` || busy === 'stock'}
+              busy={busy === `deliver-${it.id}` || busy === `supplier-${it.id}` || busy === 'stock'}
               onDeliver={(values, resultType) =>
                 act(`deliver-${it.id}`, () =>
                   api.post(`/admin/orders/${order.id}/items/${it.id}/deliver`, { values, resultType }),
                 )
               }
               onFromStock={() => act('stock', () => api.post(`/admin/orders/${order.id}/deliver-from-stock`))}
+              onSupplier={() => act(`supplier-${it.id}`, () => api.post(`/admin/providers/fulfil/${it.id}`, {}))}
               whatsapp={(codes) => deliveryMessage(order, it, codes)}
             />
           ))}
@@ -691,6 +693,7 @@ function ItemCard({
   busy,
   onDeliver,
   onFromStock,
+  onSupplier,
   whatsapp,
 }: {
   item: Item;
@@ -699,9 +702,11 @@ function ItemCard({
   busy: boolean;
   onDeliver: (values: string[], resultType: 'code' | 'message') => void;
   onFromStock: () => void;
+  onSupplier: () => void;
   whatsapp: (codes: string[]) => string | null;
 }) {
   const [text, setText] = useState('');
+  const [askSupplier, setAskSupplier] = useState(false);
   // what was just typed and delivered, so the WhatsApp message can carry it
   const [sent, setSent] = useState<string[]>([]);
   const [sentType, setSentType] = useState<'code' | 'message'>('code');
@@ -743,10 +748,45 @@ function ItemCard({
         </div>
       )}
 
-      {orderPaid && item.product?.delivery === 'AUTO_PROVIDER' && ['PENDING', 'PROCESSING'].includes(item.status) && (
+      {orderPaid && item.product?.delivery === 'AUTO_PROVIDER' && item.status === 'PROCESSING' && (
         <p className="mt-3 rounded-xl bg-teal/10 px-3.5 py-3 text-sm text-teal">
           يُشترى تلقائيًا من المورّد الآن… حدّث الصفحة بعد لحظات. لا تسلّمه يدويًا إلا إذا ظهر «فشل».
         </p>
+      )}
+
+      {/* بند لم يُرسَل للمورّد بعد (مثل طلب دُفع قبل تفعيل الشراء التلقائي) أو فشل: يُرسله المالك بنفسه */}
+      {orderPaid && item.product?.delivery === 'AUTO_PROVIDER' && item.status === 'PENDING' && (
+        <p className="mt-3 text-sm text-muted">
+          لم يبدأ الشراء من المورّد بعد. إن بقي هكذا أكثر من دقيقة (مثل طلب دُفع قبل تفعيل الشراء التلقائي) اضغط الزر.
+        </p>
+      )}
+      {orderPaid && item.product?.delivery === 'AUTO_PROVIDER' && ['PENDING', 'FAILED'].includes(item.status) && (
+        <button
+          onClick={() => setAskSupplier(true)}
+          disabled={busy}
+          className="mt-3 w-full rounded-xl bg-teal py-3 text-sm font-bold text-white transition hover:bg-teal-deep disabled:opacity-60"
+        >
+          {busy ? 'جارٍ…' : item.status === 'FAILED' ? 'أعد الشراء من المورّد' : 'اشترِ من المورّد الآن'}
+        </button>
+      )}
+      {askSupplier && (
+        <ConfirmDialog
+          title="الشراء من المورّد الآن؟"
+          body={
+            <>
+              سيشتري المتجر «{item.productNameAr}» ×{item.quantity} من المورّد برصيدك عنده، بالبيانات التي كتبها الزبون أعلاه،
+              ثم يسلّمه له تلقائيًا. تأكد أولًا أن البيانات صحيحة. إذا ارتفع سعر المورّد عن الحد المسموح أو بلغت حد الصرف اليومي لن
+              يُشترى شيء.
+            </>
+          }
+          confirmLabel="اشترِ الآن"
+          busy={busy}
+          onConfirm={() => {
+            setAskSupplier(false);
+            onSupplier();
+          }}
+          onCancel={() => setAskSupplier(false)}
+        />
       )}
 
       {item.results.length > 0 && (
