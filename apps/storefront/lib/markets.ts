@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { request } from './api';
-import { OTHER_REGION, REGIONS } from './regions';
+import { OTHER_REGION, REGIONS, setServedMarkets } from './regions';
 
 /**
  * The countries the shop serves, as the owner set them in the dashboard
@@ -45,7 +45,11 @@ const rules = new Map<string, Promise<MarketRule[]>>();
 export function loadMarkets(): Promise<Market[]> {
   if (!markets) {
     markets = request<Market[]>('/markets').then(
-      (list) => (Array.isArray(list) && list.length ? list : FALLBACK_MARKETS),
+      (list) => {
+        if (!Array.isArray(list) || !list.length) return FALLBACK_MARKETS;
+        setServedMarkets(list); // الدول المفعّلة فقط في اختيار البلد والعملة
+        return list;
+      },
       () => {
         markets = null;
         return FALLBACK_MARKETS;

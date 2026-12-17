@@ -39,16 +39,18 @@ describe('UsersController', () => {
     expect(users.findOne).toHaveBeenCalledWith('u9');
   });
 
-  it('create() passes the dto and actor id', async () => {
+  const actor = { id: 'actor', email: null, roles: ['admin'], permissions: ['users.write'] };
+
+  it('create() passes the dto, actor id and the actor (for the role check)', async () => {
     const dto = { email: 'a@b.c' } as any;
-    await expect(controller.create(dto, 'actor')).resolves.toEqual({ id: 'new' });
-    expect(users.create).toHaveBeenCalledWith(dto, 'actor');
+    await expect(controller.create(dto, actor)).resolves.toEqual({ id: 'new' });
+    expect(users.create).toHaveBeenCalledWith(dto, 'actor', actor);
   });
 
-  it('update() passes id, dto, and actor id', async () => {
+  it('update() passes id, dto, actor id and the actor', async () => {
     const dto = { isActive: false } as any;
-    await controller.update('u1', dto, 'actor');
-    expect(users.adminUpdate).toHaveBeenCalledWith('u1', dto, 'actor');
+    await controller.update('u1', dto, actor);
+    expect(users.adminUpdate).toHaveBeenCalledWith('u1', dto, 'actor', actor);
   });
 
   it('setBlocked() passes id, dto, and actor id', async () => {

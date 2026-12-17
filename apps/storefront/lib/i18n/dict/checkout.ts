@@ -70,6 +70,8 @@ const dict: Dict = {
       'Le délai de paiement de cette commande est dépassé. Passez une nouvelle commande.',
     'راجع المتجر هذا التحويل مسبقًا.': 'La boutique a déjà examiné ce virement.',
     'أرفق صورة التحويل.': 'Joignez la capture du virement.',
+    'هذا الطلب بعملة لا نقبلها الآن. أنشئ طلبًا جديدًا من السلة.': 'Cette commande est dans une devise que nous n’acceptons plus. Créez une nouvelle commande depuis le panier.',
+    'نقبل الدفع الآن بعملة واحدة، فحدّثنا الأسعار بها. راجع الإجمالي ثم أكمل.': 'Nous n’acceptons qu’une devise pour le moment ; les prix ont été mis à jour. Vérifiez le total puis continuez.',
     'تعذّر تجهيز التحويل.': 'Impossible de préparer le virement.',
     'لم يكتمل الدفع بالبطاقة. يمكنك المحاولة مجددًا.':
       "Le paiement par carte n'a pas abouti. Vous pouvez réessayer.",
@@ -214,6 +216,8 @@ const dict: Dict = {
       'The payment time for this order has run out. Please place a new order.',
     'راجع المتجر هذا التحويل مسبقًا.': 'The shop has already reviewed this transfer.',
     'أرفق صورة التحويل.': 'Attach a picture of the transfer.',
+    'هذا الطلب بعملة لا نقبلها الآن. أنشئ طلبًا جديدًا من السلة.': 'This order is in a currency we no longer accept. Place a new order from your cart.',
+    'نقبل الدفع الآن بعملة واحدة، فحدّثنا الأسعار بها. راجع الإجمالي ثم أكمل.': 'We take one currency for now, so we updated the prices. Check the total, then continue.',
     'تعذّر تجهيز التحويل.': "Couldn't prepare the transfer.",
     'لم يكتمل الدفع بالبطاقة. يمكنك المحاولة مجددًا.':
       "The card payment wasn't completed. You can try again.",

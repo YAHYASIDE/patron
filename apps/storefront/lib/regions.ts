@@ -28,12 +28,73 @@ export const REGION_LABEL: Record<string, string> = {
   XX: 'دولة أخرى',
 };
 
+// ─── الدول التي فعّلها المالك (GET /markets) ───
+// قبل وصول الجواب، أو إن لم يجب الخادم، تبقى القائمة الثابتة أعلاه. بعد وصوله لا يُعرض
+// للزبون إلا الدول المفعّلة وعملاتها، وكل دولة أخرى تُعامل كدولة المتجر الأساسية.
+// الخادم يفرض القاعدة نفسها عند التسعير والدفع، فهذا للعرض فقط.
+
+export type ActiveRegion = { id: string; currencies: readonly string[] };
+
+let served: ActiveRegion[] | null = null;
+let servedVersion = 0;
+const servedListeners = new Set<() => void>();
+
+/** يُستدعى من lib/markets.ts حين يجيب الخادم بقائمة الدول المفعّلة. */
+export function setServedMarkets(list: { code: string; currency: string; currencies?: string[] }[]) {
+  const next = list
+    .filter((m) => /^[A-Z]{2}$/.test(m.code) && !!m.currency)
+    .map((m) => ({ id: m.code, currencies: [...new Set([m.currency, ...(m.currencies ?? [])])] }));
+  served = next.length ? next : null;
+  servedVersion += 1;
+  servedListeners.forEach((l) => l());
+}
+
+/** الدول التي يختار منها الزبون بلد الدفع. */
+export function activeRegions(): readonly ActiveRegion[] {
+  return served ?? REGIONS;
+}
+
+/** الدولة الأساسية بين المفعّلة: موريتانيا إن كانت منها. */
+function homeRegion(): ActiveRegion {
+  const list = activeRegions();
+  return list.find((r) => r.id === DEFAULT_REGION) ?? list[0] ?? REGIONS[0];
+}
+
+/** يعيد رسم المكوّنات حين تصل قائمة الدول المفعّلة. */
+export function useServedMarkets(): number {
+  return useSyncExternalStore(
+    (l) => {
+      servedListeners.add(l);
+      return () => servedListeners.delete(l);
+    },
+    () => servedVersion,
+    () => 0,
+  );
+}
+
+/** كل العملات التي يقبلها المتجر الآن. */
+export function servedCurrencies(): string[] {
+  return [...new Set(activeRegions().flatMap((r) => r.currencies))];
+}
+
+/** اسم الدولة كما في القائمة، أو اسمها العربي لدولة فعّلها المالك لاحقًا. */
+export function regionLabel(id: string): string {
+  return REGION_LABEL[id] ?? COUNTRIES.find((c) => c.iso === id)?.ar ?? id;
+}
+
 export function currenciesFor(region: string): readonly string[] {
-  return (REGIONS.find((r) => r.id === region) ?? REGIONS[REGIONS.length - 1]).currencies;
+  const list = activeRegions();
+  const found = list.find((r) => r.id === region);
+  if (found) return found.currencies;
+  return served ? homeRegion().currencies : REGIONS[REGIONS.length - 1].currencies;
 }
 
 /** The region a country belongs to: itself when it has its own methods, else "other". */
 export function regionOf(iso: string | null | undefined): string {
+  if (served) {
+    // دولة مجمّدة أو غير مخدومة: تدفع كدولة المتجر الأساسية وبعملتها
+    return iso && served.some((r) => r.id === iso) ? iso : homeRegion().id;
+  }
   if (!iso) return DEFAULT_REGION;
   return REGIONS.some((r) => r.id === iso) ? iso : OTHER_REGION;
 }
@@ -127,5 +188,6 @@ export function useCountry(me: Who): string | null {
 
 /** The region to price and pay in. */
 export function useRegion(me: Who): string {
+  useServedMarkets();
   return regionOf(useCountry(me));
 }

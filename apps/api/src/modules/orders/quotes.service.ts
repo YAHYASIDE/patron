@@ -7,6 +7,7 @@ import { ReferenceService } from '../../common/reference/reference.service';
 import { PricingService } from '../catalog/pricing.service';
 import { AvailabilityProduct, NO_SOURCES, hasDeliverySource, loadDeliverySources } from '../catalog/availability';
 import { ZERO, sum } from '../../common/money/money';
+import { currencyNotOffered, servedMarkets } from '../markets/served-markets';
 import { CreateQuoteDto, CreateQuoteItemDto } from './dto/order.dto';
 
 /** The shape `present()` reads; see the note on PresentableOrder. */
@@ -60,7 +61,12 @@ export class QuotesService {
     if (!user.phoneVerifiedAt) {
       throw new ForbiddenException({ message: 'Verify your WhatsApp number before ordering', error: 'PHONE_NOT_VERIFIED' });
     }
-    const currency = dto.currency ?? user.defaultCurrency;
+    // لا تُقبل إلا عملات الدول المفعّلة في «الدول والأسواق»، حتى لو أرسلها متصفح قديم.
+    const served = await servedMarkets(this.prisma);
+    const wanted = dto.currency?.toUpperCase();
+    if (served && wanted && !served.currencies.has(wanted)) throw currencyNotOffered(wanted, served);
+    const fallback = served && !served.currencies.has(user.defaultCurrency) ? served.defaultCurrency : user.defaultCurrency;
+    const currency = wanted ?? fallback;
     const currencyRow = await this.pricing.assertSupported(currency);
 
     const priced = await Promise.all(dto.items.map((item) => this.priceItem(item, currency)));

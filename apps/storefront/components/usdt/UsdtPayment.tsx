@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { shop } from '@/lib/api';
 import { money } from '@/lib/format';
 import { compressImage } from '@/lib/image';
-import { REGIONS, REGION_LABEL, servesRegion, setRegion, useRegion } from '@/lib/regions';
+import { activeRegions, regionLabel, servesRegion, setRegion, useRegion } from '@/lib/regions';
 import { useMe } from '@/lib/session';
 import { useT, tNow } from '@/lib/i18n';
 import { usdt, usdtError, type UsdtOrder } from '@/lib/usdt';
@@ -132,7 +132,7 @@ export default function UsdtPayment({ order, onChange }: { order: UsdtOrder; onC
 
       <div className="surface-2 flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-sm">
         <span>
-          {t('تدفع من:')} <b>{t(REGION_LABEL[region])}</b>
+          {t('تدفع من:')} <b>{t(regionLabel(region))}</b>
         </span>
         <select
           value={region}
@@ -143,9 +143,9 @@ export default function UsdtPayment({ order, onChange }: { order: UsdtOrder; onC
           aria-label={t('بلد الدفع')}
           className="rounded-lg bg-transparent text-sm font-bold text-teal outline-none"
         >
-          {REGIONS.map((r) => (
+          {activeRegions().map((r) => (
             <option key={r.id} value={r.id}>
-              {t(REGION_LABEL[r.id])}
+              {t(regionLabel(r.id))}
             </option>
           ))}
         </select>

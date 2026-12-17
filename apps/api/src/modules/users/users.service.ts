@@ -17,6 +17,9 @@ const PUBLIC_FIELDS = {
 /** Orders that count as a sale (paid, being delivered, or done). */
 const SOLD = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'COMPLETED'] as const;
 
+/** ما يلزم من الموظف الذي يطلب التعديل. */
+type RoleActor = { roles: string[]; permissions: string[] };
+
 @Injectable()
 export class UsersService {
   constructor(private prisma: PrismaService, private crypto: CryptoService) {}
@@ -101,8 +104,30 @@ export class UsersService {
     return { ...rest, roles: roles.map((r) => r.role) };
   }
 
-  async create(dto: CreateUserDto, actorId: string) {
+  /**
+   * من يغيّر أدوار الحسابات: المالك (super_admin) أو من يملك roles.manage فقط.
+   * ولا يمنح دور super_admin إلا super_admin، ولا يغيّر أحد أدواره هو.
+   */
+  private async assertMayAssignRoles(roleIds: string[], actorId: string, actor: RoleActor | undefined, targetId?: string) {
+    const isOwner = !!actor?.roles.includes('super_admin');
+    if (!isOwner && !actor?.permissions.includes('roles.manage')) {
+      throw new ForbiddenException({ error: 'ROLES_FORBIDDEN', message: 'Only the owner can change roles' });
+    }
+    if (targetId && targetId === actorId) {
+      throw new ForbiddenException({ error: 'ROLES_FORBIDDEN', message: 'You cannot change your own roles' });
+    }
+    if (!isOwner && roleIds.length) {
+      const granted = await this.prisma.role.findMany({ where: { id: { in: roleIds } }, select: { name: true } });
+      if (granted.some((r) => r.name === 'super_admin')) {
+        throw new ForbiddenException({ error: 'ROLES_FORBIDDEN', message: 'Only the owner can grant the owner role' });
+      }
+    }
+  }
+
+  async create(dto: CreateUserDto, actorId: string, actor?: RoleActor) {
     const currency = dto.defaultCurrency ?? 'USD';
+    // حساب زبون عادي لا يحتاج صلاحية الأدوار؛ أي دور آخر يحتاجها
+    if (dto.roleIds?.length) await this.assertMayAssignRoles(dto.roleIds, actorId, actor);
     const roleIds = dto.roleIds?.length
       ? dto.roleIds
       : [(await this.prisma.role.findUniqueOrThrow({ where: { name: 'customer' } })).id];
@@ -138,14 +163,19 @@ export class UsersService {
     });
   }
 
-  async adminUpdate(id: string, dto: AdminUpdateUserDto, actorId: string) {
+  async adminUpdate(id: string, dto: AdminUpdateUserDto, actorId: string, actor?: RoleActor) {
     const before = await this.prisma.user.findFirst({
       where: { id, deletedAt: null },
-      select: { ...PUBLIC_FIELDS, roles: { select: { roleId: true } } },
+      select: { ...PUBLIC_FIELDS, roles: { select: { roleId: true, role: { select: { name: true } } } } },
     });
     if (!before) throw new NotFoundException('User not found');
+    // حساب المالك لا يعدّله إلا مالك (لا تعطيله ولا تغيير هاتفه أو بريده)
+    if (before.roles.some((r) => r.role.name === 'super_admin') && !actor?.roles.includes('super_admin')) {
+      throw new ForbiddenException({ error: 'OWNER_ACCOUNT', message: "Only the owner can edit the owner's account" });
+    }
 
     const { roleIds, ...scalars } = dto;
+    if (roleIds) await this.assertMayAssignRoles(roleIds, actorId, actor, id);
 
     return this.prisma.$transaction(async (tx) => {
       if (roleIds) {

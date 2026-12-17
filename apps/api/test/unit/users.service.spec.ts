@@ -9,6 +9,9 @@ describe('UsersService', () => {
   let service: UsersService;
 
   const ACTOR = 'actor-1';
+  // المالك وموظف إدارة عادي (يملك users.write فقط)
+  const OWNER = { roles: ['super_admin'], permissions: [] as string[] };
+  const STAFF = { roles: ['admin'], permissions: ['users.write', 'users.read'] };
 
   beforeEach(() => {
     tx = {
@@ -24,7 +27,7 @@ describe('UsersService', () => {
         findFirst: jest.fn(),
         update: jest.fn(),
       },
-      role: { findUniqueOrThrow: jest.fn() },
+      role: { findUniqueOrThrow: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
       order: { count: jest.fn(), groupBy: jest.fn().mockResolvedValue([]) },
       refreshToken: { updateMany: jest.fn().mockResolvedValue({}) },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
@@ -144,6 +147,7 @@ describe('UsersService', () => {
       const res = await service.create(
         { email: '  X@Y.Z ', phone: '123', fullName: '  Jane  ', password: 'pw', roleIds: ['r1', 'r2'] } as any,
         ACTOR,
+        OWNER,
       );
 
       expect(res).toBe(created);
@@ -191,10 +195,10 @@ describe('UsersService', () => {
 
   describe('adminUpdate', () => {
     it('remaps roles, updates scalars, and audits before/after', async () => {
-      prisma.user.findFirst.mockResolvedValue({ id: 'u1', email: 'a@b.c', roles: [{ roleId: 'old' }] });
+      prisma.user.findFirst.mockResolvedValue({ id: 'u1', email: 'a@b.c', roles: [{ roleId: 'old', role: { name: 'customer' } }] });
       tx.user.update.mockResolvedValue({ id: 'u1', email: 'a@b.c' });
 
-      const res = await service.adminUpdate('u1', { isActive: false, roleIds: ['r9'] } as any, ACTOR);
+      const res = await service.adminUpdate('u1', { isActive: false, roleIds: ['r9'] } as any, ACTOR, OWNER);
 
       expect(res).toEqual({ id: 'u1', email: 'a@b.c' });
       expect(tx.userRole.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
@@ -214,6 +218,54 @@ describe('UsersService', () => {
 
       expect(tx.userRole.deleteMany).not.toHaveBeenCalled();
       expect(tx.userRole.createMany).not.toHaveBeenCalled();
+    });
+
+    describe('roles: only the owner changes them (no self-escalation)', () => {
+      const customer = { id: 'u1', roles: [{ roleId: 'c', role: { name: 'customer' } }] };
+
+      it('refuses a staff member with users.write who changes roles, even their own', async () => {
+        prisma.user.findFirst.mockResolvedValue({ ...customer, id: ACTOR });
+        await expect(service.adminUpdate(ACTOR, { roleIds: ['admin', 'super'] } as any, ACTOR, STAFF)).rejects.toMatchObject({
+          response: { error: 'ROLES_FORBIDDEN' },
+        });
+        prisma.user.findFirst.mockResolvedValue(customer);
+        await expect(service.adminUpdate('u1', { roleIds: ['admin'] } as any, ACTOR, STAFF)).rejects.toMatchObject({
+          response: { error: 'ROLES_FORBIDDEN' },
+        });
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+      });
+
+      it('refuses granting the owner role to anyone not the owner, even with roles.manage', async () => {
+        prisma.user.findFirst.mockResolvedValue(customer);
+        prisma.role.findMany.mockResolvedValue([{ name: 'super_admin' }]);
+        const manager = { roles: ['admin'], permissions: ['roles.manage'] };
+        await expect(service.adminUpdate('u1', { roleIds: ['super'] } as any, ACTOR, manager)).rejects.toMatchObject({
+          response: { error: 'ROLES_FORBIDDEN' },
+        });
+      });
+
+      it("refuses changing one's own roles, even for the owner (no lock-out)", async () => {
+        prisma.user.findFirst.mockResolvedValue({ id: ACTOR, roles: [{ roleId: 's', role: { name: 'super_admin' } }] });
+        await expect(service.adminUpdate(ACTOR, { roleIds: ['c'] } as any, ACTOR, OWNER)).rejects.toMatchObject({
+          response: { error: 'ROLES_FORBIDDEN' },
+        });
+      });
+
+      it("keeps the owner's account out of staff hands (no disabling, no new phone)", async () => {
+        prisma.user.findFirst.mockResolvedValue({ id: 'owner', roles: [{ roleId: 's', role: { name: 'super_admin' } }] });
+        await expect(service.adminUpdate('owner', { isActive: false } as any, ACTOR, STAFF)).rejects.toMatchObject({
+          response: { error: 'OWNER_ACCOUNT' },
+        });
+      });
+
+      it('lets staff create a plain customer but not a staff account', async () => {
+        prisma.role.findUniqueOrThrow.mockResolvedValue({ id: 'customer-role' });
+        tx.user.create.mockResolvedValue({ id: 'n' });
+        await service.create({ email: 'a@b.c', fullName: 'A', password: 'pw' } as any, ACTOR, STAFF);
+        await expect(
+          service.create({ email: 'a@b.c', fullName: 'A', password: 'pw', roleIds: ['admin'] } as any, ACTOR, STAFF),
+        ).rejects.toMatchObject({ response: { error: 'ROLES_FORBIDDEN' } });
+      });
     });
 
     it('throws NotFound for an unknown user', async () => {

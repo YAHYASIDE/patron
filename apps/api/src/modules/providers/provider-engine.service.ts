@@ -247,6 +247,21 @@ export class ProviderEngine {
 
   private async deliver(itemId: string, providerId: string, outcome: Extract<FulfilOutcome, { status: 'DELIVERED' }>) {
     await this.prisma.$transaction(async (tx) => {
+      // شرطي: إن سلّم موظف البند يدويًا أثناء انتظار المورّد، لا يحصل الزبون على مجموعة أكواد ثانية
+      const { count } = await tx.orderItem.updateMany({
+        where: { id: itemId, status: 'PROCESSING' },
+        data: {
+          status: 'DELIVERED',
+          fulfilledByProviderId: providerId,
+          deliveredAt: new Date(),
+          lastError: null,
+        },
+      });
+      if (count === 0) {
+        // البند سُلّم أو أُلغي بطريق آخر: تبقى نتيجة المورّد في سجل الاستدعاءات للمراجعة
+        this.logger.error(`Item ${itemId} was no longer PROCESSING when ${outcome.providerRef} delivered; results not attached`);
+        return;
+      }
       await tx.orderResult.createMany({
         data: outcome.results.map((r) => ({
           orderItemId: itemId,
@@ -255,22 +270,14 @@ export class ProviderEngine {
           providerRef: outcome.providerRef,
         })),
       });
-      await tx.orderItem.update({
-        where: { id: itemId },
-        data: {
-          status: 'DELIVERED',
-          fulfilledByProviderId: providerId,
-          deliveredAt: new Date(),
-          lastError: null,
-        },
-      });
     });
   }
 
   private async fail(itemId: string, code: string, message: string): Promise<FulfilmentResult> {
     this.metrics.fulfilmentAttempts.inc({ result: 'failed' });
-    await this.prisma.orderItem.update({
-      where: { id: itemId },
+    // شرطي: لا يقلب فشلُ المورّد بندًا سلّمه موظف يدويًا إلى «فشل»
+    await this.prisma.orderItem.updateMany({
+      where: { id: itemId, status: { in: ['PENDING', 'PROCESSING'] } },
       data: { status: 'FAILED', lastError: `${code}: ${message}`.slice(0, 500) },
     });
     return { status: 'FAILED', error: message };

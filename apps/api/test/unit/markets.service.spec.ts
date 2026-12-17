@@ -68,6 +68,9 @@ function fakePrisma() {
         return Promise.resolve(row);
       }),
       update: jest.fn(({ where, data }: { where: Row; data: Row }) => Promise.resolve(Object.assign(db.countries.find((c) => c.code === where.code)!, data))),
+      // الدول المفعّلة غير الدولة المذكورة (where.code.not)
+      count: jest.fn(({ where }: { where: Row }) =>
+        Promise.resolve(db.countries.filter((c) => c.enabled === where.enabled && c.code !== where.code?.not).length)),
     },
     marketPaymentMethod: researched(db.methods, 'countryCode_key', ['countryCode', 'key']),
     productMarketRule: researched(db.rules, 'countryCode_scope_ref', ['countryCode', 'scope', 'ref']),
@@ -404,6 +407,16 @@ describe('MarketsService', () => {
       db.discoveries[0] = { id: 'd3', fingerprint: researchFingerprint('GN'), status: 'REJECTED', seenCount: 1, testResults: null };
       await service.create({ ...dto, code: 'GN' }, ACTOR.id!);
       expect(db.discoveries[0].testResults).toMatchObject({ reappeared: true });
+    });
+
+    it('refuses to freeze the last enabled country (that would open the shop to every currency)', async () => {
+      db.countries.forEach((c) => (c.enabled = c.code === 'MR'));
+      await expect(service.update('MR', { enabled: false }, ACTOR.id!)).rejects.toMatchObject({ response: { error: 'LAST_MARKET' } });
+      expect(db.countries.find((c) => c.code === 'MR')).toMatchObject({ enabled: true });
+      // مع دولة مفعّلة أخرى يُسمح بالتجميد
+      await service.update('SN', { enabled: true }, ACTOR.id!);
+      await service.update('MR', { enabled: false }, ACTOR.id!);
+      expect(db.countries.find((c) => c.code === 'MR')).toMatchObject({ enabled: false });
     });
 
     it('update keeps the paying currency first and audits enabling', async () => {

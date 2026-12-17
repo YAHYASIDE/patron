@@ -29,7 +29,7 @@ export default function MarketsPage() {
         <div className="min-w-0">
           <h1 className="text-2xl font-extrabold">الدول والأسواق</h1>
           <p className="mt-1 text-sm text-muted">
-            لكل دولة عملتها ولغاتها ووسائل دفعها. البحث يقترح، وأنت تقرّر. لا يُفعَّل شيء تلقائيًا.
+            لكل دولة عملتها ولغاتها ووسائل دفعها. البحث يقترح، وأنت تقرّر. لا يُفعَّل شيء تلقائيًا. لتجميد دولة أو إعادة تفعيلها افتح بطاقتها.
           </p>
         </div>
         {canManage && (
@@ -101,7 +101,7 @@ function CountryCard({ c }: { c: MarketRow }) {
             )}
           </div>
         </div>
-        {c.enabled ? <Chip label="مفعّلة" cls="bg-ok/12 text-ok" /> : <Chip label="متوقفة" cls="bg-ink-400/15 text-muted" />}
+        {c.enabled ? <Chip label="مفعّلة" cls="bg-ok/12 text-ok" /> : <Chip label="مجمّدة" cls="bg-ink-400/15 text-muted" />}
       </div>
 
       <div className="grid grid-cols-3 gap-2 text-center">
@@ -236,7 +236,7 @@ function AddCountry({
     <Sheet title="إضافة دولة" onClose={onClose}>
       <form onSubmit={save} className="flex flex-col gap-3.5">
         <p className="rounded-xl bg-teal/10 px-3 py-2 text-xs font-semibold text-teal">
-          تُضاف الدولة <b>متوقفة</b>: لا يراها الزبائن حتى تفعّلها، ويبدأ البحث عن وسائل الدفع فيها لتراجعها.
+          تُضاف الدولة <b>مجمّدة</b>: لا يراها الزبائن حتى تفعّلها، ويبدأ البحث عن وسائل الدفع فيها لتراجعها.
         </p>
         <div className="grid grid-cols-2 gap-3">
           <Field label="رمز الدولة (ISO)">
@@ -299,7 +299,7 @@ function AddCountry({
           disabled={busy}
           className="min-h-11 rounded-xl bg-teal px-5 text-sm font-bold text-white transition hover:bg-teal-deep disabled:opacity-60"
         >
-          {busy ? 'جارٍ الإضافة…' : 'إضافة الدولة (متوقفة)'}
+          {busy ? 'جارٍ الإضافة…' : 'إضافة الدولة (مجمّدة)'}
         </button>
       </form>
     </Sheet>

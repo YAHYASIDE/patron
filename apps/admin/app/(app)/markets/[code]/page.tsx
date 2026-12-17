@@ -106,9 +106,9 @@ function Header({ c, canManage, onChanged }: { c: MarketCountry; canManage: bool
         </div>
         <div className="flex w-full items-center justify-between gap-3 sm:w-auto sm:flex-col sm:items-end">
           {c.enabled ? (
-            <Chip label="مفعّلة: تظهر في المتجر" cls="bg-ok/12 text-ok" />
+            <Chip label="مفعّلة: تبيع وتقبل عملتها" cls="bg-ok/12 text-ok" />
           ) : (
-            <Chip label="متوقفة: لا تظهر في المتجر" cls="bg-ink-400/15 text-muted" />
+            <Chip label="مجمّدة: لا بيع ولا دفع بعملتها" cls="bg-ink-400/15 text-muted" />
           )}
           {canManage && (
             <button
@@ -123,7 +123,7 @@ function Header({ c, canManage, onChanged }: { c: MarketCountry; canManage: bool
                 (c.enabled ? 'border border-[rgb(var(--line))] hover:border-bad hover:text-bad' : 'bg-teal text-white hover:bg-teal-deep')
               }
             >
-              {c.enabled ? 'إيقاف الدولة' : 'تفعيل الدولة'}
+              {c.enabled ? 'تجميد الدولة' : 'إعادة التفعيل'}
             </button>
           )}
         </div>
@@ -144,10 +144,13 @@ function Header({ c, canManage, onChanged }: { c: MarketCountry; canManage: bool
 
       {asking && (
         <ConfirmDialog
-          title={c.enabled ? `إيقاف ${c.nameAr}؟` : `تفعيل ${c.nameAr}؟`}
+          title={c.enabled ? `تجميد ${c.nameAr}؟` : `إعادة تفعيل ${c.nameAr}؟`}
           body={
             c.enabled ? (
-              <>تختفي {c.nameAr} من قائمة الدول في المتجر. الطلبات السابقة لا تتأثر.</>
+              <>
+                تختفي {c.nameAr} من المتجر، ويرفض الخادم أي سعر أو دفع جديد بعملة لا تستعملها دولة مفعّلة أخرى، وتختفي
+                وسائل دفعها. الطلبات السابقة وحساباتها لا تُحذف، وتعيدها بزر «إعادة التفعيل».
+              </>
             ) : (
               <>
                 تظهر {c.nameAr} في قائمة الدول في المتجر بعملتها ({c.currency}) ولغاتها. وسائل الدفع لا تظهر إلا
@@ -155,7 +158,7 @@ function Header({ c, canManage, onChanged }: { c: MarketCountry; canManage: bool
               </>
             )
           }
-          confirmLabel={c.enabled ? 'نعم، إيقاف' : 'نعم، تفعيل'}
+          confirmLabel={c.enabled ? 'نعم، جمّدها' : 'نعم، أعد التفعيل'}
           tone={c.enabled ? 'bad' : 'teal'}
           busy={busy}
           error={error}

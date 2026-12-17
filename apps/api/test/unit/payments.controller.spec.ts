@@ -24,9 +24,9 @@ describe('PaymentsController', () => {
     expect(res).toEqual({ paymentId: 'pay1', status: 'REQUIRES_ACTION' });
   });
 
-  it('confirms a payment by id', async () => {
-    const res = await controller.confirm('pay1');
-    expect(payments.confirm).toHaveBeenCalledWith('pay1');
+  it("confirms a payment by id, for the signed-in customer's own payments", async () => {
+    const res = await controller.confirm('pay1', 'usr1');
+    expect(payments.confirm).toHaveBeenCalledWith('pay1', 'usr1');
     expect(res).toEqual({ status: 'CAPTURED' });
   });
 });

@@ -21,7 +21,11 @@ export class PermissionsGuard implements CanActivate {
     if (user.roles.includes('super_admin')) return true;
 
     const missing = required.filter((p) => !user.permissions.includes(p));
-    if (missing.length) throw new ForbiddenException(`Missing permission(s): ${missing.join(', ')}`);
+    if (missing.length) {
+      // أسماء الصلاحيات تفيد الموظف فقط؛ الزبون يرى رسالة عامة
+      const staff = user.roles.some((r) => r !== 'customer');
+      throw new ForbiddenException(staff ? `Missing permission(s): ${missing.join(', ')}` : 'You do not have access to this');
+    }
     return true;
   }
 }

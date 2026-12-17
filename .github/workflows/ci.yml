@@ -372,6 +372,15 @@ jobs:
         working-directory: apps/api
         run: npm ci && npm audit --audit-level=moderate
 
+      - name: Dependency audit (admin, storefront, root — production only)
+        # لكل واجهة ملف قفل خاص تُبنى منه صورتها؛ يكفي فحص الملف دون تثبيت.
+        run: |
+          for dir in apps/admin apps/storefront .; do
+            echo "::group::npm audit $dir"
+            (cd "$dir" && npm audit --omit=dev --audit-level=high --package-lock-only)
+            echo "::endgroup::"
+          done
+
       - name: Secret scan
         uses: gitleaks/gitleaks-action@v2
         env:

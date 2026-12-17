@@ -5,6 +5,7 @@ import { ApiError, me as meApi } from '@/lib/api';
 import type { Me } from '@/lib/types';
 import { COUNTRIES } from '@/lib/countries';
 import { CURRENCIES, getCurrency, setCurrency, useCurrency } from '@/lib/currency';
+import { servedCurrencies, useServedMarkets } from '@/lib/regions';
 import { refreshMe } from '@/lib/session';
 import { setCountry as setShopCountry } from '@/lib/regions';
 import { LANGS, setLang, useLang, useT, tNow, type Lang } from '@/lib/i18n';
@@ -29,6 +30,9 @@ export default function ProfileForm({ me, onSaved }: { me: Me; onSaved?: () => v
   const [city, setCity] = useState(me.city ?? '');
   const [locale, setLocale] = useState<Lang>(lang);
   const [currency, setCur] = useState(shownCurrency);
+  useServedMarkets();
+  // عملات الدول المفعّلة فقط
+  const offered = servedCurrencies();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -106,7 +110,7 @@ export default function ProfileForm({ me, onSaved }: { me: Me; onSaved?: () => v
         <label className="block min-w-0">
           <span className="text-sm font-semibold">{t('العملة')}</span>
           <select value={currency} onChange={(e) => setCur(e.target.value)} className={field}>
-            {CURRENCIES.map((c) => (
+            {CURRENCIES.filter((c) => offered.includes(c.code) || c.code === currency).map((c) => (
               <option key={c.code} value={c.code}>
                 {t(c.label) === c.code ? c.code : `${t(c.label)} (${c.code})`}
               </option>

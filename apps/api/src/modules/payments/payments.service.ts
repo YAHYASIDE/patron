@@ -16,6 +16,7 @@ import { UploadsService, IncomingFile } from '../uploads/uploads.service';
 import { ManualAccountsDto, SubmitTransferDto } from './dto/payment.dto';
 import { writeInAppNotification } from '../notifications/in-app';
 import { WalletService } from '../wallet/wallet.service';
+import { currencyNotOffered, servedMarkets } from '../markets/served-markets';
 import { reportServerError } from '../../common/filters/server-error-sink';
 import { StaffEventsService } from '../staff-notifications/staff-events.service';
 
@@ -56,6 +57,9 @@ export class PaymentsService {
     if (!order) throw new NotFoundException('Order not found');
     if (order.userId !== userId) throw new BadRequestException('This order belongs to another account');
     if (order.status !== 'PENDING_PAYMENT') throw new BadRequestException('This order is not awaiting payment');
+    // طلب سُعّر بعملة دولة جُمّدت لا يُدفع؛ يعيد الزبون الطلب بعملة دولة مفعّلة.
+    const served = await servedMarkets(this.prisma);
+    if (served && !served.currencies.has(order.currency)) throw currencyNotOffered(order.currency, served);
 
     if (gatewayCode === 'WALLET') return this.payFromWallet(orderId, userId);
 
@@ -196,8 +200,10 @@ export class PaymentsService {
    * Confirm with the gateway directly. The client telling us it paid is not
    * evidence; only the gateway's own answer moves an order to PAID.
    */
-  async confirm(paymentId: string) {
+  async confirm(paymentId: string, userId?: string) {
     const payment = await this.prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
+    // الزبون يؤكد دفعاته هو فقط
+    if (userId && payment.userId !== userId) throw new NotFoundException('Payment not found');
     if (payment.status === PaymentStatus.CAPTURED) return { status: 'CAPTURED' as const };
     if (!payment.gatewayRef) throw new BadRequestException('This payment was never submitted to a gateway');
 
@@ -364,8 +370,11 @@ export class PaymentsService {
   async manualInstructions(all = false): Promise<{ accounts: ManualAccount[]; note: string | null }> {
     const note = await this.prisma.systemSetting.findUnique({ where: { key: MANUAL_NOTE_KEY } });
     const accounts = await this.manual.accounts();
+    // للزبائن: حسابات الدول المفعّلة فقط (أو التي تخدم كل الدول)
+    const served = all ? null : await servedMarkets(this.prisma);
+    const inServedCountry = (a: ManualAccount) => !served || !a.countries.length || a.countries.some((c) => served.codes.has(c));
     return {
-      accounts: all ? accounts : accounts.filter(isUsable),
+      accounts: all ? accounts : accounts.filter((a) => isUsable(a) && inServedCountry(a)),
       note: typeof note?.value === 'string' ? note.value : null,
     };
   }

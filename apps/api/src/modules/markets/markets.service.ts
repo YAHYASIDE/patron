@@ -273,6 +273,16 @@ export class MarketsService {
         currencies: unique([currency, ...(dto.currencies ?? before.currencies)]),
       }),
     };
+    // تجميد آخر دولة مفعّلة يفتح المتجر لكل العملات (لا قائمة دول تحدّها)، فيُمنع.
+    if (dto.enabled === false && before.enabled) {
+      const others = await this.prisma.marketCountry.count({ where: { enabled: true, code: { not: before.code } } });
+      if (others === 0) {
+        throw new BadRequestException({
+          error: 'LAST_MARKET',
+          message: 'فعّل دولة أخرى أولًا: لا يمكن تجميد آخر دولة مفعّلة.',
+        });
+      }
+    }
     const action = dto.enabled === undefined || dto.enabled === before.enabled
       ? 'markets.country.update'
       : dto.enabled ? 'markets.country.enable' : 'markets.country.disable';
