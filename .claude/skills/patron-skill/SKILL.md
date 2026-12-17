@@ -120,6 +120,38 @@ link's `providerCost`, a daily limit per supplier (counted from provider_calls),
 and a timeout on create-order is looked up by the same transactionId — never a
 second purchase. Test offer 999 proves the token without real stock.
 
+**Supplier automation (Dec 2026, owner's rules):**
+- A paid AUTO_PROVIDER item is bought after payment approval. Accepted-but-pending
+  supplier orders are polled every minute (`JOBS.POLL_PENDING`).
+- «أظهر وفعّل» (`activateAvailable`): a supplier price above `providerCost`
+  or above our price **raises our selling price** (never lowers it) to cost
+  +10% after discount, and fixed MRU prices to the same floor. It sets
+  `providerCost` = cost +3% and then activates. A jump of more than 3× our
+  price is left as `price_rose` for the owner (`raisedPrices` in
+  `gamesdrop-activation.ts`).
+- Daily price watch (`PriceWatchService`, maintenance job `price-watch`
+  05:43 UTC; settings `supplier.price_watch` {enabled, minMarginPercent=5};
+  last run `supplier.price_watch.last_run`):
+  - a price rise → notice `supplier.price_rose`; our price is NOT changed;
+  - margin below the minimum → the product is hidden with
+    `metadata.autoFrozen` and an URGENT `supplier.product_frozen` notice;
+  - price above `providerCost` with the margin still fine → only
+    `providerCost` is raised.
+  - Activation clears the freeze.
+- Catalog census (`supplier.catalog_census`, once after boot), 17 Dec 2026:
+  - GamesDrop lists ~98.5k offers;
+  - ~22k are sellable in MR and not ours: ~18k Steam/PC keys, ~4k cards
+    (many payment, crypto or adult vouchers), 23 top-ups.
+- `CatalogImportService` adds only `Top Up` + `Gift Cards`:
+  - `EXCLUDED` covers adult, payment/money-transfer and crypto vouchers;
+  - products are visible and AUTO_PROVIDER, priced at cost +10%;
+  - batches of 500, at most 30 per supplier product;
+  - the first batch runs once after deploy (marker `supplier.catalog_import`),
+    later batches from the button in «المورّدون».
+  - New supplier products get a game `gd-<productId>`.
+  - Never add PC keys or the excluded groups without the owner's explicit
+    decision.
+
 **Known gap:** the older HTTP adapters (fazercards, foxreload) are unverified,
 mapped to game top-ups. There is **no CODE_POOL auto-dispenser** yet, so a
 CODE_POOL purchase currently ends unfulfilled (`no_provider`). This is a
