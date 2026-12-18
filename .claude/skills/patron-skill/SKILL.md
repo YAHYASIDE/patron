@@ -224,6 +224,23 @@ second purchase. Test offer 999 proves the token without real stock.
   same country or wide area; GamesDrop cost = `costPrice`, else `providerCost`). Log prefixes
   `reloadly airtime|mauritania|operators|giftcards|visa|compare|census`. Sandbox prices may be fake
   (`sandbox` flag in the result).
+- International airtime (`IntlAirtimeService`, 18 Dec 2026, owner: «أضف كل أنواع الرصيد، واترك رصيد موريتانيا»):
+  - category `intl-airtime` «رصيد الهاتف للدول», every Reloadly operator except MR (TOP-MATTEL-* etc. untouched);
+  - plan in `intl-airtime.ts` (pure): FIXED local → one product per amount, FIXED sender-only → SKU
+    `AIR-<op>-USD<amt>` / providerSku `<op>:usd:<amt>` (adapter sends `useLocalAmount:false`), RANGE → nice
+    ladder ≈ $1–50 in local money, added once per operator (`ladder`, fx drift must not add SKUs daily);
+    sell = cost ×1.10, providerCost = `maxCost`; `maxPerOrder` 1; PIN = GIFT_CARD without phone, others
+    GAME_TOPUP with game `air-<iso>` (phone input, regex from Reloadly `/countries` callingCodes);
+  - metadata `cardBrand` = country, `area` = operator (`OP<id>`), so `card-brands` endpoints group them;
+  - job `intl-airtime` 04:13 + 15 min after boot (marker `supplier.intl_airtime`, 20 h gap), pages of 200
+    operators; never recreates a SKU (deleted included); price rule `airtimePriceRule` (rise → raise all
+    prices by the same factor, ≥10% margin; `metadata.priceLocked` → no change, stop only when cost ≥ sell
+    with `airtimeStopped`; drop → notice only); amounts no longer offered → `airtimeGone`;
+  - gate `intl-airtime-gate` every 30 min: visible only when Reloadly is active, healthy and balance ≥ 10 USD,
+    else `metadata.airtimeHeld` + ONE notice (`supplier.intl_airtime.held_notice`); owner-hidden products
+    (inactive with none of our flags) are never shown;
+  - store `/airtime` (`components/AirtimeSection.tsx`: country → operator → phone + amount), section `airtime`
+    in `lib/bulk.ts`. Backups skip these products unless referenced.
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another
