@@ -79,6 +79,8 @@ export type Product = {
   delivery: string;
   nameAr: string;
   nameEn: string;
+  /** الاسم العربي كما جاء من الخادم: يحفظه localizeProduct قبل أن يضع الاسم الإنجليزي في nameAr للعرض. */
+  sourceNameAr?: string;
   description?: string | null;
   imageUrl?: string | null;
   categoryId?: string | null;

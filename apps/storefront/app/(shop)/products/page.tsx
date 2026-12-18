@@ -52,7 +52,9 @@ function ProductsInner() {
   const lang = useLang();
   const params = useSearchParams();
   const router = useRouter();
-  const sectionId = params.get('s');
+  // قسم غير معروف في الرابط (?s=…) يُعامل كأن لا قسم: كل المنتجات
+  const requested = params.get('s');
+  const sectionId = SECTIONS.some((x) => x.id === requested) ? requested : null;
   const [search, setSearch] = useState(params.get('q') ?? '');
   const currency = useCurrency();
   const [sort, setSort] = useState<SortId>('best');
@@ -165,7 +167,9 @@ function ProductsInner() {
               ? t('لا توجد عروض في هذا القسم الآن.')
               : search.trim()
                 ? t('لا نتائج لـ «{search}»', { search: isolate(search.trim()) })
-                : t('لا يوجد ما يطابق «{search}». جرّب اسمًا آخر أو اختر قسمًا.', { search })}
+                : sectionId
+                  ? t('لا توجد منتجات في هذا القسم الآن.')
+                  : t('لا توجد منتجات متاحة بعد.')}
           </p>
           {search.trim() && (
             <p className="mt-1 text-sm text-muted">{t('تأكد من الكتابة أو جرّب اسمًا أقصر، بالعربية أو الإنجليزية.')}</p>

@@ -38,10 +38,16 @@ function localizeProduct(p: Product): Product {
   if (getLang() === 'ar') return p;
   return {
     ...p,
+    sourceNameAr: p.nameAr,
     nameAr: p.nameEn || p.nameAr,
     category: p.category && { ...p.category, nameAr: p.category.nameEn || p.category.nameAr },
     game: p.game && { ...p.game, nameAr: p.game.nameEn || p.game.nameAr },
   };
+}
+
+/** الاسم العربي الأصلي للمنتج حتى بعد استبداله بالاسم الإنجليزي للعرض (ما يُحفظ في السلّة). */
+export function arabicName(p: Product): string {
+  return p.sourceNameAr || p.nameAr || p.nameEn;
 }
 
 /**

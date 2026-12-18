@@ -1,6 +1,6 @@
 'use client';
 
-import { catalog } from './api';
+import { arabicName, catalog } from './api';
 import { cart } from './cart';
 import { getLang } from './i18n';
 import type { Order } from './types';
@@ -37,7 +37,7 @@ export async function reorder(
     cart.add({
       productId: product.id,
       sku: product.sku,
-      nameAr: product.nameAr || product.nameEn,
+      nameAr: arabicName(product),
       nameEn: product.nameEn || product.nameAr,
       imageUrl: product.imageUrl,
       unitPrice: product.sellPrice,

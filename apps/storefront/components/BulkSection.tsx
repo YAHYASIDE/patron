@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { catalog, type Area, type BrandAreas, type CardBrand } from '@/lib/api';
-import { bulkSection, type BulkSection } from '@/lib/bulk';
+import { bulkSection, countText, type BulkSection } from '@/lib/bulk';
 import { useCurrency } from '@/lib/currency';
 import { money } from '@/lib/format';
 import { useLang, useT } from '@/lib/i18n';
@@ -58,7 +58,7 @@ function AreaCard({ a, href, section }: { a: Area; href: string; section: BulkSe
         <span className="block truncate text-sm font-bold">
           <bdi>{a.nameAr}</bdi>
         </span>
-        <span className="block text-xs text-muted">{a.count === 1 ? t(section.countOne) : t(section.countMany, { n: a.count })}</span>
+        <span className="block text-xs text-muted">{t(countText(section, a.count), { n: a.count })}</span>
       </span>
     </Link>
   );
@@ -142,7 +142,7 @@ function BrandCard({ b, section }: { b: CardBrand; section: BulkSection }) {
         <div className="line-clamp-2 text-[13px] font-bold leading-[1.25] [overflow-wrap:anywhere] sm:text-sm">
           <bdi>{b.nameAr}</bdi>
         </div>
-        <div className="mt-1 text-xs text-muted">{b.count === 1 ? t(section.countOne) : t(section.countMany, { n: b.count })}</div>
+        <div className="mt-1 text-xs text-muted">{t(countText(section, b.count), { n: b.count })}</div>
       </div>
     </Link>
   );

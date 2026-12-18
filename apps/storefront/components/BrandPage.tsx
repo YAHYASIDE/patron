@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { notFound } from 'next/navigation';
 import { ApiError, catalog } from '@/lib/api';
 import { groupBrands, useCatalog, type Brand } from '@/lib/brands';
 import { bulkOf } from '@/lib/bulk';
@@ -81,6 +82,7 @@ function useSingleProduct(ref: string | undefined, currency: string, enabled: bo
  * Loads the catalog and shows one brand: by its key (/brands/gc-apple-us), or
  * the brand of a product id or SKU with that denomination selected (/products/:id).
  * منتج غير موجود في الكتالوج المحمَّل (مفتاح لعبة، بطاقة دولة أخرى) يُجلب وحده ويُعرض علامةً من منتج واحد.
+ * رابط المنتج يجلب المنتج وحده مع الكتالوج لا بعده: منتج قسم كبير يظهر فور وصوله دون انتظار الكتالوج كله.
  */
 export default function BrandPage({ brandKey, productRef }: { brandKey?: string; productRef?: string }) {
   const t = useT();
@@ -91,19 +93,23 @@ export default function BrandPage({ brandKey, productRef }: { brandKey?: string;
   const product = productRef ? products?.find((p) => p.id === productRef || p.sku === productRef) : undefined;
   const catalogBrand = brands.find((b) => (product ? b.products.includes(product) : b.key === brandKey));
 
-  // بعد تحميل الكتالوج فقط، وحين لا يكون المنتج فيه
-  const needSingle = !!productRef && !!products && !product;
-  const { single, retry } = useSingleProduct(productRef, currency, needSingle);
+  // يُطلب مع الكتالوج: منتجات الأقسام الكبيرة ليست فيه أصلًا، فلا داعي لانتظاره
+  const { single, retry } = useSingleProduct(productRef, currency, !!productRef);
+  const singleBulk = !!bulkOf(single?.product?.category?.slug);
   const singleBrand = useMemo(() => {
     if (!single?.product) return undefined;
     const b = groupBrands([single.product])[0];
     // بطاقة مورّد بلا صورة: صورة قسمها البديلة بدل الحرف الأول
     return { ...b, image: b.image ?? bulkOf(b.categorySlug)?.fallbackImage ?? null };
   }, [single]);
-  const brand = catalogBrand ?? (needSingle ? singleBrand : undefined);
-  const singleError = needSingle ? (single?.error ?? null) : null;
+  // يُعرض المنتج وحده إن كان من قسم كبير، أو انتهى تحميل الكتالوج (أو فشل) ولم يكن فيه
+  const standaloneReady = !!single?.product && (singleBulk || (!loading && !product));
+  const brand = catalogBrand ?? (standaloneReady ? singleBrand : undefined);
 
-  if (loading || (needSingle && !single)) {
+  // الخادم لا يعرف هذا المنتج (404): صفحة «غير موجودة» بدل صفحة فارغة
+  if (productRef && single?.missing && !product) notFound();
+
+  if (!brand && (loading || (!!productRef && !single))) {
     return (
       <div className="mx-auto grid max-w-page gap-5 px-4 py-8 lg:grid-cols-[320px_1fr]">
         <div className="h-32 animate-pulse rounded-2xl bg-[rgb(var(--surface-2))] lg:h-96" />
@@ -115,14 +121,20 @@ export default function BrandPage({ brandKey, productRef }: { brandKey?: string;
     );
   }
 
-  const failure = error ?? singleError;
+  const failure = brand ? null : (error ?? (productRef ? (single?.error ?? null) : null));
   if (failure || !brand) {
     return (
       <div className="mx-auto max-w-page px-4 py-20 text-center">
         <p className="text-muted">{failure ?? t('هذا المنتج غير متاح حاليًا.')}</p>
         <div className="mt-4 flex justify-center gap-4">
           {failure && (
-            <button onClick={error ? reload : retry} className="font-bold text-teal hover:underline">
+            <button
+              onClick={() => {
+                if (error) reload();
+                if (productRef) retry();
+              }}
+              className="font-bold text-teal hover:underline"
+            >
               {t('إعادة المحاولة')}
             </button>
           )}
