@@ -185,6 +185,8 @@ export function authError(err: unknown): string {
       return tNow('اختر كلمة مرور مختلفة عن الحالية.');
     case 'PASSKEYS_NOT_CONFIGURED':
       return tNow('الدخول بالبصمة أو الوجه غير متاح حاليًا.');
+    case 'PASSKEY_VERIFY_FIRST':
+      return tNow('وثّق رقمك أولًا ثم أضف البصمة أو الوجه.');
     case 'PASSKEY_EXISTS':
       return tNow('هذا الجهاز مضاف بالفعل.');
     case 'PASSKEY_INVALID':
