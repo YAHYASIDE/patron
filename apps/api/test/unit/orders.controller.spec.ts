@@ -21,6 +21,7 @@ describe('Orders controllers', () => {
       findOneAdmin: jest.fn().mockResolvedValue({ id: 'o1' }),
       deliverManually: jest.fn().mockResolvedValue({ id: 'o1' }),
       deliverFromStock: jest.fn().mockResolvedValue(2),
+      closeSupplierOrder: jest.fn().mockResolvedValue({ id: 'o1' }),
     };
   });
 
@@ -92,6 +93,11 @@ describe('Orders controllers', () => {
     it('deliver-from-stock reports how many items went out, with the refreshed order', async () => {
       expect(await controller.deliverFromStock('o1', 'admin1')).toEqual({ delivered: 2, order: { id: 'o1' } });
       expect(orders.deliverFromStock).toHaveBeenCalledWith('o1', 'admin1');
+    });
+
+    it('close-supplier-order passes the item, the acting staff member and the note', async () => {
+      await controller.closeSupplierOrder('o1', 'i1', 'admin1', 'أكّد المورّد');
+      expect(orders.closeSupplierOrder).toHaveBeenCalledWith('o1', 'i1', 'admin1', 'أكّد المورّد');
     });
 
     it('cancel passes the supplied reason and actor', async () => {

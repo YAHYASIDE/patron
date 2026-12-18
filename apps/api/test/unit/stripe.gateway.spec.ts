@@ -163,6 +163,16 @@ describe('StripeGateway', () => {
       expect(init.body.get('metadata[reason]')).toBe('duplicate');
     });
 
+    it('sends our refund id as the Idempotency-Key, so a retried call never refunds twice', async () => {
+      mockFetch({ payment_intent: 'pi_1' });
+      mockFetch({ id: 're_1' });
+      await gateway.refund({ gatewayRef: 'cs_1', amount: new Prisma.Decimal('10'), currency: 'USD', reason: 'x', idempotencyKey: 'refund-1' });
+      const [, init] = (global.fetch as jest.Mock).mock.calls[1];
+      expect(init.headers['idempotency-key']).toBe('refund-1');
+      // قراءة الجلسة لا تحمل المفتاح
+      expect((global.fetch as jest.Mock).mock.calls[0][1].headers['idempotency-key']).toBeUndefined();
+    });
+
     it('refuses to refund a session that was never charged', async () => {
       mockFetch({ payment_intent: null });
       await expect(

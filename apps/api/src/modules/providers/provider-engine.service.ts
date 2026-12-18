@@ -1,18 +1,29 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { OrderItemStatus, Prisma } from '@prisma/client';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { OrderItemStatus, OrderStatus, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { ProviderRegistry } from './provider-registry.service';
 import { MetricsService } from '../../common/metrics/metrics.service';
 import { TracingService } from '../../common/tracing/tracing.service';
-import { FulfilOutcome } from './adapters/provider-adapter.interface';
+import {
+  FulfilOutcome, FulfilRequest, ProviderAdapter, ProviderCredentials, STAFF_CLOSED_CODE, UNCONFIRMED_REF_PREFIX,
+} from './adapters/provider-adapter.interface';
+import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
+const OPEN_PAID_STATUSES: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
 const PAID_ORDER: Prisma.OrderWhereInput = {
   paidAt: { not: null },
-  status: { in: ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'] },
+  status: { in: OPEN_PAID_STATUSES },
 };
+
+/** هامش يبقى بين ما دفعه الزبون في القطعة وما يُدفع للمورّد (سنت بعملة الأساس). */
+const SALE_MARGIN = new Prisma.Decimal('0.01');
+
+type EngineItem = Prisma.OrderItemGetPayload<{ include: { inputs: true; order: { select: { fxRate: true } } } }>;
+type SupplierLink = { providerId: string; providerSku: string; providerCost: Prisma.Decimal.Value };
+type Supplier = { adapter: ProviderAdapter; creds: ProviderCredentials; code: string };
 
 export interface FulfilmentResult {
   status: OrderItemStatus;
@@ -28,6 +39,9 @@ export interface FulfilmentResult {
  * A non-retryable failure (bad player ID, product discontinued) stops the walk
  * immediately — trying the next provider would just fail identically and burn
  * money on a second attempt.
+ *
+ * مهلة أو 5xx بعد إرسال طلب الشراء ليست فشلًا: ربما نفّذه المورّد، فيبقى البند «قيد المعالجة»
+ * ويحلّه الاستعلام الدوري عند المورّد نفسه بالمفتاح نفسه، ولا يُشترى من مورّد آخر.
  *
  * Every attempt is recorded in provider_calls before the result is applied, so
  * a crash mid-fulfilment leaves evidence rather than a silent gap.
@@ -48,11 +62,31 @@ export class ProviderEngine {
    * «إعادة المحاولة» من لوحة الإدارة: ترفض بوضوح طلبًا لم يُدفع أو اكتمل بدل أن تشتري له من المورّد.
    */
   async retry(orderItemId: string, forceProviderId?: string): Promise<FulfilmentResult & { orderId: string }> {
-    const paid = await this.prisma.orderItem.findFirst({ where: { id: orderItemId, order: { is: PAID_ORDER } }, select: { orderId: true } });
+    const paid = await this.prisma.orderItem.findFirst({
+      where: { id: orderItemId, order: { is: PAID_ORDER } },
+      select: { orderId: true, status: true },
+    });
     if (!paid) {
       const exists = await this.prisma.orderItem.count({ where: { id: orderItemId } });
       if (!exists) throw new NotFoundException('البند غير موجود');
       throw new BadRequestException({ error: 'ORDER_NOT_RETRYABLE', message: 'لا شراء من المورّد لهذا الطلب: إمّا لم يُدفع، أو اكتمل تسليمه، أو أُلغي أو استُرجع.' });
+    }
+    // بند عند المورّد الآن: لا تعود «إعادة المحاولة» بصمت «قيد المعالجة»
+    if (paid.status === 'PROCESSING') {
+      throw new ConflictException({
+        error: 'ITEM_IN_FLIGHT',
+        message: 'هذا البند عند المورّد ولم تُعرف نتيجته بعد. انتظر النتيجة، أو إن أكّد لك المورّد أنه لم ينفّذه فاضغط «المورّد أكّد عدم التنفيذ» ثم أعد الشراء أو استرجع المبلغ.',
+      });
+    }
+    if (paid.status !== 'PENDING' && paid.status !== 'FAILED') {
+      throw new BadRequestException({ error: 'ITEM_NOT_RETRYABLE', message: 'هذا البند سُلّم أو أُلغي أو استُرجع، فلا شراء له من المورّد.' });
+    }
+    const open = await this.openSupplierOrder(orderItemId);
+    if (open && forceProviderId && forceProviderId !== open.providerId) {
+      throw new BadRequestException({
+        error: 'SUPPLIER_ORDER_OPEN',
+        message: 'لدى مورّد آخر طلب لهذا البند لم يُعرف مصيره بعد: لا شراء من مورّد ثانٍ قبل حسمه.',
+      });
     }
     return { ...(await this.fulfilItem(orderItemId, forceProviderId)), orderId: paid.orderId };
   }
@@ -61,9 +95,12 @@ export class ProviderEngine {
     const item = await this.claim(orderItemId);
     if (!item) return { status: 'PROCESSING' }; // another worker owns it
 
-    const candidates = forceProviderId
+    // طلب سابق قَبِله مورّد ولم يُحسم: يُسأل المورّد نفسه بالمفتاح نفسه، ولا يُشترى من غيره
+    const open = await this.openSupplierOrder(item.id);
+    const onlyProviderId = open?.providerId ?? forceProviderId;
+    const candidates = onlyProviderId
       ? await this.prisma.productProvider.findMany({
-          where: { productId: item.productId, providerId: forceProviderId },
+          where: { productId: item.productId, providerId: onlyProviderId },
           include: { provider: true },
         })
       : await this.registry.candidatesFor(item.productId);
@@ -77,15 +114,25 @@ export class ProviderEngine {
     let previousProviderCode: string | undefined;
 
     for (const candidate of candidates) {
-      const { adapter, creds, code } = await this.registry.credentialsFor(candidate.providerId);
+      const supplier = await this.registry.credentialsFor(candidate.providerId);
+      const { adapter, creds, code } = supplier;
+      const cap = purchaseCap(item, candidate.providerCost);
+
+      // المورّد ذو السعر الثابت يأخذ التكلفة المتفق عليها: إن تجاوزت ما دفعه الزبون فلا شراء عنده.
+      // استئناف طلب مفتوح لا يُفحص: هو سؤال عن شراء قُبل سابقًا، لا شراء جديد.
+      if (!open && !adapter.quotesLivePrice && cap.saleCeiling !== undefined && cap.maxUnitCost < Number(candidate.providerCost)) {
+        lastError = `below_sale_price: ${code} cost ${Number(candidate.providerCost)} is above what the customer paid (${cap.saleCeiling} per unit)`;
+        previousProviderCode = code;
+        continue;
+      }
 
       // The owner's daily cap: once reached, this supplier buys nothing more today
       // and the item falls through to the next supplier or to manual delivery.
-      const cap = dailyLimit(creds.config);
-      if (cap !== null) {
+      const dayCap = dailyLimit(creds.config);
+      if (dayCap !== null && !open) {
         const spent = await this.spentToday(candidate.providerId);
-        if (spent + Number(candidate.providerCost) * item.quantity > cap) {
-          lastError = `daily_limit: ${code} reached its daily limit (${cap})`;
+        if (spent + cap.maxUnitCost * item.quantity > dayCap) {
+          lastError = `daily_limit: ${code} reached its daily limit (${dayCap})`;
           previousProviderCode = code;
           continue;
         }
@@ -96,85 +143,11 @@ export class ProviderEngine {
       if (previousProviderCode) {
         this.metrics.providerFailovers.inc({ from_provider: previousProviderCode, to_provider: code });
       }
-      const stopTimer = this.metrics.providerDuration.startTimer({ provider: code, operation: 'fulfil' });
 
-      // Stable across retries of the same attempt number so a timeout followed
-      // by a retry returns the provider's original order, not a second one.
-      const idempotencyKey = this.crypto.sha256(`${item.id}:${candidate.providerId}:${item.attemptCount}`).slice(0, 40);
-      const startedAt = Date.now();
-      let outcome: FulfilOutcome;
+      const key = open?.key ?? (await this.supplierKey(item.id, candidate.providerId));
+      const outcome = await this.submit(item, candidate, supplier, inputs, key);
 
-      try {
-        // The span an engineer actually wants when an order is stuck: one
-        // provider attempt, with enough attributes to answer "which provider,
-        // which SKU, which attempt" without opening the database.
-        outcome = await this.tracing.withSpan(
-          'provider.fulfil',
-          {
-            'patron.provider': code,
-            'patron.provider_sku': candidate.providerSku,
-            'patron.order_item_id': item.id,
-            'patron.attempt': item.attemptCount,
-            'patron.quantity': item.quantity,
-          },
-          async (span) => {
-            const result = await adapter.fulfil(
-              {
-                idempotencyKey,
-                providerSku: candidate.providerSku,
-                quantity: item.quantity,
-                inputs,
-                reference: item.id,
-                maxUnitCost: Number(candidate.providerCost),
-              },
-              creds,
-            );
-            span.setAttribute('patron.outcome', result.status);
-            if (result.status === 'FAILED') {
-              span.setAttribute('patron.error_code', result.errorCode);
-              span.setAttribute('patron.retryable', result.retryable);
-            }
-            return result;
-          },
-        );
-      } catch (err) {
-        outcome = {
-          status: 'FAILED',
-          errorCode: 'adapter_exception',
-          errorMessage: (err as Error).message,
-          retryable: true,
-          raw: null,
-        };
-      }
-
-      stopTimer();
-      this.metrics.providerCalls.inc({
-        provider: code,
-        operation: 'fulfil',
-        result: outcome.status.toLowerCase(),
-      });
-
-      await this.recordCall(item.id, candidate.providerId, idempotencyKey, {
-        sku: candidate.providerSku,
-        quantity: item.quantity,
-        // the agreed cost at the time of this purchase: today's spend is counted from it
-        maxUnitCost: Number(candidate.providerCost),
-        inputKeys: Object.keys(inputs), // values may be personal data — keys only
-      }, outcome, Date.now() - startedAt, item.attemptCount);
-
-      if (outcome.status === 'DELIVERED') {
-        await this.deliver(item.id, candidate.providerId, outcome);
-        this.metrics.fulfilmentAttempts.inc({ result: 'delivered' });
-        return { status: 'DELIVERED', providerId: candidate.providerId, providerRef: outcome.providerRef };
-      }
-
-      if (outcome.status === 'PENDING') {
-        await this.prisma.orderItem.update({
-          where: { id: item.id },
-          data: { fulfilledByProviderId: candidate.providerId, status: 'PROCESSING' },
-        });
-        return { status: 'PROCESSING', providerId: candidate.providerId, providerRef: outcome.providerRef };
-      }
+      if (outcome.status !== 'FAILED') return this.apply(item.id, candidate.providerId, outcome);
 
       lastError = `${outcome.errorCode}: ${outcome.errorMessage}`;
       previousProviderCode = code;
@@ -192,9 +165,15 @@ export class ProviderEngine {
   async pollItem(orderItemId: string): Promise<FulfilmentResult> {
     const item = await this.prisma.orderItem.findUniqueOrThrow({
       where: { id: orderItemId },
-      include: { providerCalls: { orderBy: { createdAt: 'desc' }, take: 1 } },
+      include: {
+        providerCalls: { orderBy: { createdAt: 'desc' }, take: 1 },
+        inputs: true,
+        order: { select: { fxRate: true } },
+      },
     });
-    if (!item.fulfilledByProviderId) return { status: item.status };
+    // لا سؤال ولا إعادة إرسال لبند حُسم (سُلّم أو فشل أو أُلغي)
+    if (!item.fulfilledByProviderId || item.status !== 'PROCESSING') return { status: item.status };
+    const providerId = item.fulfilledByProviderId;
 
     // Provider responses are stored as Json; each provider names its own
     // reference field, so narrow rather than cast to `any`.
@@ -205,20 +184,192 @@ export class ProviderEngine {
     const ref = body?.order_id ?? body?.txn_id;
     if (!ref) return { status: item.status };
 
-    const { adapter, creds } = await this.registry.credentialsFor(item.fulfilledByProviderId);
-    const outcome = await adapter.checkStatus(String(ref), creds);
+    const supplier = await this.registry.credentialsFor(providerId);
+    if (String(ref).startsWith(UNCONFIRMED_REF_PREFIX)) {
+      return this.replay(item, providerId, supplier, String(ref).slice(UNCONFIRMED_REF_PREFIX.length));
+    }
+
+    const outcome = await supplier.adapter.checkStatus(String(ref), supplier.creds);
 
     if (outcome.status === 'DELIVERED') {
-      await this.deliver(item.id, item.fulfilledByProviderId, outcome);
-      return { status: 'DELIVERED', providerId: item.fulfilledByProviderId };
+      await this.deliver(item.id, providerId, outcome);
+      return { status: 'DELIVERED', providerId };
     }
     if (outcome.status === 'FAILED') {
+      // يُسجَّل الحسم حتى لا تُعدّ «إعادة المحاولة» الطلبَ السابق مفتوحًا عند المورّد
+      await this.recordCall(item.id, providerId, null, { ref: String(ref) }, outcome, 0, item.attemptCount, 'status');
       return this.fail(item.id, outcome.errorCode, outcome.errorMessage);
     }
     return { status: 'PROCESSING' };
   }
 
+  /**
+   * طلب أُرسل ولم يُعرف مصيره (مهلة أو 5xx): يُسأل عنه المورّد نفسه بالمفتاح نفسه. المورّد الذي
+   * يبحث بالمفتاح (lookupByKey) يُسأل به فقط، فلا يُعاد التسعير ولا إنشاء الطلب. غيره يُعاد إليه
+   * الإرسال بالمفتاح نفسه، فيعيد طلبه الأصلي إن نفّذه، أو ينفّذه مرة واحدة إن لم يصله. لا مورّد آخر أبدًا.
+   */
+  private async replay(item: EngineItem, providerId: string, supplier: Supplier, idempotencyKey: string): Promise<FulfilmentResult> {
+    const link = await this.prisma.productProvider.findFirst({ where: { productId: item.productId, providerId } });
+    if (!link) return { status: 'PROCESSING' }; // حُذف الربط: يبقى البند للموظف ليحسمه مع المورّد
+
+    const byKey = !!supplier.adapter.lookupByKey;
+    let outcome = byKey
+      ? await this.lookup(supplier, idempotencyKey)
+      : await this.submit(item, link, supplier, this.decryptInputs(item.inputs), idempotencyKey, false);
+    // فشل قابل لإعادة المحاولة (خطأ نقل، 5xx، نفاد مؤقت، سعر تغيّر…) لا يثبت أن الطلب الأول لم يُنفَّذ:
+    // يبقى «غير مؤكد» حتى يحسمه المورّد أو الموظف، ولا يُعامل رفضًا
+    if (outcome.status === 'FAILED' && (outcome.retryable || outcome.errorCode === 'transport_error' || /^http_\d+$/.test(outcome.errorCode))) {
+      outcome = unconfirmed(idempotencyKey, outcome.errorMessage);
+    }
+    // لا جديد (المرجع غير المؤكد نفسه، أو لم يجد البحث بالمفتاح طلبًا معروفًا بعد): لا سطر سجلّ في كل دورة
+    const noNews = outcome.status === 'PENDING'
+      && (outcome.providerRef.startsWith(UNCONFIRMED_REF_PREFIX) || (byKey && outcome.providerRef.endsWith(idempotencyKey)));
+    if (noNews) {
+      return { status: 'PROCESSING' };
+    }
+    await this.recordSubmit(item, providerId, idempotencyKey, link, outcome);
+    if (outcome.status === 'FAILED') return this.fail(item.id, outcome.errorCode, outcome.errorMessage);
+    return this.apply(item.id, providerId, outcome);
+  }
+
   // ─────────────── internals ───────────────
+
+  /** سؤال المورّد بالمفتاح دون شراء؛ استثناء منه لا يثبت شيئًا فيبقى الطلب «غير مؤكد». */
+  private async lookup({ adapter, creds, code }: Supplier, idempotencyKey: string): Promise<FulfilOutcome> {
+    try {
+      const outcome = await adapter.lookupByKey?.(idempotencyKey, creds);
+      if (!outcome) return unconfirmed(idempotencyKey, 'lookup_unsupported');
+      this.metrics.providerCalls.inc({ provider: code, operation: 'status', result: outcome.status.toLowerCase() });
+      return outcome;
+    } catch (err) {
+      return unconfirmed(idempotencyKey, `lookup_exception: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * طلب شراء واحد عند مورّد واحد، مع التتبع والقياس. استثناء من المحوّل لا يُعرف معه
+   * هل وصل الطلب، فيُعامل «غير مؤكد» (قيد الانتظار) لا فشلًا يُنتقل بعده إلى مورّد آخر.
+   * يُسجَّل كل استدعاء في provider_calls إلا حين يطلب المستدعي تأجيل ذلك (record = false).
+   */
+  private async submit(
+    item: EngineItem,
+    link: SupplierLink,
+    { adapter, creds, code }: Supplier,
+    inputs: Record<string, string>,
+    idempotencyKey: string,
+    record = true,
+  ): Promise<FulfilOutcome> {
+    const cap = purchaseCap(item, link.providerCost);
+    const stopTimer = this.metrics.providerDuration.startTimer({ provider: code, operation: 'fulfil' });
+    const startedAt = Date.now();
+    let outcome: FulfilOutcome;
+
+    try {
+      // The span an engineer actually wants when an order is stuck: one
+      // provider attempt, with enough attributes to answer "which provider,
+      // which SKU, which attempt" without opening the database.
+      outcome = await this.tracing.withSpan(
+        'provider.fulfil',
+        {
+          'patron.provider': code,
+          'patron.provider_sku': link.providerSku,
+          'patron.order_item_id': item.id,
+          'patron.attempt': item.attemptCount,
+          'patron.quantity': item.quantity,
+        },
+        async (span) => {
+          const request: FulfilRequest = {
+            idempotencyKey,
+            providerSku: link.providerSku,
+            quantity: item.quantity,
+            inputs,
+            reference: item.id,
+            maxUnitCost: cap.maxUnitCost,
+            ...(cap.saleCeiling !== undefined && { saleCeiling: cap.saleCeiling }),
+          };
+          const result = await adapter.fulfil(request, creds);
+          span.setAttribute('patron.outcome', result.status);
+          if (result.status === 'FAILED') {
+            span.setAttribute('patron.error_code', result.errorCode);
+            span.setAttribute('patron.retryable', result.retryable);
+          }
+          return result;
+        },
+      );
+    } catch (err) {
+      outcome = unconfirmed(idempotencyKey, `adapter_exception: ${(err as Error).message}`);
+    }
+
+    stopTimer();
+    this.metrics.providerCalls.inc({ provider: code, operation: 'fulfil', result: outcome.status.toLowerCase() });
+    if (record) await this.recordSubmit(item, link.providerId, idempotencyKey, link, outcome, Date.now() - startedAt);
+    return outcome;
+  }
+
+  private recordSubmit(item: EngineItem, providerId: string, idempotencyKey: string, link: SupplierLink, outcome: FulfilOutcome, durationMs = 0) {
+    return this.recordCall(item.id, providerId, idempotencyKey, {
+      sku: link.providerSku,
+      quantity: item.quantity,
+      // the agreed cost at the time of this purchase (capped by what the customer paid):
+      // today's spend is counted from it
+      maxUnitCost: purchaseCap(item, link.providerCost).maxUnitCost,
+      idempotencyKey,
+      inputKeys: item.inputs.map((i) => i.fieldKey), // values may be personal data — keys only
+    }, outcome, durationMs, item.attemptCount);
+  }
+
+  /** نتيجة قبلها المورّد: تسليم، أو «قيد المعالجة» حتى يحسمها الاستعلام الدوري. */
+  private async apply(itemId: string, providerId: string, outcome: Exclude<FulfilOutcome, { status: 'FAILED' }>): Promise<FulfilmentResult> {
+    if (outcome.status === 'DELIVERED') {
+      await this.deliver(itemId, providerId, outcome);
+      this.metrics.fulfilmentAttempts.inc({ result: 'delivered' });
+      return { status: 'DELIVERED', providerId, providerRef: outcome.providerRef };
+    }
+    // شرطي: إن سلّم موظف البند يدويًا (أو أغلقه) أثناء انتظار المورّد، لا يُعاد إلى «قيد المعالجة»
+    await this.prisma.orderItem.updateMany({
+      where: { id: itemId, status: 'PROCESSING' },
+      data: { fulfilledByProviderId: providerId },
+    });
+    // مهلة أو 5xx: المورّد متعثّر، فلا يُرشَّح لطلبات جديدة حتى يتعافى
+    if (outcome.providerRef.startsWith(UNCONFIRMED_REF_PREFIX)) {
+      await this.prisma.provider.update({ where: { id: providerId }, data: { isHealthy: false } });
+    }
+    return { status: 'PROCESSING', providerId, providerRef: outcome.providerRef };
+  }
+
+  /**
+   * المورّد الذي قَبِل آخر طلب شراء لهذا البند ولم يُسجَّل بعده حسم (فشل صريح أو نتيجة استعلام).
+   * ما دام موجودًا فلا شراء من مورّد آخر.
+   */
+  private async openSupplierOrder(orderItemId: string): Promise<{ providerId: string; key: string | null } | null> {
+    const last = await this.prisma.providerCall.findFirst({
+      where: { orderItemId },
+      orderBy: { createdAt: 'desc' },
+      select: { providerId: true, endpoint: true, success: true, idempotencyKey: true, requestBody: true },
+    });
+    if (last?.endpoint !== 'fulfil' || !last.success) return null;
+    // المفتاح الذي أُرسل به ذلك الطلب، ليعيد المورّد الطلب نفسه (حتى للمفاتيح القديمة)
+    const sent = (last.requestBody as { idempotencyKey?: unknown } | null)?.idempotencyKey;
+    return { providerId: last.providerId, key: last.idempotencyKey ?? (typeof sent === 'string' ? sent : null) };
+  }
+
+  /**
+   * مفتاح عدم التكرار عند المورّد: من البند والمورّد فقط، فيبقى نفسه عبر إعادة المحاولات
+   * (اليدوية والآلية) فيعيد المورّد طلبه الأصلي بدل شراء ثانٍ. يتجدّد فقط بعد رفض صريح
+   * سجّله هذا المورّد لهذا البند، وإلا لأعاد المورّد الرفض المحفوظ إلى الأبد.
+   */
+  private async supplierKey(orderItemId: string, providerId: string): Promise<string> {
+    const refusals = await this.prisma.providerCall.count({
+      where: {
+        orderItemId,
+        providerId,
+        // رفض صريح من المورّد، أو إغلاق الموظف بعد أن أكّد المورّد عدم التنفيذ
+        OR: [{ endpoint: 'fulfil', success: false }, { endpoint: 'status', errorCode: STAFF_CLOSED_CODE }],
+      },
+    });
+    const seed = refusals ? `${orderItemId}:${providerId}:r${refusals}` : `${orderItemId}:${providerId}`;
+    return this.crypto.sha256(seed).slice(0, 40);
+  }
 
   /**
    * Spent at this supplier today (UTC), from the purchases themselves: the price
@@ -244,18 +395,29 @@ export class ProviderEngine {
    * Atomically take ownership. The conditional update is the concurrency
    * guard: two workers handed the same job can't both start fulfilment,
    * because only one update matches PENDING/FAILED.
+   *
+   * تحت قفل الطلب وبعد إعادة قراءة حالته: استرجاع كامل متزامن إمّا يسبق (فلا شراء) وإمّا
+   * ينتظر فيجد البند عند المورّد (ITEM_IN_FLIGHT)، فلا يُشترى من المورّد لطلب استُرجع ماله.
    */
   private async claim(orderItemId: string) {
-    const { count } = await this.prisma.orderItem.updateMany({
-      // لا شراء من المورّد لطلب لم يُدفع أو أُلغي أو استُرجع، حتى عبر «إعادة المحاولة» اليدوية
-      where: { id: orderItemId, status: { in: ['PENDING', 'FAILED'] }, order: { is: PAID_ORDER } },
-      data: { status: 'PROCESSING', attemptCount: { increment: 1 } },
+    const head = await this.prisma.orderItem.findUnique({ where: { id: orderItemId }, select: { orderId: true } });
+    if (!head) return null;
+    const count = await this.prisma.$transaction(async (tx) => {
+      await acquireLocks(tx, [{ rank: LockRank.ORDER, id: head.orderId }]);
+      const order = await tx.order.findUniqueOrThrow({ where: { id: head.orderId }, select: { status: true } });
+      if (!OPEN_PAID_STATUSES.includes(order.status)) return 0;
+      const claimed = await tx.orderItem.updateMany({
+        // لا شراء من المورّد لطلب لم يُدفع أو أُلغي أو استُرجع، حتى عبر «إعادة المحاولة» اليدوية
+        where: { id: orderItemId, status: { in: ['PENDING', 'FAILED'] }, order: { is: PAID_ORDER } },
+        data: { status: 'PROCESSING', attemptCount: { increment: 1 } },
+      });
+      return claimed.count;
     });
     if (count === 0) return null;
 
     return this.prisma.orderItem.findUniqueOrThrow({
       where: { id: orderItemId },
-      include: { inputs: true },
+      include: { inputs: true, order: { select: { fxRate: true } } },
     });
   }
 
@@ -267,6 +429,19 @@ export class ProviderEngine {
 
   private async deliver(itemId: string, providerId: string, outcome: Extract<FulfilOutcome, { status: 'DELIVERED' }>) {
     await this.prisma.$transaction(async (tx) => {
+      // قفل الطلب وإعادة قراءة حالته: طلب استُرجع أو أُلغي أثناء انتظار المورّد لا يُسلَّم له
+      // الكود، وإلا نال الزبون الكود والمال معًا. تبقى نتيجة المورّد في سجل الاستدعاءات.
+      const { orderId } = await tx.orderItem.findUniqueOrThrow({ where: { id: itemId }, select: { orderId: true } });
+      await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
+      const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
+      if (!OPEN_PAID_STATUSES.includes(order.status)) {
+        await tx.orderItem.updateMany({
+          where: { id: itemId, status: 'PROCESSING' },
+          data: { status: 'FAILED', lastError: `order_${order.status.toLowerCase()}: supplier delivered ${outcome.providerRef} after the order closed` },
+        });
+        this.logger.error(`Order ${orderId} is ${order.status}; results of ${outcome.providerRef} for item ${itemId} not attached`);
+        return;
+      }
       // شرطي: إن سلّم موظف البند يدويًا أثناء انتظار المورّد، لا يحصل الزبون على مجموعة أكواد ثانية
       const { count } = await tx.orderItem.updateMany({
         where: { id: itemId, status: 'PROCESSING' },
@@ -303,20 +478,42 @@ export class ProviderEngine {
     return { status: 'FAILED', error: message };
   }
 
-  private recordCall(
+  private async recordCall(
     orderItemId: string,
     providerId: string,
-    idempotencyKey: string,
+    idempotencyKey: string | null,
     requestBody: Record<string, unknown>,
     outcome: FulfilOutcome,
     durationMs: number,
     attemptNo: number,
+    endpoint: 'fulfil' | 'status' = 'fulfil',
+  ) {
+    try {
+      return await this.createCall(orderItemId, providerId, idempotencyKey, requestBody, outcome, durationMs, attemptNo, endpoint);
+    } catch (err) {
+      // المفتاح ثابت عبر المحاولات وعمود provider_calls.idempotencyKey فريد: المحاولة
+      // التالية بالمفتاح نفسه تُسجَّل بلا قيمة في العمود (المفتاح باقٍ في requestBody)
+      if ((err as { code?: string }).code !== 'P2002' || idempotencyKey === null) throw err;
+      return this.createCall(orderItemId, providerId, null, requestBody, outcome, durationMs, attemptNo, endpoint);
+    }
+  }
+
+  private createCall(
+    orderItemId: string,
+    providerId: string,
+    idempotencyKey: string | null,
+    requestBody: Record<string, unknown>,
+    outcome: FulfilOutcome,
+    durationMs: number,
+    attemptNo: number,
+    endpoint: 'fulfil' | 'status',
   ) {
     return this.prisma.providerCall.create({
       data: {
         providerId,
         orderItemId,
-        endpoint: 'fulfil',
+        endpoint,
+        httpMethod: endpoint === 'status' ? 'GET' : 'POST',
         idempotencyKey,
         requestBody: requestBody as Prisma.InputJsonValue,
         responseBody: (outcome.raw ?? Prisma.JsonNull) as Prisma.InputJsonValue,
@@ -342,4 +539,27 @@ export class ProviderEngine {
 function dailyLimit(config: Record<string, unknown> | undefined): number | null {
   const v = config?.dailyLimit;
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+/**
+ * أقصى ما يُدفع للمورّد في القطعة: التكلفة المتفق عليها (providerCost بعملة الأساس)، ولا
+ * يتجاوز ما دفعه الزبون فعلًا في القطعة — سعرها في الطلب (unitPrice بعملة الطلب) مقسومًا على
+ * سعر صرف الطلب (fxRate: وحدات عملة الطلب لكل وحدة أساس) ناقص سنت. فرفع المالك للتكلفة
+ * والسعر معًا لاحقًا لا يجعل إعادة محاولة طلب قديم شراءً بخسارة.
+ */
+export function purchaseCap(
+  item: { unitPrice: Prisma.Decimal.Value; order: { fxRate: Prisma.Decimal.Value } },
+  providerCost: Prisma.Decimal.Value,
+): { maxUnitCost: number; saleCeiling?: number } {
+  const cost = new Prisma.Decimal(providerCost);
+  const rate = new Prisma.Decimal(item.order.fxRate);
+  if (!rate.gt(0)) return { maxUnitCost: cost.toNumber() };
+  const ceiling = new Prisma.Decimal(item.unitPrice).div(rate).minus(SALE_MARGIN).toDecimalPlaces(4, Prisma.Decimal.ROUND_DOWN);
+  return { maxUnitCost: Prisma.Decimal.min(cost, ceiling).toNumber(), saleCeiling: ceiling.toNumber() };
+}
+
+/** نتيجة طلب أُرسل ولم يُعرف مصيره: يحلّها ProviderEngine.pollItem بإعادة الإرسال بالمفتاح نفسه. */
+function unconfirmed(idempotencyKey: string, note: string): FulfilOutcome {
+  const ref = `${UNCONFIRMED_REF_PREFIX}${idempotencyKey}`;
+  return { status: 'PENDING', providerRef: ref, raw: { order_id: ref, note } };
 }

@@ -27,6 +27,7 @@ describe('UploadsService', () => {
   beforeEach(() => {
     const tx = {
       upload: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }), create: jest.fn().mockResolvedValue({ id: 'proof-2' }) },
+      payment: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
     prisma = {
       upload: {
@@ -60,6 +61,8 @@ describe('UploadsService', () => {
     await expect(service.saveProof('pay1', { buffer: JPEG, size: JPEG.length }, 'u1')).resolves.toEqual({ proofId: 'proof-2' });
     expect(prisma.tx.upload.deleteMany).toHaveBeenCalledWith({ where: { paymentId: 'pay1', kind: 'payment_proof' } });
     expect(prisma.tx.upload.create.mock.calls[0][0].data).toMatchObject({ kind: 'payment_proof', isPublic: false, paymentId: 'pay1', mime: 'image/jpeg' });
+    // الإيصال نشاط على الدفعة: يمنح الطلب مهلة كاملة قبل الإلغاء التلقائي
+    expect(prisma.tx.payment.updateMany).toHaveBeenCalledWith({ where: { id: 'pay1' }, data: { updatedAt: expect.any(Date) } });
   });
 
   it('tells whether a payment has a receipt', async () => {

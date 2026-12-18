@@ -1,5 +1,8 @@
 import { Logger } from '@nestjs/common';
-import { ProviderCredentials } from './provider-adapter.interface';
+import { FulfilOutcome, ProviderCredentials, UNCONFIRMED_REF_PREFIX } from './provider-adapter.interface';
+
+/** أخطاء شبكة تقع قبل وصول الطلب إلى المورّد: لم يُنفَّذ شيء عنده يقينًا. */
+const NOT_SENT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
 
 export class ProviderHttpError extends Error {
   constructor(
@@ -8,6 +11,11 @@ export class ProviderHttpError extends Error {
     readonly body: unknown,
     /** Network blips and 5xx are worth retrying; 4xx generally are not. */
     readonly retryable: boolean,
+    /**
+     * وصل الطلب (أو ربما وصل) إلى المورّد ولم يصلنا جوابه: انتهاء المهلة أو انقطاع بعد
+     * الإرسال أو خطأ 5xx. قد يكون المورّد نفّذ الشراء، فلا يجوز الشراء من مورّد آخر.
+     */
+    readonly maybeExecuted = false,
   ) {
     super(message);
   }
@@ -47,6 +55,7 @@ export abstract class BaseHttpAdapter {
           res.status,
           body,
           res.status >= 500 || res.status === 429,
+          res.status >= 500,
         );
       }
       return body as T;
@@ -58,6 +67,7 @@ export abstract class BaseHttpAdapter {
         null,
         null,
         true, // transport failures are always retryable
+        aborted || !NOT_SENT_CODES.has(networkCode(err) ?? ''),
       );
     } finally {
       clearTimeout(timer);
@@ -88,6 +98,25 @@ export abstract class BaseHttpAdapter {
     };
   }
 
+  /**
+   * فشل إرسال طلب الشراء نفسه. إن ربما نفّذه المورّد (مهلة، انقطاع بعد الإرسال، 5xx) فالنتيجة
+   * «قيد الانتظار» بمرجع غير مؤكَّد يحلّه الاستعلام الدوري بإعادة الطلب نفسه بالمفتاح نفسه،
+   * فيعيد المورّد طلبه الأصلي بدل شراء ثانٍ. وما عدا ذلك رفضٌ لم يُشترَ فيه شيء.
+   */
+  protected toSubmitFailure(err: unknown, idempotencyKey: string): FulfilOutcome {
+    const e = err as ProviderHttpError;
+    if (e?.maybeExecuted) {
+      const ref = `${UNCONFIRMED_REF_PREFIX}${idempotencyKey}`;
+      return { status: 'PENDING', providerRef: ref, raw: { order_id: ref, note: e.message, httpStatus: e.status, body: e.body ?? null } };
+    }
+    return this.toTransportFailure(err);
+  }
+
+  /** تعذّر السؤال عن طلب قائم: لا يثبت ذلك شيئًا، فيبقى «قيد الانتظار» كما في GamesDrop. */
+  protected lookupFailed(providerRef: string, err: unknown): FulfilOutcome {
+    return { status: 'PENDING', providerRef, raw: { order_id: providerRef, note: (err as Error)?.message ?? 'lookup failed' } };
+  }
+
   /** Strip credentials before anything is persisted to provider_calls. */
   protected redact(payload: Record<string, unknown>): Record<string, unknown> {
     const SECRETS = ['apiKey', 'api_key', 'token', 'secret', 'password', 'authorization', 'signature'];
@@ -98,4 +127,11 @@ export abstract class BaseHttpAdapter {
       ]),
     );
   }
+}
+
+/** رمز خطأ الشبكة، سواء جاء مباشرة أو داخل `cause` كما يفعل fetch في Node. */
+function networkCode(err: unknown): string | undefined {
+  const e = err as { code?: unknown; cause?: { code?: unknown } };
+  const code = e?.cause?.code ?? e?.code;
+  return typeof code === 'string' ? code : undefined;
 }

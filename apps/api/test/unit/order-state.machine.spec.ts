@@ -16,6 +16,16 @@ describe('order state machine', () => {
       expect(() => assertTransition('CANCELLED', 'PAID')).toThrow(/Illegal order transition/);
     });
 
+    it('never cancels a paid order: its money goes back through a refund', () => {
+      expect(canTransition('PAID', 'CANCELLED')).toBe(false);
+      expect(canTransition('PENDING_PAYMENT', 'CANCELLED')).toBe(true);
+      expect(canTransition('PAID', 'REFUNDED')).toBe(true);
+    });
+
+    it('lets an order waiting on a manual delivery be refunded', () => {
+      expect(canTransition('PROCESSING', 'REFUNDED')).toBe(true);
+    });
+
     it('refuses to skip payment', () => {
       expect(canTransition('PENDING_PAYMENT', 'COMPLETED')).toBe(false);
     });

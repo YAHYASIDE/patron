@@ -96,6 +96,14 @@ describe('GamesDropAdapter', () => {
     expect(bodyOf(fn, '/api/v1/offers/create-order')).toHaveLength(0);
   });
 
+  it('never buys above what the customer paid: no rounding tolerance on the sale ceiling', async () => {
+    // 10.03 يمرّ بهامش التقريب على التكلفة (10 × 1.005) لكنه فوق ما دفعه الزبون ناقص سنت (9.99)
+    const fn = mockApi({ '/api/v1/offers/find-one': [resp(quote({ price: 10.03 }))] });
+    const out = await adapter.fulfil(req({ maxUnitCost: 9.99, saleCeiling: 9.99 }), creds);
+    expect(out).toMatchObject({ status: 'FAILED', errorCode: 'below_sale_price', retryable: true });
+    expect(bodyOf(fn, '/api/v1/offers/create-order')).toHaveLength(0);
+  });
+
   it('an invalid player id stops before any purchase', async () => {
     const fn = mockApi({
       '/api/v1/offers/find-one': [resp(quote())],
@@ -165,6 +173,15 @@ describe('GamesDropAdapter', () => {
       '/api/v1/offers/create-order': [resp({ error: 'WRONG_PRICE' })],
     });
     expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'FAILED', errorCode: 'price_above_cost' });
+  });
+
+  it('looks an order up by our key with order-status only: no find-one, no price check, no create-order', async () => {
+    const fn = mockApi({
+      '/api/v1/offers/order-status': [resp({ orderId: 778, transactionId: 'idem-9', status: 'COMPLETED', isReturnDataForCustomer: false })],
+    });
+    expect(await adapter.lookupByKey('idem-9', creds)).toMatchObject({ status: 'DELIVERED', providerRef: '778' });
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(bodyOf(fn, '/api/v1/offers/order-status')[0]).toEqual({ transactionId: 'idem-9' });
   });
 
   it('maps canceled orders, still-processing orders and a missing key', async () => {

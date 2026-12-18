@@ -98,11 +98,17 @@ export class StripeGateway implements PaymentGateway {
     // a refund is made against the card charge the session produced
     const session = await this.call<{ payment_intent: string | null }>(`checkout/sessions/${req.gatewayRef}`, undefined, 'GET');
     if (!session.payment_intent) throw new Error('This card payment was never charged');
-    const refund = await this.call<{ id: string }>('refunds', {
-      payment_intent: session.payment_intent,
-      amount: this.toMinorUnits(req.amount, req.currency),
-      'metadata[reason]': req.reason,
-    });
+    const refund = await this.call<{ id: string }>(
+      'refunds',
+      {
+        payment_intent: session.payment_intent,
+        amount: this.toMinorUnits(req.amount, req.currency),
+        'metadata[reason]': req.reason,
+      },
+      'POST',
+      // إعادة النداء بالمفتاح نفسه تعيد الاسترجاع الأول عند Stripe بدل استرجاع ثانٍ
+      req.idempotencyKey,
+    );
     return { gatewayRef: refund.id, raw: refund };
   }
 
@@ -135,12 +141,13 @@ export class StripeGateway implements PaymentGateway {
     return { eventId: event.id, gatewayRef: session.id, status };
   }
 
-  private async call<T>(path: string, body?: Record<string, string | number>, method = 'POST'): Promise<T> {
+  private async call<T>(path: string, body?: Record<string, string | number>, method = 'POST', idempotencyKey?: string): Promise<T> {
     const res = await fetch(`https://api.stripe.com/v1/${path}`, {
       method,
       headers: {
         authorization: `Bearer ${this.secretKey}`,
         'content-type': 'application/x-www-form-urlencoded',
+        ...(idempotencyKey && { 'idempotency-key': idempotencyKey }),
       },
       body: body ? new URLSearchParams(Object.entries(body).map(([k, v]) => [k, String(v)])) : undefined,
     });

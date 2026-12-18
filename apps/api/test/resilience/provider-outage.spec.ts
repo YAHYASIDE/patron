@@ -66,7 +66,6 @@ describe('Provider outage', () => {
 
   it('marks the provider unhealthy so later orders skip it entirely', async () => {
     nock(PRIMARY).post('/orders').reply(503, {});
-    nock(SECONDARY).post('/transactions').reply(200, { txn_id: 'tx1', status_code: 1, pin: 'P' });
 
     await engine.fulfilItem(ids.orderItemId);
 
@@ -76,25 +75,44 @@ describe('Provider outage', () => {
 
   it('does not double-purchase when the primary times out but actually succeeded', async () => {
     // The nastiest real-world case: the provider processed the order, the
-    // response never arrived. Our idempotency key is what saves us.
+    // response never arrived. The order stays pending at that provider — no
+    // failover — and polling re-sends it with the same key, so the provider
+    // returns its original order instead of a second one.
     nock(PRIMARY).post('/orders').delay(1500).reply(200, { order_id: 'ext-1', status: 'completed', codes: ['C'] });
-    nock(SECONDARY).post('/transactions').reply(200, { txn_id: 'tx1', status_code: 1, pin: 'P' });
+    const secondary = nock(SECONDARY).post('/transactions').reply(200, { txn_id: 'tx1', status_code: 1, pin: 'P' });
 
-    await engine.fulfilItem(ids.orderItemId);
+    const first = await engine.fulfilItem(ids.orderItemId);
+    expect(first.status).toBe('PROCESSING');
+    expect(secondary.isDone()).toBe(false); // لا شراء من المورّد الثاني
 
-    const calls = await prisma.providerCall.findMany({ where: { orderItemId: ids.orderItemId } });
-    const keys = calls.map((c) => c.idempotencyKey);
-    // One key per provider, and never two different keys to the same provider
-    // for the same attempt.
-    expect(new Set(keys).size).toBe(keys.length);
+    let sentKey: string | undefined;
+    nock(PRIMARY).post('/orders', (b: { idempotency_key: string }) => ((sentKey = b.idempotency_key), true))
+      .reply(200, { order_id: 'ext-1', status: 'completed', codes: ['C'] });
+    expect((await engine.pollItem(ids.orderItemId)).status).toBe('DELIVERED');
+
+    const calls = await prisma.providerCall.findMany({ where: { orderItemId: ids.orderItemId }, orderBy: { createdAt: 'asc' } });
+    expect(calls.every((c) => c.providerId === ids.primaryId)).toBe(true);
+    expect(calls[0].idempotencyKey).toBe(sentKey);
 
     const results = await prisma.orderResult.findMany({ where: { orderItemId: ids.orderItemId } });
-    expect(results.length).toBeLessThanOrEqual(1);
+    expect(results).toHaveLength(1);
+  });
+
+  it('a 5xx on the purchase is pending at that provider, not a failover', async () => {
+    nock(PRIMARY).post('/orders').reply(500, {});
+    const secondary = nock(SECONDARY).post('/transactions').reply(200, { txn_id: 'tx1', status_code: 1, pin: 'P' });
+
+    expect((await engine.fulfilItem(ids.orderItemId)).status).toBe('PROCESSING');
+
+    expect(secondary.isDone()).toBe(false);
+    expect(await prisma.providerCall.count({ where: { orderItemId: ids.orderItemId } })).toBe(1);
+    const item = await prisma.orderItem.findUniqueOrThrow({ where: { id: ids.orderItemId } });
+    expect(item).toMatchObject({ status: 'PROCESSING', fulfilledByProviderId: ids.primaryId });
   });
 
   it('records every attempt even when all of them fail', async () => {
-    nock(PRIMARY).post('/orders').reply(500, {});
-    nock(SECONDARY).post('/transactions').reply(500, {});
+    nock(PRIMARY).post('/orders').replyWithError({ code: 'ECONNREFUSED' });
+    nock(SECONDARY).post('/transactions').replyWithError({ code: 'ECONNREFUSED' });
 
     await engine.fulfilItem(ids.orderItemId);
 
@@ -102,16 +120,21 @@ describe('Provider outage', () => {
     expect(calls).toBe(2);
   });
 
-  it('recovers on operator retry once the provider is back', async () => {
+  it('recovers once the provider is back, by polling the same provider with the same key', async () => {
     nock(PRIMARY).post('/orders').reply(500, {});
-    nock(SECONDARY).post('/transactions').reply(500, {});
     await engine.fulfilItem(ids.orderItemId);
+
+    // «إعادة المحاولة» أثناء الانتظار لا تشتري شيئًا
+    expect((await engine.fulfilItem(ids.orderItemId)).status).toBe('PROCESSING');
 
     nock.cleanAll();
     nock(PRIMARY).post('/orders').reply(200, { order_id: 'ext-2', status: 'completed', codes: ['C2'] });
 
-    const retry = await engine.fulfilItem(ids.orderItemId);
-    expect(retry.status).toBe('DELIVERED');
+    const recovered = await engine.pollItem(ids.orderItemId);
+    expect(recovered.status).toBe('DELIVERED');
+    const keys = (await prisma.providerCall.findMany({ where: { orderItemId: ids.orderItemId }, orderBy: { createdAt: 'asc' } }))
+      .map((c) => c.idempotencyKey ?? (c.requestBody as { idempotencyKey?: string }).idempotencyKey);
+    expect(new Set(keys).size).toBe(1);
   });
 
   it('does not redeliver an item that already succeeded', async () => {

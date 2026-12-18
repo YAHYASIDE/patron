@@ -69,9 +69,18 @@ describe('OrdersService', () => {
       },
       orderItem: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       orderResult: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-      coupon: { update: jest.fn().mockResolvedValue({}) },
+      coupon: {
+        update: jest.fn().mockResolvedValue({}),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ maxUsesPerUser: null }),
+      },
+      payment: { count: jest.fn().mockResolvedValue(0) },
+      // تحويل يدوي قيد المراجعة (transferUnderReview)
+      $queryRaw: jest.fn().mockResolvedValue([]),
       // the customer's referring agent, read when the order is made
       user: { findUnique: jest.fn().mockResolvedValue({ referredByAgent: null }) },
+      // acquireLocks (SELECT … FOR UPDATE) والزيادة الشرطية للكوبون
+      $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(1),
     };
     prisma = {
       checkoutQuote: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
@@ -79,7 +88,9 @@ describe('OrdersService', () => {
         findUnique: jest.fn().mockResolvedValue(makeOrder()),
         findMany: jest.fn().mockResolvedValue([]),
       },
-      orderItem: { findUnique: jest.fn() },
+      orderItem: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
+      // دفعات يدوية أُرفق إيصالها (expireUnpaid)
+      $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn((cb: any) => cb(tx)),
     };
     crypto = { decrypt: jest.fn((v: string) => `dec:${v}`) };
@@ -131,9 +142,32 @@ describe('OrdersService', () => {
     it('increments coupon usage when the quote carried a coupon', async () => {
       prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote({ couponId: 'c1' }));
       await service.createFromQuote('u1', 'q1', meta);
-      expect(tx.coupon.update).toHaveBeenCalledWith({
-        where: { id: 'c1' }, data: { usedCount: { increment: 1 } },
+      // زيادة شرطية واحدة في قاعدة البيانات، لا زيادة عمياء
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+      const sql = tx.$executeRaw.mock.calls[0][0].join('?');
+      expect(sql).toContain('"usedCount" = "usedCount" + 1');
+      expect(sql).toContain('"maxUses" IS NULL OR "usedCount" < "maxUses"');
+      expect(tx.order.create).toHaveBeenCalled();
+    });
+
+    it('refuses the order when the coupon ran out between pricing and checkout', async () => {
+      prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote({ couponId: 'c1' }));
+      tx.$executeRaw.mockResolvedValueOnce(0);
+      await expect(service.createFromQuote('u1', 'q1', meta)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'COUPON_EXHAUSTED' }),
       });
+      expect(tx.order.create).not.toHaveBeenCalled();
+    });
+
+    it('re-counts the customer\'s uses under the coupon lock', async () => {
+      prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote({ couponId: 'c1' }));
+      tx.coupon.findUniqueOrThrow.mockResolvedValue({ maxUsesPerUser: 1 });
+      tx.order.count = jest.fn().mockResolvedValue(1);
+      await expect(service.createFromQuote('u1', 'q1', meta)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'COUPON_ALREADY_USED' }),
+      });
+      expect(tx.order.count.mock.calls[0][0].where).toEqual(expect.objectContaining({ userId: 'u1', couponId: 'c1' }));
+      expect(tx.order.create).not.toHaveBeenCalled();
     });
 
     it('throws when the quote does not exist', async () => {
@@ -350,6 +384,22 @@ describe('OrdersService', () => {
       expect(outbox.emit).toHaveBeenCalledWith(tx, expect.objectContaining({ eventType: 'order.completed' }));
     });
 
+    it('locks the order and re-reads it before deriving its status', async () => {
+      tx.order.findUniqueOrThrow.mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ status: 'PENDING' }] });
+      await service.syncStatus('o1');
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'o1');
+      expect(tx.$queryRawUnsafe.mock.invocationCallOrder[0]).toBeLessThan(tx.order.findUniqueOrThrow.mock.invocationCallOrder[0]);
+    });
+
+    it('never moves an order out of REFUNDED or CANCELLED, whatever its items say', async () => {
+      for (const status of ['REFUNDED', 'CANCELLED']) {
+        tx.order.findUniqueOrThrow.mockResolvedValue({ id: 'o1', status, items: [{ status: 'DELIVERED' }] });
+        expect((await service.syncStatus('o1')).status).toBe(status);
+      }
+      expect(tx.order.update).not.toHaveBeenCalled();
+      expect(outbox.emit).not.toHaveBeenCalled();
+    });
+
     it('rejects an illegal derived transition', async () => {
       // PAID cannot derive to COMPLETED directly (PAID -> PROCESSING/REFUNDED/CANCELLED)
       tx.order.findUniqueOrThrow.mockResolvedValue({
@@ -369,6 +419,34 @@ describe('OrdersService', () => {
         where: { id: 'c1' }, data: { usedCount: { decrement: 1 } },
       });
       expect(audit.record).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'orders.cancel' }));
+      // تحت قفل الطلب، ويُخبَر الزبون كما في الإلغاء التلقائي
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'o1');
+      expect(outbox.emit).toHaveBeenCalledWith(tx, expect.objectContaining({
+        eventType: 'order.cancelled', payload: expect.objectContaining({ orderId: 'o1', status: 'CANCELLED' }),
+      }));
+    });
+
+    it('refuses a paid order: its money goes back through a refund', async () => {
+      tx.order.findUniqueOrThrow.mockResolvedValue({ id: 'o1', status: 'PAID', couponId: null });
+      await expect(service.cancelUnpaid('o1', 'reason')).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'ORDER_NOT_CANCELLABLE' }),
+      });
+      expect(tx.order.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses while a transfer for the order waits for review', async () => {
+      tx.order.findUniqueOrThrow.mockResolvedValue({ id: 'o1', status: 'PENDING_PAYMENT', couponId: null });
+      // AUTHORIZED، أو INITIATED أُرفق إيصاله: الفحص المشترك نفسه
+      tx.$queryRaw.mockResolvedValue([{ id: 'pay1' }]);
+      await expect(service.cancelUnpaid('o1', 'reason')).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'PAYMENT_UNDER_REVIEW' }),
+      });
+      // قالب SQL الموسوم: يُعاد تركيبه لقراءة النص والقيم
+      const [strings, ...params] = tx.$queryRaw.mock.calls[0];
+      const sql = Prisma.sql(strings, ...params);
+      expect(sql.sql).toContain("'payment_proof'");
+      expect(sql.sql).toContain("'AUTHORIZED'");
+      expect(tx.order.update).not.toHaveBeenCalled();
     });
 
     it('skips the coupon release when there is no coupon', async () => {
@@ -428,6 +506,16 @@ describe('OrdersService', () => {
       expect(tx.order.findMany.mock.calls[0][0].where).toEqual(expect.objectContaining({ payments: where.payments }));
     });
 
+    it('never expires an order whose customer attached a transfer receipt', async () => {
+      prisma.$queryRaw.mockResolvedValue([{ id: 'pay-proof' }]);
+      await service.expireUnpaid(30);
+
+      const where = prisma.order.findMany.mock.calls[0][0].where;
+      expect(where.payments.none.OR).toContainEqual({ id: { in: ['pay-proof'] } });
+      // and the same guard again at write time, under the row locks
+      expect(tx.order.findMany.mock.calls[0][0].where).toEqual(expect.objectContaining({ payments: where.payments }));
+    });
+
     it('cancels nothing when every order was paid while the sweep waited for the locks', async () => {
       tx.$queryRaw.mockResolvedValue([]);
       tx.order.findMany.mockResolvedValue([]);
@@ -435,6 +523,56 @@ describe('OrdersService', () => {
       await expect(service.expireUnpaid(30)).resolves.toBe(0);
       expect(tx.order.updateMany).not.toHaveBeenCalled();
       expect(outbox.emit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('closeSupplierOrder', () => {
+    beforeEach(() => {
+      tx.order.findUnique = jest.fn().mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ id: 'i1', status: 'PROCESSING', attemptCount: 2, fulfilledByProviderId: 'prov-1' }] });
+      tx.providerCall = {
+        findFirst: jest.fn().mockResolvedValue({ providerId: 'prov-1', endpoint: 'fulfil', success: true }),
+        create: jest.fn().mockResolvedValue({}),
+      };
+      jest.spyOn(service, 'syncStatus').mockResolvedValue({} as any);
+      jest.spyOn(service, 'findOneAdmin').mockResolvedValue({ id: 'o1' } as any);
+    });
+
+    it('under the order lock: closes the supplier order, fails the item, audits, then re-derives the order', async () => {
+      await service.closeSupplierOrder('o1', 'i1', 'admin1', ' أكّد المورّد ');
+
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'o1');
+      expect(tx.$queryRawUnsafe.mock.invocationCallOrder[0]).toBeLessThan(tx.order.findUnique.mock.invocationCallOrder[0]);
+      expect(tx.providerCall.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          providerId: 'prov-1', orderItemId: 'i1', endpoint: 'status', success: false, errorCode: 'supplier_closed_by_staff', attemptNo: 2,
+        }),
+      });
+      expect(tx.orderItem.updateMany).toHaveBeenCalledWith({
+        where: { id: 'i1', status: 'PROCESSING' },
+        data: { status: 'FAILED', lastError: 'supplier_closed_by_staff: أكّد المورّد' },
+      });
+      expect(audit.record).toHaveBeenCalledWith(tx, expect.objectContaining({
+        actorId: 'admin1', action: 'orders.close_supplier_order', entityType: 'OrderItem', entityId: 'i1',
+      }));
+      expect(service.syncStatus).toHaveBeenCalledWith('o1');
+    });
+
+    it('with no supplier call on record (worker crashed after the claim) it only fails the item', async () => {
+      tx.order.findUnique.mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ id: 'i1', status: 'PROCESSING', attemptCount: 1, fulfilledByProviderId: null }] });
+      tx.providerCall.findFirst.mockResolvedValue(null);
+      await service.closeSupplierOrder('o1', 'i1', 'admin1');
+      expect(tx.providerCall.create).not.toHaveBeenCalled();
+      expect(tx.orderItem.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'FAILED', lastError: 'supplier_closed_by_staff' } }));
+    });
+
+    it('refuses an item that is not with the supplier, and an unknown order or item', async () => {
+      tx.order.findUnique.mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ id: 'i1', status: 'FAILED' }] });
+      await expect(service.closeSupplierOrder('o1', 'i1', 'admin1')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'ITEM_NOT_IN_FLIGHT' }) });
+      await expect(service.closeSupplierOrder('o1', 'nope', 'admin1')).rejects.toBeInstanceOf(NotFoundException);
+      tx.order.findUnique.mockResolvedValue(null);
+      await expect(service.closeSupplierOrder('o1', 'i1', 'admin1')).rejects.toBeInstanceOf(NotFoundException);
+      expect(tx.providerCall.create).not.toHaveBeenCalled();
+      expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -536,6 +674,17 @@ describe('OrdersService', () => {
       expect(tx.$queryRaw).not.toHaveBeenCalled();
     });
 
+    it('hands out nothing when the order was refunded after it was first read', async () => {
+      prisma.order.findUnique.mockResolvedValue(order([item()]));
+      // تحت قفل الطلب: صار مسترجعًا
+      tx.order.findUniqueOrThrow.mockResolvedValue({ status: 'REFUNDED' });
+
+      expect(await service.deliverFromStock('o1')).toBe(0);
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'o1');
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
+      expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
+    });
+
     it('does not hand out codes for an item someone else just delivered', async () => {
       prisma.order.findUnique.mockResolvedValue(order([item()]));
       tx.orderItem.updateMany.mockResolvedValueOnce({ count: 0 });
@@ -571,6 +720,31 @@ describe('OrdersService', () => {
       const transferWhere = prisma.payment.findMany.mock.calls[0][0].where;
       expect(transferWhere).toMatchObject({ gateway: 'MANUAL', status: 'AUTHORIZED' });
       expect(transferWhere.updatedAt.lt.getTime()).toBeLessThanOrEqual(Date.now() - 15 * 60_000 + 1000);
+    });
+
+    it('lists items left with the supplier for over 30 minutes, flagging an unconfirmed purchase', async () => {
+      const old = new Date(Date.now() - 95 * 60_000);
+      prisma.order.findMany = jest.fn().mockResolvedValue([]);
+      prisma.order.count = jest.fn().mockResolvedValue(0);
+      prisma.payment = { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0), groupBy: jest.fn().mockResolvedValue([]) };
+      prisma.orderItem.findMany.mockResolvedValue([
+        { id: 'i1', productNameAr: 'شدات', updatedAt: old, order: { id: 'o1' }, providerCalls: [{ responseBody: { order_id: 'unconfirmed:K1' }, provider: { name: 'GamesDrop' } }] },
+        { id: 'i2', productNameAr: 'بطاقة', updatedAt: old, order: { id: 'o2' }, providerCalls: [] },
+      ]);
+      prisma.orderItem.count.mockResolvedValue(2);
+
+      const res = await service.attention(15);
+
+      expect(res.total).toBe(2);
+      expect(res.stuckSupplier.count).toBe(2);
+      expect(res.stuckSupplier.items[0]).toEqual(expect.objectContaining({ itemId: 'i1', minutes: 95, unconfirmed: true, provider: 'GamesDrop', order: { id: 'o1' } }));
+      expect(res.stuckSupplier.items[1]).toEqual(expect.objectContaining({ itemId: 'i2', unconfirmed: false, provider: null }));
+      const where = prisma.orderItem.findMany.mock.calls[0][0].where;
+      expect(where.status).toBe('PROCESSING');
+      expect(where.updatedAt.lt.getTime()).toBeLessThanOrEqual(Date.now() - 30 * 60_000 + 1000);
+      // ولا يُعدّ الطلب نفسه مرتين في «تأخّر التسليم»
+      const lateWhere = prisma.order.findMany.mock.calls[1][0].where;
+      expect(JSON.stringify(lateWhere.items)).toContain('PROCESSING');
     });
 
     it('also lists an order settled twice before the guard existed, but not its first payment or one already refunded', async () => {

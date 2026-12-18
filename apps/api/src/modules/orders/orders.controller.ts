@@ -137,6 +137,20 @@ export class OrdersAdminController {
     return { delivered, order: await this.orders.findOneAdmin(id) };
   }
 
+  /**
+   * «المورّد أكّد عدم التنفيذ»: يُغلق شراءً بقي معلّقًا عند المورّد ويجعل البند فاشلًا، فيعمل بعده
+   * الاسترجاع أو الشراء من جديد. صلاحيتا «إعادة المحاولة» و«التسليم اليدوي» معًا.
+   */
+  @RequirePermissions('orders.retry', 'orders.fulfil_manual') @HttpCode(200) @Post(':id/items/:itemId/close-supplier-order')
+  closeSupplierOrder(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @CurrentUser('id') actorId: string,
+    @Body('note') note?: string,
+  ) {
+    return this.orders.closeSupplierOrder(id, itemId, actorId, typeof note === 'string' ? note : undefined);
+  }
+
   @RequirePermissions('orders.cancel') @HttpCode(200) @Post(':id/cancel')
   cancel(@Param('id') id: string, @Body('reason') reason: string, @CurrentUser('id') actorId: string) {
     return this.orders.cancelUnpaid(id, reason ?? 'Cancelled by staff', actorId);
