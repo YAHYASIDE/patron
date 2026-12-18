@@ -15,6 +15,8 @@ import NotificationBell from './NotificationBell';
 import BrandMark from './BrandMark';
 import UsdtNavLink from './usdt/UsdtNavLink';
 import CardUsesButton from './CardUsesDrawer';
+import SoundToggle from './SoundToggle';
+import { installTapSounds } from '@/lib/sounds';
 
 type Entry = { href: string; label: string; icon: (p: { size?: number; className?: string }) => React.ReactNode };
 
@@ -144,6 +146,9 @@ export default function Header() {
 
   useEffect(() => setOpen(false), [pathname]);
 
+  // مستمع واحد للصفحة كلها: نقرة خفيفة عند لمس الأزرار والروابط (يُكتم من مفتاح الأصوات)
+  useEffect(() => installTapSounds(), []);
+
   return (
     <header className="sticky top-0 z-40 border-b border-[rgb(var(--line))] bg-[rgb(var(--surface))]/90 backdrop-blur">
       <div className="mx-auto flex h-16 max-w-page items-center gap-2 px-4 min-[360px]:gap-3">
@@ -179,6 +184,8 @@ export default function Header() {
           <div className="hidden sm:block">
             <ThemeToggle />
           </div>
+          {/* الشاشات العريضة: مفتاح الأصوات في الشريط؛ الأصغر: في القائمة */}
+          <SoundToggle className="hidden lg:grid" />
           {/* الشاشات المتوسطة: زر الأقسام أيقونة؛ الهاتف: في القائمة، والعريضة: في الشريط */}
           <CardUsesButton compact className={`${ICON} hidden sm:grid lg:hidden`} />
           <NotificationBell className="h-9 w-9 min-[360px]:h-10 min-[360px]:w-10" />
@@ -223,7 +230,8 @@ export default function Header() {
               <MenuLink key={n.href} entry={n} here={isHere(pathname, n.href)} />
             ))}
           </div>
-          <div className="mt-2 flex min-h-11 items-center justify-between border-t border-[rgb(var(--line))] px-2.5 pt-2 sm:hidden">
+          <SoundToggle variant="row" className="mt-2 border-t border-[rgb(var(--line))] pt-2" />
+          <div className="flex min-h-11 items-center justify-between px-2.5 sm:hidden">
             <span className="text-[15px] font-semibold text-muted">{t('الوضع الليلي')}</span>
             <ThemeToggle />
           </div>

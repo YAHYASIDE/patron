@@ -13,6 +13,7 @@ import { sectionOf } from '@/lib/sections';
 import type { GameInput, Product } from '@/lib/types';
 import { pushRecent } from '@/lib/recent';
 import { report } from '@/lib/events';
+import { play } from '@/lib/sounds';
 import { etaMinutes, useIsNew } from '@/lib/fresh';
 import BrandTile from './BrandTile';
 import Guide, { guideOf } from './Guide';
@@ -193,6 +194,7 @@ export default function BrandView({
       inputs: schema.map((f) => ({ key: f.key, value: (inputs[f.key] ?? '').trim() })).filter((i) => i.value),
     });
     if (canSave && remember) saved.save(savable(schema, inputs));
+    play('success'); // أُضيف إلى السلّة
     return true;
   }
 
