@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, StreamableFile,
+  Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -13,6 +13,7 @@ import {
 } from './admin-tools.dto';
 import { CustomersAdminService } from './customers-admin.service';
 import { DataExportService } from './data-export.service';
+import { streamBackup } from './backup.controller';
 import { CouponsAdminService } from './coupons-admin.service';
 import { ShopTemplatesService } from './shop-templates.service';
 import { AuditLogService } from './audit-log.service';
@@ -110,10 +111,10 @@ export class DataExportController {
   @Throttle({ default: { limit: 3, ttl: 60_000 } })
   @RequirePermissions('settings.manage') @Get('backup')
   async backup(@Res({ passthrough: true }) res: Response, @CurrentUser('id') actorId?: string) {
-    const { filename, body } = await this.exporter.backup(actorId);
+    const { filename, body, length } = await this.exporter.backup(actorId);
     attach(res, 'application/json; charset=utf-8', filename);
-    // the exact bytes that were measured and hashed for the backup log
-    return new StreamableFile(body, { length: body.length });
+    // البايتات نفسها التي قيس حجمها وبصمتها في سجل النسخ، تُرسل كمجرى من ملف مؤقت
+    return streamBackup(res, body, length);
   }
 }
 

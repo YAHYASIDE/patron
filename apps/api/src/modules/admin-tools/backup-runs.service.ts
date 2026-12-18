@@ -1,14 +1,20 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { BackupRun, Prisma } from '@prisma/client';
+import { createHash } from 'crypto';
+import { once } from 'events';
+import { createReadStream, createWriteStream, ReadStream } from 'fs';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { Transform, TransformCallback } from 'stream';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
-import { BackupFile, BackupService, inspectBackup } from './backup.service';
-import {
-  BackupCryptoError, encryptWithKey, encryptWithPassphrase, parseBackupKey, PATRONBAK_EXT, readBackupFile, sha256Hex,
-} from './backup-crypto';
+import { BackupService, BackupSummary } from './backup.service';
+import { BackupCryptoError, BackupLock, encryptingStreams, parseBackupKey, PATRONBAK_EXT } from './backup-crypto';
+import { hashFile, scanBackupFile } from './backup-scan';
 import { DriveFileKind, GoogleDriveService } from './google-drive.service';
 
 /** Where a run came from: a download in the dashboard, a schedule, or "send to Drive now". */
@@ -60,6 +66,44 @@ export function weeklySlot(now: Date, weekday: number, hourUtc: number): Date {
 }
 
 const stamp = (iso: string) => iso.slice(0, 19).replace(/:/g, '-');
+
+/** يعدّ البايتات التي تمرّ به ويحسب بصمتها SHA-256 دون أن يحتفظ بها. */
+class Measure extends Transform {
+  size = 0;
+  private readonly hash = createHash('sha256');
+
+  _transform(chunk: Buffer, _enc: BufferEncoding, done: TransformCallback) {
+    this.size += chunk.length;
+    this.hash.update(chunk);
+    done(null, chunk);
+  }
+
+  digest() {
+    return this.hash.digest('hex');
+  }
+}
+
+/**
+ * نسخة مكتوبة في ملف مؤقت (مجلد خاص 0700، والملف 0600): ما يُنزَّل أو يُرفع يُقرأ منه كمجرى
+ * فلا تُحمَّل النسخة في الذاكرة. `dispose` يحذف المجلد؛ يُستدعى دائمًا بعد الاستعمال.
+ */
+export interface BackupArtifact {
+  path: string;
+  sizeBytes: number;
+  sha256: string;
+  summary: BackupSummary;
+  dispose(): Promise<void>;
+}
+
+/** ما يُسلَّم للمتحكم: مجرى الملف وطوله. الملف حُذف من القرص بعد فتحه، فلا يبقى بعد الإرسال. */
+export interface BackupDownload {
+  filename: string;
+  body: ReadStream;
+  length: number;
+  summary: BackupSummary;
+  run: BackupRun;
+}
+
 /** A run's error as stored and shown: one line, short, and never a secret (we only ever put messages in). */
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, ' ').slice(0, 500);
 
@@ -117,10 +161,10 @@ export class BackupRunsService {
   // ─── the run log ───
 
   /**
-   * Run one backup attempt and log it. `work` returns the bytes that left the
-   * server (to hash and measure) and the rows per table.
+   * Run one backup attempt and log it. `work` يعيد حجم البايتات التي خرجت من الخادم وبصمتها
+   * SHA-256 ورأس النسخة (الصفوف لكل جدول).
    */
-  async track<T extends { bytes: Buffer; file: BackupFile; remoteId?: string }>(
+  async track<T extends { sizeBytes: number; sha256: string; summary: BackupSummary; remoteId?: string }>(
     meta: { trigger: BackupTrigger; destination: BackupDestination; encrypted: boolean; actorId?: string | null },
     work: () => Promise<T>,
   ): Promise<T & { run: BackupRun }> {
@@ -133,10 +177,10 @@ export class BackupRunsService {
         where: { id: started.id },
         data: {
           status: 'SUCCEEDED',
-          sizeBytes: out.bytes.length,
-          sha256: sha256Hex(out.bytes),
+          sizeBytes: out.sizeBytes,
+          sha256: out.sha256,
           remoteId: out.remoteId ?? null,
-          counts: out.file.counts as Prisma.InputJsonValue,
+          counts: out.summary.counts as Prisma.InputJsonValue,
           finishedAt: new Date(),
         },
       });
@@ -192,25 +236,63 @@ export class BackupRunsService {
     });
   }
 
+  /**
+   * يكتب النسخة إلى ملف مؤقت كمجرى: JSON عادي، أو مضغوطًا ومشفّرًا بصيغة `.patronbak` (فلا يلمس
+   * القرص نصّ مكشوف في النسخ المشفّرة). الذاكرة: صفحة من جدول + مخازن المجاري الصغيرة.
+   */
+  async produce(lock: BackupLock | null): Promise<BackupArtifact> {
+    const dir = await mkdtemp(join(tmpdir(), 'patron-backup-'));
+    const dispose = () => rm(dir, { recursive: true, force: true });
+    try {
+      const path = join(dir, 'backup');
+      const measure = new Measure();
+      const stages = lock ? await encryptingStreams(lock) : [];
+      const summary = await this.backups.exportTo([...stages, measure, createWriteStream(path, { mode: 0o600 })]);
+      return { path, sizeBytes: measure.size, sha256: measure.digest(), summary, dispose };
+    } catch (e) {
+      await dispose();
+      throw e;
+    }
+  }
+
+  /** يفتح الملف للإرسال ثم يحذفه من القرص (يبقى مقروءًا ما دام مفتوحًا، ويزول تمامًا عند إغلاقه). */
+  private async handOut(artifact: BackupArtifact): Promise<ReadStream> {
+    const body = createReadStream(artifact.path);
+    try {
+      await once(body, 'open');
+      return body;
+    } finally {
+      await artifact.dispose();
+    }
+  }
+
+  /** تنزيل من اللوحة: يُسجَّل، ويُتذكر وقته، ويُسلَّم كمجرى. */
+  private async download(lock: BackupLock | null, actorId: string | null | undefined): Promise<Omit<BackupDownload, 'filename'>> {
+    const made: { artifact?: BackupArtifact } = {};
+    try {
+      const out = await this.track({ trigger: 'download', destination: 'download', encrypted: !!lock, actorId }, async () => {
+        made.artifact = await this.produce(lock);
+        return made.artifact;
+      });
+      await this.rememberDownload(out.summary.exportedAt);
+      return { body: await this.handOut(out), length: out.sizeBytes, summary: out.summary, run: out.run };
+    } catch (e) {
+      await made.artifact?.dispose();
+      throw e;
+    }
+  }
+
   /** The plain JSON download (GET /admin/backup), logged. */
-  async plainDownload(actorId?: string | null) {
-    const out = await this.track({ trigger: 'download', destination: 'download', encrypted: false, actorId }, async () => {
-      const file = await this.backups.export();
-      return { file, bytes: Buffer.from(JSON.stringify(file), 'utf8') };
-    });
-    await this.rememberDownload(out.file.exportedAt);
-    return { filename: `patron-backup-${stamp(out.file.exportedAt)}.json`, body: out.bytes, file: out.file, run: out.run };
+  async plainDownload(actorId?: string | null): Promise<BackupDownload> {
+    const out = await this.download(null, actorId);
+    return { filename: `patron-backup-${stamp(out.summary.exportedAt)}.json`, ...out };
   }
 
   /** The same backup locked with the owner's passphrase (`.patronbak`). */
-  async encryptedDownload(passphrase: string, actorId?: string | null) {
-    const out = await this.track({ trigger: 'download', destination: 'download', encrypted: true, actorId }, async () => {
-      const file = await this.backups.export();
-      return { file, bytes: await encryptWithPassphrase(Buffer.from(JSON.stringify(file), 'utf8'), passphrase) };
-    });
-    await this.rememberDownload(out.file.exportedAt);
+  async encryptedDownload(passphrase: string, actorId?: string | null): Promise<BackupDownload> {
+    const out = await this.download({ passphrase }, actorId);
     await this.audit.recordAsync({ actorId: actorId ?? undefined, action: 'backup.download.encrypted', entityType: 'BackupRun', entityId: out.run.id });
-    return { filename: `patron-backup-${stamp(out.file.exportedAt)}${PATRONBAK_EXT}`, body: out.bytes, file: out.file, run: out.run };
+    return { filename: `patron-backup-${stamp(out.summary.exportedAt)}${PATRONBAK_EXT}`, ...out };
   }
 
   // ─── Google Drive ───
@@ -221,10 +303,15 @@ export class BackupRunsService {
     const out = await this.track({ trigger, destination: 'google_drive', encrypted: true, actorId }, async () => {
       const key = this.requireBackupKey();
       this.drive.assertConfigured();
-      const file = await this.backups.export();
-      const bytes = await encryptWithKey(Buffer.from(JSON.stringify(file), 'utf8'), key);
-      const uploaded = await this.drive.upload(`patron-backup-${kind}-${stamp(file.exportedAt)}${PATRONBAK_EXT}`, bytes, kind);
-      return { file, bytes, remoteId: uploaded.id };
+      const artifact = await this.produce({ key });
+      try {
+        // يُرفع من الملف قطعة قطعة (رفع مستأنف)، لا من نسخة في الذاكرة
+        const name = `patron-backup-${kind}-${stamp(artifact.summary.exportedAt)}${PATRONBAK_EXT}`;
+        const uploaded = await this.drive.uploadFile(name, artifact.path, kind);
+        return { ...artifact, remoteId: uploaded.id };
+      } finally {
+        await artifact.dispose();
+      }
     });
     // retention is housekeeping: a failure here does not undo a good copy
     let trashed: string[] = [];
@@ -347,15 +434,16 @@ export class BackupRunsService {
   /**
    * Open a backup file the way a restore would — decrypt it (passphrase, or this
    * server's BACKUP_ENCRYPTION_KEY), parse it, check the version and the rows
-   * per table — and write nothing at all.
+   * per table — and write nothing at all. الملف على القرص (رفعه المتحكم إلى ملف مؤقت) ويُقرأ
+   * كمجرى، فلا يُحمَّل ملف كبير في الذاكرة.
    */
-  async verify(bytes: Buffer, passphrase?: string) {
+  async verify(path: string, passphrase?: string) {
     try {
-      const { encrypted, data } = await readBackupFile(bytes, {
-        passphrase: passphrase || null,
-        keyHex: this.config.get<string>('BACKUP_ENCRYPTION_KEY') ?? null,
-      });
-      return { encrypted, sizeBytes: bytes.length, sha256: sha256Hex(bytes), ...inspectBackup(data) };
+      const [{ encrypted, check }, { sizeBytes, sha256 }] = await Promise.all([
+        scanBackupFile(path, { passphrase: passphrase || null, keyHex: this.config.get<string>('BACKUP_ENCRYPTION_KEY') ?? null }),
+        hashFile(path),
+      ]);
+      return { encrypted, sizeBytes, sha256, ...check };
     } catch (e) {
       if (e instanceof BackupCryptoError) {
         const message = e.code === 'BACKUP_KEY_INVALID' ? 'BACKUP_ENCRYPTION_KEY on this server is not 64 hex characters' : e.message;

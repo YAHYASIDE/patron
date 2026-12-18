@@ -1,5 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { Readable, Writable } from 'stream';
+import { pipeline } from 'stream/promises';
 import { PrismaService } from '../../common/prisma/prisma.service';
 
 /**
@@ -32,6 +34,13 @@ import { PrismaService } from '../../common/prisma/prisma.service';
  * Version 3 only adds tables: a version-2 file still restores (the new tables
  * stay empty), and so does a version-3 file from before the markets tables (the
  * countries the migration seeded stay as they are).
+ *
+ * الذاكرة (الخادم 512MB): التصدير لا يحمّل جدولًا كاملًا ولا يبني النسخة نصًا واحدًا. يُقرأ كل
+ * جدول صفحات من EXPORT_PAGE_SIZE صف بالمفتاح الأساسي (keyset)، ويُكتب JSON قطعة قطعة إلى مجرى
+ * (ملف مؤقت، ضغط وتشفير). كل ذلك داخل معاملة REPEATABLE READ واحدة: الأعداد المكتوبة في رأس
+ * الملف والصفوف التي تليها من اللحظة نفسها، فلا يصل طلب جديد دون عناصره. صيغة الملف لم تتغير
+ * (المفاتيح نفسها بالترتيب نفسه)؛ الذي تغيّر ترتيب الصفوف داخل الجدول: بالمفتاح الأساسي لا
+ * بتاريخ الإنشاء، والاستعادة لا تعتمد عليه إلا في الأقسام (الأب قبل الفرع) فتُقرأ كاملة بترتيبها.
  */
 export const BACKUP_VERSION = 3;
 /** Every version this code can restore. */
@@ -44,6 +53,13 @@ export const RESTORABLE_VERSIONS = [2, 3];
 const SECRET_SETTING = /secret|password|token|api[_-]?key|private|^backup\.gdrive\./i;
 export const isSecretSetting = (key: string) => SECRET_SETTING.test(key);
 
+/** صفوف الصفحة الواحدة عند التصدير: هذا أقصى ما يُحمَّل من جدول في الذاكرة في وقت واحد. */
+export const EXPORT_PAGE_SIZE = 500;
+/** صفوف القطعة الواحدة التي تُكتب إلى المجرى. */
+const ROWS_PER_CHUNK = 100;
+/** أقصى مدة لمعاملة التصدير: متجر كبير على 0.2 vCPU يحتاج دقائق، لا ساعات. */
+const EXPORT_TIMEOUT_MS = 30 * 60_000;
+
 type Row = Record<string, unknown>;
 
 /** One table: how to read it for the backup, and the columns it must not carry. */
@@ -54,7 +70,15 @@ interface TableSpec {
   /** Columns cleared on export: they point at tables the backup does not hold. */
   clear?: string[];
   where?: Row;
-  orderBy?: Row | Row[];
+  /** المفتاح الأساسي الذي تُقرأ به الصفحات (id إن لم يُذكر). */
+  key?: string[];
+  /**
+   * جدول صغير يُقرأ دفعة واحدة بترتيب orderBy: حين يهمّ ترتيب صفوفه في الاستعادة (الأقسام)، أو
+   * حين يُصفّى في الكود (`keep`) فلا يُعدّ إلا بعد قراءته.
+   */
+  whole?: { orderBy: Row | Row[] };
+  /** الصفوف التي تخرج في النسخة (والبقية تبقى في القاعدة). للجداول `whole` فقط. */
+  keep?: (row: Row) => boolean;
   /** Rows to change before they leave (e.g. drop a sensitive value, or turn bytes into text). */
   map?: (row: Row) => Row;
   /** The way back for `map` when a value had to change form to fit in JSON. */
@@ -69,19 +93,18 @@ interface TableSpec {
 
 /** In restore order: every table after the ones it points to. */
 const TABLES: TableSpec[] = [
-  { model: 'currency', orderBy: { code: 'asc' } },
-  { model: 'fxRate', orderBy: { effectiveAt: 'asc' } },
-  { model: 'role', orderBy: { name: 'asc' } },
-  { model: 'permission', orderBy: { key: 'asc' } },
-  { model: 'rolePermission' },
-  // parents before their sub-categories
-  { model: 'category', orderBy: [{ parentId: { sort: 'asc', nulls: 'first' } }, { sortOrder: 'asc' }] },
-  { model: 'game', orderBy: { sortOrder: 'asc' } },
+  { model: 'currency', key: ['code'] },
+  { model: 'fxRate' },
+  { model: 'role' },
+  { model: 'permission' },
+  { model: 'rolePermission', key: ['roleId', 'permissionId'] },
+  // parents before their sub-categories (جدول صغير: يُقرأ كاملًا بهذا الترتيب)
+  { model: 'category', whole: { orderBy: [{ parentId: { sort: 'asc', nulls: 'first' } }, { sortOrder: 'asc' }, { id: 'asc' }] } },
+  { model: 'game' },
   // آلاف مفاتيح الألعاب وبطاقات الدول الأخرى تُعاد من المورّد تلقائيًا (BulkCatalogService)، فلا تدخل
   // النسخة إلا إن ارتبط بها شيء (طلب، تنبيه سعر، تقييم، مخزون، سعر يدوي): الخادم ذاكرته 512MB
   {
     model: 'product',
-    orderBy: { createdAt: 'asc' },
     where: {
       NOT: {
         category: { slug: { in: ['pc-keys', 'intl-cards'] } },
@@ -90,58 +113,58 @@ const TABLES: TableSpec[] = [
     },
   },
   { model: 'productPrice' },
-  { model: 'user', omit: ['passwordHash', 'twoFaSecretEnc'], deferred: ['referredByAgentId'], orderBy: { createdAt: 'asc' } },
-  { model: 'userRole' },
+  { model: 'user', omit: ['passwordHash', 'twoFaSecretEnc'], deferred: ['referredByAgentId'] },
+  { model: 'userRole', key: ['userId', 'roleId'] },
   // the public half of a fingerprint/face sign-in; bytes and the counter travel as text
   {
     model: 'passkey',
-    orderBy: { createdAt: 'asc' },
     map: (row) => ({ ...row, publicKey: Buffer.from(row.publicKey as Uint8Array).toString('base64'), counter: String(row.counter) }),
     unmap: (row) => ({ ...row, publicKey: Buffer.from(String(row.publicKey), 'base64'), counter: BigInt(String(row.counter)) }),
   },
-  { model: 'accountRecoveryRequest', orderBy: { createdAt: 'asc' } },
+  { model: 'accountRecoveryRequest' },
   // before orders: an order may name the agent who brought the customer
-  { model: 'agent', orderBy: { createdAt: 'asc' } },
+  { model: 'agent' },
   // what customers keep in their account: favourite brands, saved player IDs (never a
   // password: only non-sensitive fields are ever saved) and price alerts
-  { model: 'favorite' },
+  { model: 'favorite', key: ['userId', 'brandKey'] },
   { model: 'savedInput' },
   { model: 'priceWatch' },
   { model: 'wallet' },
-  { model: 'walletTransaction', orderBy: { createdAt: 'asc' } },
-  { model: 'coupon', orderBy: { createdAt: 'asc' } },
-  { model: 'order', clear: ['quoteId'], orderBy: { createdAt: 'asc' } },
-  { model: 'orderItem', orderBy: { createdAt: 'asc' } },
+  { model: 'walletTransaction' },
+  { model: 'coupon' },
+  { model: 'order', clear: ['quoteId'] },
+  { model: 'orderItem' },
   {
     model: 'orderInput',
     // a password or PIN the customer typed stays out; the backup keeps only that one was given
     map: (row) => (row.isSensitive ? { ...row, value: '' } : row),
   },
   { model: 'orderResult' },
-  { model: 'productCode', orderBy: { createdAt: 'asc' } },
-  { model: 'payment', orderBy: { createdAt: 'asc' } },
-  { model: 'refund', orderBy: { createdAt: 'asc' } },
-  { model: 'agentPayout', orderBy: { createdAt: 'asc' } },
+  { model: 'productCode' },
+  { model: 'payment' },
+  { model: 'refund' },
+  { model: 'agentPayout' },
   // after the order it is earned on and the payout that settled it
-  { model: 'commission', orderBy: { createdAt: 'asc' } },
+  { model: 'commission' },
   // the payment proof is an upload, which the backup does not hold
-  { model: 'usdtOrder', clear: ['proofUploadId'], orderBy: { createdAt: 'asc' } },
-  { model: 'usdtOrderEvent', orderBy: { createdAt: 'asc' } },
+  { model: 'usdtOrder', clear: ['proofUploadId'] },
+  { model: 'usdtOrderEvent' },
   // evidence the owner's phone read from bank apps (ids of payments, no foreign keys)
-  { model: 'bankNotification', orderBy: { receivedAt: 'asc' } },
-  { model: 'review', orderBy: { createdAt: 'asc' } },
-  { model: 'supportTicket', orderBy: { createdAt: 'asc' } },
-  { model: 'banner', orderBy: { sortOrder: 'asc' } },
+  { model: 'bankNotification' },
+  { model: 'review' },
+  { model: 'supportTicket' },
+  { model: 'banner' },
   // markets: each country before the methods and rules researched for it (a method's accountId is
   // the id of a manual account inside the payments setting, not a foreign key)
-  { model: 'marketCountry', orderBy: { code: 'asc' } },
-  { model: 'marketPaymentMethod', orderBy: { createdAt: 'asc' } },
-  { model: 'productMarketRule', orderBy: { createdAt: 'asc' } },
+  { model: 'marketCountry', key: ['code'] },
+  { model: 'marketPaymentMethod' },
+  { model: 'productMarketRule' },
   // the intelligence center: discoveries with the owner's decisions, and the agents' run log
-  { model: 'discovery', orderBy: { createdAt: 'asc' } },
-  { model: 'discoveryDecision', orderBy: { createdAt: 'asc' } },
-  { model: 'agentRun', orderBy: { startedAt: 'asc' } },
-  { model: 'systemSetting', orderBy: { key: 'asc' } },
+  { model: 'discovery' },
+  { model: 'discoveryDecision' },
+  { model: 'agentRun' },
+  // الإعدادات السرية لا تخرج (تُصفّى هنا، لذا يُقرأ الجدول كاملًا: هو صغير)
+  { model: 'systemSetting', whole: { orderBy: { key: 'asc' } }, keep: (row) => !isSecretSetting(String(row.key)) },
 ];
 
 /**
@@ -184,6 +207,34 @@ export interface BackupFile {
   tables: Record<string, Row[]>;
 }
 
+/** رأس النسخة دون صفوفها: ما يُسجَّل في سجل النسخ بعد كتابتها كمجرى. */
+export type BackupSummary = Pick<BackupFile, 'version' | 'exportedAt' | 'counts'>;
+
+/** مراحل المجرى التي يُكتب إليها نص النسخة، وآخرها يكتب (ملف، استجابة…). */
+export type BackupSinks = [...Array<NodeJS.ReadWriteStream>, NodeJS.WritableStream];
+
+type Delegate = {
+  findMany(args: Row): Promise<Row[]>;
+  count(args?: Row): Promise<number>;
+};
+
+/** صفوف بعد آخر صف قُرئ، بترتيب المفتاح (مركّبًا كان أو بسيطًا). */
+function after(key: string[], last: Row): Row {
+  const branches = key.map((k, i) => ({
+    ...Object.fromEntries(key.slice(0, i).map((prev) => [prev, last[prev]])),
+    [k]: { gt: last[k] },
+  }));
+  return branches.length === 1 ? branches[0] : { OR: branches };
+}
+
+/** صف كما يخرج في النسخة: دون الأعمدة السرية، ومع ما يلزم تفريغه أو تحويله. */
+function outgoing(spec: TableSpec, row: Row): Row {
+  const out: Row = { ...row };
+  for (const k of spec.omit ?? []) delete out[k];
+  for (const k of spec.clear ?? []) out[k] = null;
+  return spec.map ? spec.map(out) : out;
+}
+
 /** What a dry run found in a backup file: nothing is written. */
 export interface BackupCheck {
   ok: boolean;
@@ -200,45 +251,77 @@ export interface BackupCheck {
 export const BACKUP_TABLES: readonly string[] = TABLES.map((t) => t.model);
 
 /**
+ * ما يلزم للتحقق من ملف دون صفوفه: يُبنى من كائن محمَّل (inspectBackup) أو أثناء قراءة الملف
+ * كمجرى (backup-scan.ts) فلا يُحمَّل ملف كبير في الذاكرة.
+ */
+export interface BackupShape {
+  version: unknown;
+  exportedAt: unknown;
+  /** كائن الأعداد الذي يعلنه الملف (undefined إن لم يكن كائنًا). */
+  counts: unknown;
+  /** صفوف كل جدول؛ null للجدول = ليس قائمة صفوف، وnull كلها = لا كائن جداول. */
+  tables: Map<string, number | null> | null;
+}
+
+/** شكل ملف محمَّل في الذاكرة. */
+export function shapeOf(file: unknown): BackupShape {
+  const f = (file && typeof file === 'object' ? file : {}) as Partial<BackupFile>;
+  const raw = f.tables && typeof f.tables === 'object' ? (f.tables as Record<string, unknown>) : null;
+  const tables = raw
+    ? new Map(Object.entries(raw).map(([name, rows]): [string, number | null] => [
+        name,
+        Array.isArray(rows) && !rows.some((r) => !r || typeof r !== 'object') ? rows.length : null,
+      ]))
+    : null;
+  const counts = f.counts && typeof f.counts === 'object' ? f.counts : undefined;
+  return { version: f.version, exportedAt: f.exportedAt, counts, tables };
+}
+
+/**
  * Check a parsed file the way restore() would, without a database: the version,
  * that every table is a list of rows, that the counts it announces match the rows
  * it carries, and that it holds no table this code does not know.
  */
 export function inspectBackup(file: unknown): BackupCheck {
+  return inspectShape(shapeOf(file));
+}
+
+/** الفحص نفسه من الشكل وحده (ملف قُرئ كمجرى). */
+export function inspectShape(shape: BackupShape): BackupCheck {
   const problems: string[] = [];
-  const f = (file && typeof file === 'object' ? file : {}) as Partial<BackupFile>;
-  const version = typeof f.version === 'number' ? f.version : null;
+  const version = typeof shape.version === 'number' ? shape.version : null;
   if (version === null || !RESTORABLE_VERSIONS.includes(version)) {
     problems.push(`Not a patron backup this version can restore (found version ${version ?? 'none'}, expected ${RESTORABLE_VERSIONS.join(' or ')})`);
   }
-  const tables = f.tables && typeof f.tables === 'object' ? f.tables : null;
+  const { tables } = shape;
   if (!tables) problems.push('The file has no tables');
+  const announcedAll = (shape.counts && typeof shape.counts === 'object' ? shape.counts : {}) as Record<string, unknown>;
   const counts: Record<string, number> = {};
   for (const model of BACKUP_TABLES) {
-    const rows = tables?.[model];
+    const rows = tables?.get(model);
     if (rows === undefined) {
       counts[model] = 0;
       continue;
     }
-    if (!Array.isArray(rows) || rows.some((r) => !r || typeof r !== 'object')) {
+    if (rows === null) {
       problems.push(`Table ${model} is not a list of rows`);
       counts[model] = 0;
       continue;
     }
-    counts[model] = rows.length;
-    const announced = f.counts?.[model];
-    if (typeof announced === 'number' && announced !== rows.length) {
-      problems.push(`Table ${model} announces ${announced} rows but holds ${rows.length}`);
+    counts[model] = rows;
+    const announced = announcedAll[model];
+    if (typeof announced === 'number' && announced !== rows) {
+      problems.push(`Table ${model} announces ${announced} rows but holds ${rows}`);
     }
   }
-  for (const name of Object.keys(tables ?? {})) {
+  for (const name of tables?.keys() ?? []) {
     if (!BACKUP_TABLES.includes(name)) problems.push(`Unknown table ${name}`);
   }
   if (tables && !(counts.currency > 0)) problems.push('The file holds no currencies: a real shop always has some');
   return {
     ok: problems.length === 0,
     version,
-    exportedAt: typeof f.exportedAt === 'string' ? f.exportedAt : null,
+    exportedAt: typeof shape.exportedAt === 'string' ? shape.exportedAt : null,
     counts,
     totalRows: Object.values(counts).reduce((a, b) => a + b, 0),
     problems,
@@ -258,28 +341,89 @@ export class BackupService {
     }>)[model];
   }
 
+  /**
+   * The whole backup as one object. يجمع النص كله في الذاكرة: للاختبارات والأدوات الصغيرة فقط؛
+   * التنزيل والنسخ المجدولة تستعمل exportTo.
+   */
   async export(): Promise<BackupFile> {
-    const tables: Record<string, Row[]> = {};
-    for (const spec of TABLES) {
-      const rows = await this.delegate(spec.model).findMany({
-        ...(spec.where && { where: spec.where }),
-        ...(spec.orderBy && { orderBy: spec.orderBy }),
-      });
-      tables[spec.model] = rows
-        .filter((r) => spec.model !== 'systemSetting' || !isSecretSetting(String(r.key)))
-        .map((r) => {
-          const out: Row = { ...r };
-          for (const k of spec.omit ?? []) delete out[k];
-          for (const k of spec.clear ?? []) out[k] = null;
-          return spec.map ? spec.map(out) : out;
-        });
+    const parts: string[] = [];
+    await this.exportTo([
+      new Writable({
+        write(chunk: Buffer, _enc, done) {
+          parts.push(chunk.toString('utf8'));
+          done();
+        },
+      }),
+    ]);
+    return JSON.parse(parts.join('')) as BackupFile;
+  }
+
+  /**
+   * يكتب النسخة (JSON بالصيغة نفسها) إلى `sinks` قطعة قطعة، ويعيد رأسها (الإصدار والوقت
+   * والأعداد). الذاكرة محدودة بصفحة واحدة من جدول واحد، مهما كبر المتجر.
+   */
+  async exportTo(sinks: BackupSinks): Promise<BackupSummary> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const db = tx as unknown as Record<string, Delegate>;
+        const counts: Record<string, number> = {};
+        const whole = new Map<string, Row[]>();
+        for (const spec of TABLES) {
+          if (spec.whole) {
+            const rows = (await db[spec.model].findMany({ ...(spec.where && { where: spec.where }), orderBy: spec.whole.orderBy }))
+              .filter((r) => !spec.keep || spec.keep(r));
+            whole.set(spec.model, rows);
+            counts[spec.model] = rows.length;
+          } else {
+            counts[spec.model] = await db[spec.model].count(spec.where ? { where: spec.where } : undefined);
+          }
+        }
+        const summary: BackupSummary = { version: BACKUP_VERSION, exportedAt: new Date().toISOString(), counts };
+        // highWaterMark 1: لا تُقرأ صفحة جديدة قبل أن تُكتب السابقة (الافتراضي 16 صفحة في الطابور)
+        await pipeline([Readable.from(this.chunks(db, summary, whole), { highWaterMark: 1 }), ...sinks]);
+        return summary;
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: EXPORT_TIMEOUT_MS, maxWait: 30_000 },
+    );
+  }
+
+  /** نص النسخة قطعًا: الرأس، ثم كل جدول صفحة صفحة، بالبايتات نفسها التي كان JSON.stringify يكتبها. */
+  private async *chunks(db: Record<string, Delegate>, summary: BackupSummary, whole: Map<string, Row[]>): AsyncGenerator<string> {
+    yield `{"version":${summary.version},"exportedAt":${JSON.stringify(summary.exportedAt)},"counts":${JSON.stringify(summary.counts)},"tables":{`;
+    for (const [i, spec] of TABLES.entries()) {
+      yield `${i ? ',' : ''}${JSON.stringify(spec.model)}:[`;
+      let written = 0;
+      const pages = whole.has(spec.model) ? [whole.get(spec.model) ?? []] : this.pages(db, spec);
+      for await (const page of pages) {
+        // مئة صف في كل قطعة: لا يُبنى نص الصفحة كلها مرة واحدة
+        for (let at = 0; at < page.length; at += ROWS_PER_CHUNK) {
+          const rows = page.slice(at, at + ROWS_PER_CHUNK);
+          yield `${written ? ',' : ''}${rows.map((r) => JSON.stringify(outgoing(spec, r))).join(',')}`;
+          written += rows.length;
+        }
+      }
+      whole.delete(spec.model);
+      // داخل لقطة واحدة لا يتغير العدد؛ إن اختلف فالملف لن يمرّ بالتحقق، فالأفضل أن تفشل النسخة الآن
+      if (written !== summary.counts[spec.model]) {
+        throw new Error(`Table ${spec.model} changed while it was read (${summary.counts[spec.model]} counted, ${written} read)`);
+      }
+      yield ']';
     }
-    return {
-      version: BACKUP_VERSION,
-      exportedAt: new Date().toISOString(),
-      counts: Object.fromEntries(Object.entries(tables).map(([k, v]) => [k, v.length])),
-      tables,
-    };
+    yield '}}';
+  }
+
+  /** صفحات جدول بالمفتاح الأساسي (keyset): كل صفحة تبدأ بعد آخر صف في سابقتها. */
+  private async *pages(db: Record<string, Delegate>, spec: TableSpec): AsyncGenerator<Row[]> {
+    const key = spec.key ?? ['id'];
+    const orderBy = key.map((k) => ({ [k]: 'asc' }));
+    let last: Row | null = null;
+    for (;;) {
+      const where: Row | undefined = last ? { AND: [spec.where ?? {}, after(key, last)] } : spec.where;
+      const rows = await db[spec.model].findMany({ ...(where && { where }), orderBy, take: EXPORT_PAGE_SIZE });
+      yield rows;
+      if (rows.length < EXPORT_PAGE_SIZE) return;
+      last = rows[rows.length - 1];
+    }
   }
 
   /**

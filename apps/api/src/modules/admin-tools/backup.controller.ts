@@ -1,10 +1,17 @@
 import {
-  BadRequestException, Body, Controller, Get, HttpCode, Post, Put, Query, Res, StreamableFile, UploadedFile, UseInterceptors,
+  BadRequestException, Body, CallHandler, Controller, ExecutionContext, Get, HttpCode, Injectable, NestInterceptor, Post, Put, Query, Res,
+  StreamableFile, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Response } from 'express';
+import { mkdtempSync } from 'fs';
+import { rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join, resolve, sep } from 'path';
+import { finalize } from 'rxjs';
+import { Readable } from 'stream';
 
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
@@ -16,6 +23,49 @@ import { GoogleDriveService } from './google-drive.service';
 
 /** A backup file to check: a shop's JSON or .patronbak can be tens of megabytes. */
 export const MAX_VERIFY_BYTES = 200 * 1024 * 1024;
+
+/**
+ * يرسل ملف النسخة كمجرى. إن أغلق المتصفح الاتصال قبل النهاية يُغلق الملف أيضًا (Nest يكتفي بـ
+ * pipe، فيبقى الملف مفتوحًا بلا ذلك).
+ */
+export function streamBackup(res: Response, body: Readable, length: number) {
+  // التصدير قد يستغرق دقائق: إن كان الاتصال قد أُغلق قبل ذلك فلن يتكرر حدث 'close'، فنغلق الملف الآن
+  if (res.destroyed || res.writableEnded) body.destroy();
+  else res.once('close', () => body.destroy());
+  return new StreamableFile(body, { length });
+}
+
+let verifyDir: string | null = null;
+
+/** مجلد خاص (0700) لملفات التحقق المرفوعة، يُنشأ مرة عند تحميل الوحدة. */
+export function verifyUploadDir(): string {
+  if (!verifyDir) verifyDir = resolve(mkdtempSync(join(tmpdir(), 'patron-verify-')));
+  return verifyDir;
+}
+
+/** مسار الملف المرفوع إن كان داخل مجلد التحقق الخاص فقط؛ أي مسار آخر يُرفض. */
+export function uploadedPath(path: unknown): string | null {
+  if (typeof path !== 'string' || !verifyDir) return null;
+  const full = resolve(path);
+  return full.startsWith(verifyDir + sep) ? full : null;
+}
+
+/**
+ * يحذف ملف التحقق المرفوع بعد الطلب مهما كانت نتيجته، حتى إن رُفض جسم الطلب في ValidationPipe
+ * قبل أن يصل إلى المعالج (multer يكتب الملف قبل ذلك ولا يحذفه إلا عند أخطائه هو).
+ */
+@Injectable()
+export class RemoveUploadInterceptor implements NestInterceptor {
+  intercept(ctx: ExecutionContext, next: CallHandler) {
+    const req = ctx.switchToHttp().getRequest<{ file?: { path?: unknown } }>();
+    return next.handle().pipe(
+      finalize(() => {
+        const path = uploadedPath(req.file?.path);
+        if (path) void rm(path, { force: true }).catch(() => undefined);
+      }),
+    );
+  }
+}
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -63,21 +113,27 @@ export class BackupController {
   @Throttle({ default: { limit: 3, ttl: 60_000 } })
   @RequirePermissions('backup.manage') @Post('encrypted') @HttpCode(200)
   async encrypted(@Body() dto: EncryptedBackupDto, @Res({ passthrough: true }) res: Response, @CurrentUser('id') actorId: string) {
-    const { filename, body } = await this.runs.encryptedDownload(dto.passphrase, actorId);
+    const { filename, body, length } = await this.runs.encryptedDownload(dto.passphrase, actorId);
     res.setHeader('content-type', 'application/octet-stream');
     res.setHeader('content-disposition', `attachment; filename="${filename}"`);
     res.setHeader('cache-control', 'no-store');
-    return new StreamableFile(body, { length: body.length });
+    return streamBackup(res, body, length);
   }
 
   @ApiOperation({ summary: 'Check a backup file (JSON or .patronbak) the way a restore would, writing nothing' })
   @ApiConsumes('multipart/form-data')
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @RequirePermissions('backup.manage') @Post('verify') @HttpCode(200)
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_VERIFY_BYTES, files: 1 } }))
-  verify(@UploadedFile() file: { buffer: Buffer } | undefined, @Body() dto: VerifyBackupDto) {
-    if (!file?.buffer?.length) throw new BadRequestException({ error: 'FILE_REQUIRED', message: 'Choose a backup file to check' });
-    return this.runs.verify(file.buffer, dto.passphrase);
+  // الملف المرفوع يُكتب إلى مجلد مؤقت خاص لا إلى الذاكرة (حتى 200MB)، ويُحذف بعد الطلب دائمًا
+  @UseInterceptors(FileInterceptor('file', { dest: verifyUploadDir(), limits: { fileSize: MAX_VERIFY_BYTES, files: 1 } }), RemoveUploadInterceptor)
+  async verify(@UploadedFile() file: { path?: string; size?: number } | undefined, @Body() dto: VerifyBackupDto) {
+    const path = uploadedPath(file?.path);
+    try {
+      if (!path || !file?.size) throw new BadRequestException({ error: 'FILE_REQUIRED', message: 'Choose a backup file to check' });
+      return await this.runs.verify(path, dto.passphrase);
+    } finally {
+      if (path) await rm(path, { force: true });
+    }
   }
 
   @ApiOperation({ summary: 'Change the scheduled copies to Google Drive' })

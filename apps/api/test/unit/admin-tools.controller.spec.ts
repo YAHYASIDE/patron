@@ -1,4 +1,6 @@
 import { StreamableFile } from '@nestjs/common';
+import { EventEmitter } from 'events';
+import { Readable } from 'stream';
 import { PERMISSIONS_KEY } from '../../src/common/decorators/require-permissions.decorator';
 import {
   AuditLogController, BroadcastController, CatalogToolsController, CouponsAdminController, CustomersAdminController,
@@ -20,11 +22,11 @@ describe('admin-tools controllers', () => {
   });
 
   describe('exports', () => {
-    const res = () => ({ setHeader: jest.fn() }) as any;
+    const res = () => Object.assign(new EventEmitter(), { setHeader: jest.fn() }) as any;
     const exporter: any = {
       ordersCsv: jest.fn().mockResolvedValue({ filename: 'o.csv', csv: '﻿a\r\n' }),
       customersCsv: jest.fn().mockResolvedValue({ filename: 'c.csv', csv: '﻿b\r\n' }),
-      backup: jest.fn().mockResolvedValue({ filename: 'b.json', body: Buffer.from('{"version":3}') }),
+      backup: jest.fn().mockResolvedValue({ filename: 'b.json', body: Readable.from([Buffer.from('{"version":3}')]), length: 13 }),
     };
     const c = new DataExportController(exporter);
 

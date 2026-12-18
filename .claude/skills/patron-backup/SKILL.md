@@ -22,6 +22,12 @@ description: >-
   Drive connect/schedules, runs history, verify (dry run) — see the controller.
 - `dist/restore-runner.js <file>`: restore into a migrated empty DB; encrypted files need
   BACKUP_PASSPHRASE or BACKUP_ENCRYPTION_KEY. The owner account gets SEED_ADMIN_PASSWORD back.
+- Memory (512MB server): `exportTo` reads each table in keyset pages (`EXPORT_PAGE_SIZE` 500) inside one
+  REPEATABLE READ transaction and streams the JSON (same bytes and key order as before) through gzip +
+  AES-GCM (`encryptingStreams`, same `.patronbak` layout) into a temp file; downloads stream that file,
+  Drive uploads go resumable in 8 MiB chunks (`uploadFile`), verify stores the upload on disk and parses
+  it as a stream (`backup-scan.ts`). `export()` (whole object) is for tests only. Proof:
+  `test/integration/backup-memory.spec.ts`. Restore still loads the whole file (offline tool).
 - Docs: `docs/DISASTER_RECOVERY.md`.
 
 ## Encrypted and scheduled

@@ -98,13 +98,13 @@ export class DataExportService {
   }
 
   /**
-   * The full backup as JSON bytes (see BackupService for what it holds and
+   * The full backup as a JSON stream (see BackupService for what it holds and
    * leaves out). The run is logged and the download time remembered, so the
    * dashboard can remind the owner when the last copy is getting old.
    */
   async backup(actorId?: string) {
-    const { filename, body } = await this.runs.plainDownload(actorId);
-    return { filename, body };
+    const { filename, body, length } = await this.runs.plainDownload(actorId);
+    return { filename, body, length };
   }
 
   /** When the last full backup was downloaded (null: never). */

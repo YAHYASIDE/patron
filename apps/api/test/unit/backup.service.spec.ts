@@ -1,7 +1,37 @@
 import { Prisma } from '@prisma/client';
+import { Writable } from 'stream';
 import {
-  BACKUP_TABLES, BACKUP_VERSION, BackupFile, BackupService, inspectBackup,
+  BACKUP_TABLES, BACKUP_VERSION, BackupFile, BackupService, EXPORT_PAGE_SIZE, inspectBackup,
 } from '../../src/modules/admin-tools/backup.service';
+
+type Row = Record<string, unknown>;
+
+/** شروط الصفحات التي يرسلها التصدير: `{ k: { gt } }` والمساواة وAND / OR. */
+function matches(row: Row, where: Row | undefined): boolean {
+  if (!where) return true;
+  return Object.entries(where).every(([k, v]) => {
+    if (k === 'AND') return (v as Row[]).every((w) => matches(row, w));
+    if (k === 'OR') return (v as Row[]).some((w) => matches(row, w));
+    if (v && typeof v === 'object' && 'gt' in v) return String(row[k]) > String((v as { gt: unknown }).gt);
+    return row[k] === v;
+  });
+}
+
+/** جدول وهمي يعطي الصفحات كما يفعل Postgres: تصفية ثم ترتيب بالمفاتيح ثم take. */
+function pagingDelegate(rows: Row[], calls: Row[]) {
+  return {
+    count: jest.fn(() => Promise.resolve(rows.length)),
+    findMany: jest.fn((args: { where?: Row; orderBy: Array<Record<string, string>>; take?: number }) => {
+      calls.push(args);
+      const keys = args.orderBy.map((o) => Object.keys(o)[0]);
+      const cmp = (a: Row, b: Row) => {
+        for (const k of keys) if (a[k] !== b[k]) return String(a[k]) < String(b[k]) ? -1 : 1;
+        return 0;
+      };
+      return Promise.resolve(rows.filter((r) => matches(r, args.where)).sort(cmp).slice(0, args.take ?? rows.length));
+    }),
+  };
+}
 
 /** Every delegate the backup reads or writes, answering from a per-model row list. */
 function fakePrisma(rows: Record<string, Array<Record<string, unknown>>> = {}, counts = { orders: 0, users: 0 }) {
@@ -25,11 +55,15 @@ function fakePrisma(rows: Record<string, Array<Record<string, unknown>>> = {}, c
     }),
   });
   const models = [...BACKUP_TABLES];
-  const prisma: Record<string, unknown> = Object.fromEntries(models.map((m) => [m, delegate(m)]));
-  (prisma.order as { count: jest.Mock }).count = jest.fn(() => Promise.resolve(counts.orders));
-  (prisma.user as { count: jest.Mock }).count = jest.fn(() => Promise.resolve(counts.users));
-  prisma.$transaction = jest.fn((fn: (tx: unknown) => unknown) => fn(prisma));
-  return { prisma, created, deleted, updated };
+  // داخل المعاملة يجيب كل جدول من صفوفه؛ خارجها يرى فحص الاستعادة (القاعدة فارغة؟) `counts`
+  const tx: Record<string, ReturnType<typeof delegate>> = Object.fromEntries(models.map((m) => [m, delegate(m)]));
+  const prisma: Record<string, unknown> = {
+    ...tx,
+    order: { ...tx.order, count: jest.fn(() => Promise.resolve(counts.orders)) },
+    user: { ...tx.user, count: jest.fn(() => Promise.resolve(counts.users)) },
+  };
+  prisma.$transaction = jest.fn((fn: (t: unknown) => unknown) => fn(tx));
+  return { prisma, tx, created, deleted, updated };
 }
 
 describe('BackupService', () => {
@@ -191,6 +225,66 @@ describe('BackupService', () => {
       version: 2, exportedAt: '2026-10-19T00:00:00.000Z', counts: { user: 1 }, tables: { user: [{ id: 'u1' }] },
     });
     expect(written).toMatchObject({ user: 1, agent: 0, commission: 0, usdtOrder: 0 });
+  });
+});
+
+describe('BackupService export as a stream', () => {
+  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+  it('reads big tables in keyset pages and writes the same bytes JSON.stringify wrote', async () => {
+    const n = EXPORT_PAGE_SIZE * 2 + 37;
+    const ledger = Array.from({ length: n }, (_, i) => ({ id: id(n - i), amount: String(i), note: 'تحويل "مرة" \\ ثانية' }));
+    const grants = Array.from({ length: EXPORT_PAGE_SIZE + 1 }, (_, i) => ({ roleId: id(i % 3), permissionId: id(i) }));
+    const { prisma, tx } = fakePrisma({ currency: [{ code: 'MRU' }, { code: 'USD' }], systemSetting: [{ key: 'b', value: 1 }, { key: 'a.secret', value: 2 }] });
+    const ledgerCalls: Row[] = [];
+    const grantCalls: Row[] = [];
+    (tx as Record<string, unknown>).walletTransaction = pagingDelegate(ledger, ledgerCalls);
+    (tx as Record<string, unknown>).rolePermission = pagingDelegate(grants, grantCalls);
+
+    const chunks: string[] = [];
+    const summary = await new BackupService(prisma as never).exportTo([
+      new Writable({
+        write(chunk: Buffer, _enc, done) {
+          chunks.push(chunk.toString());
+          done();
+        },
+      }),
+    ]);
+    const text = chunks.join('');
+
+    // لقطة واحدة للأعداد والصفوف
+    expect((prisma.$transaction as jest.Mock).mock.calls[0][1]).toMatchObject({ isolationLevel: 'RepeatableRead' });
+    // ثلاث صفحات من السجل، كل واحدة بعد آخر id في سابقتها
+    expect(ledgerCalls).toHaveLength(3);
+    expect(ledgerCalls.map((c) => c.take)).toEqual([EXPORT_PAGE_SIZE, EXPORT_PAGE_SIZE, EXPORT_PAGE_SIZE]);
+    expect(ledgerCalls[0].where).toBeUndefined();
+    expect(ledgerCalls[1].where).toEqual({ AND: [{}, { id: { gt: id(EXPORT_PAGE_SIZE) } }] });
+    // المفتاح المركّب يُقرأ بعموديه
+    expect(grantCalls[1].where).toMatchObject({ AND: [{}, { OR: [{ roleId: { gt: expect.any(String) } }, { roleId: expect.any(String), permissionId: { gt: expect.any(String) } }] }] });
+
+    // ما كان التصدير القديم يبنيه في الذاكرة ثم يحوّله نصًا دفعة واحدة: البايتات نفسها
+    const parsed = JSON.parse(text) as BackupFile;
+    const expected = {
+      version: BACKUP_VERSION,
+      exportedAt: summary.exportedAt,
+      counts: summary.counts,
+      tables: parsed.tables,
+    };
+    expect(text).toBe(JSON.stringify(expected));
+    expect(Object.keys(parsed)).toEqual(['version', 'exportedAt', 'counts', 'tables']);
+    expect(Object.keys(parsed.tables)).toEqual([...BACKUP_TABLES]);
+    expect(parsed.tables.walletTransaction).toHaveLength(n);
+    expect(new Set(parsed.tables.walletTransaction.map((r) => r.id)).size).toBe(n);
+    expect(parsed.tables.rolePermission).toHaveLength(grants.length);
+    expect(parsed.tables.systemSetting).toEqual([{ key: 'b', value: 1 }]);
+    expect(summary.counts).toMatchObject({ walletTransaction: n, rolePermission: grants.length, systemSetting: 1, currency: 2 });
+    expect(inspectBackup(parsed).ok).toBe(true);
+  });
+
+  it('fails rather than write a file whose counts do not match its rows', async () => {
+    const { prisma, tx } = fakePrisma({ currency: [{ code: 'USD' }], order: [{ id: 'o1' }] });
+    (tx.order.count as jest.Mock).mockResolvedValue(2);
+    await expect(new BackupService(prisma as never).export()).rejects.toThrow('Table order changed while it was read (2 counted, 1 read)');
   });
 });
 

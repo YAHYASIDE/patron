@@ -1,6 +1,11 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scrypt as scryptCb, ScryptOptions } from 'crypto';
+import {
+  CipherGCM, createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scrypt as scryptCb, ScryptOptions,
+} from 'crypto';
+import { createReadStream } from 'fs';
+import { open } from 'fs/promises';
+import { Readable, Transform, TransformCallback } from 'stream';
 import { promisify } from 'util';
-import { gunzip as gunzipCb, gzip as gzipCb } from 'zlib';
+import { createGunzip, createGzip, gunzip as gunzipCb, gzip as gzipCb } from 'zlib';
 
 /**
  * Encrypted backup files (`.patronbak`).
@@ -109,7 +114,8 @@ function checkScryptParams({ N, r, p }: ScryptParams) {
   if (!ok) throw new BackupCryptoError('NOT_A_BACKUP', 'The file asks for key settings this app does not accept');
 }
 
-async function seal(plain: Buffer, key: Buffer, kdf: Kdf): Promise<Buffer> {
+/** سطر الرأس ومُشفِّر مهيّأ به: الصيغة نفسها سواء شُفّر الملف دفعة واحدة أو كمجرى. */
+function startCipher(key: Buffer, kdf: Kdf): { head: Buffer; cipher: CipherGCM } {
   const iv = randomBytes(12);
   const header: PatronbakHeader = {
     magic: PATRONBAK_MAGIC, v: PATRONBAK_VERSION, alg: 'aes-256-gcm', compression: 'gzip', kdf, iv: iv.toString('base64'),
@@ -117,8 +123,57 @@ async function seal(plain: Buffer, key: Buffer, kdf: Kdf): Promise<Buffer> {
   const head = Buffer.from(JSON.stringify(header), 'utf8');
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   cipher.setAAD(head);
+  return { head, cipher };
+}
+
+async function seal(plain: Buffer, key: Buffer, kdf: Kdf): Promise<Buffer> {
+  const { head, cipher } = startCipher(key, kdf);
   const body = Buffer.concat([cipher.update(await gzip(plain)), cipher.final()]);
   return Buffer.concat([head, Buffer.from('\n'), body, cipher.getAuthTag()]);
+}
+
+/**
+ * يشفّر ما يمرّ به (بعد الضغط) ويكتب الملف بصيغة `.patronbak` نفسها بايتًا ببايت: الرأس ثم
+ * سطر جديد، ثم النص المشفّر قطعة قطعة، ثم وسم GCM في الآخر. هكذا لا تُحمَّل النسخة كاملة في
+ * الذاكرة، وتبقى الملفات القديمة والجديدة تُفتح بالدالة نفسها.
+ */
+class SealStream extends Transform {
+  private readonly cipher: CipherGCM;
+
+  constructor(key: Buffer, kdf: Kdf) {
+    super();
+    const { head, cipher } = startCipher(key, kdf);
+    this.cipher = cipher;
+    this.push(Buffer.concat([head, Buffer.from('\n')]));
+  }
+
+  _transform(chunk: Buffer, _enc: BufferEncoding, done: TransformCallback) {
+    done(null, this.cipher.update(chunk));
+  }
+
+  _flush(done: TransformCallback) {
+    this.push(this.cipher.final());
+    done(null, this.cipher.getAuthTag());
+  }
+}
+
+/** بماذا يُقفل الملف: عبارة المالك (scrypt) أو مفتاح الخادم BACKUP_ENCRYPTION_KEY. */
+export type BackupLock = { passphrase: string; params?: ScryptParams } | { key: Buffer };
+
+/**
+ * مراحل التشفير كمجرى: ضغط gzip ثم AES-256-GCM. يُمرَّر إليها نص النسخة (JSON) ويخرج منها
+ * ملف `.patronbak` كامل.
+ */
+export async function encryptingStreams(lock: BackupLock): Promise<[Transform, Transform]> {
+  if ('passphrase' in lock) {
+    assertPassphrase(lock.passphrase);
+    const params = lock.params ?? DEFAULT_SCRYPT;
+    const salt = randomBytes(16);
+    const key = await scrypt(normalise(lock.passphrase), salt, 32, scryptOptions(params));
+    return [createGzip(), new SealStream(key, { name: 'scrypt', ...params, salt: salt.toString('base64') })];
+  }
+  if (lock.key.length !== 32) throw new BackupCryptoError('BACKUP_KEY_INVALID', 'The backup key must be 32 bytes');
+  return [createGzip(), new SealStream(lock.key, { name: 'key', check: keyCheck(lock.key) })];
 }
 
 /** Encrypt with a key made from the owner's passphrase (scrypt, random salt). */
@@ -140,11 +195,8 @@ export function isEncryptedBackup(buf: Buffer): boolean {
   return buf.subarray(0, 32).toString('latin1').includes(`"magic":"${PATRONBAK_MAGIC}"`);
 }
 
-/** The header and where the ciphertext starts; throws NOT_A_BACKUP on anything else. */
-export function readHeader(buf: Buffer): { header: PatronbakHeader; headBytes: Buffer; body: Buffer; tag: Buffer } {
-  const nl = buf.subarray(0, MAX_HEADER_BYTES + 1).indexOf(0x0a);
-  if (nl <= 0) throw new BackupCryptoError('NOT_A_BACKUP', 'Not an encrypted patron backup');
-  const headBytes = buf.subarray(0, nl);
+/** سطر الرأس (ما قبل أول سطر جديد)؛ أي شيء آخر يرفع NOT_A_BACKUP. */
+function parseHeader(headBytes: Buffer): PatronbakHeader {
   let header: PatronbakHeader;
   try {
     header = JSON.parse(headBytes.toString('utf8')) as PatronbakHeader;
@@ -158,6 +210,15 @@ export function readHeader(buf: Buffer): { header: PatronbakHeader; headBytes: B
   ) {
     throw new BackupCryptoError('NOT_A_BACKUP', 'Not an encrypted patron backup, or one made by a newer version');
   }
+  return header;
+}
+
+/** The header and where the ciphertext starts; throws NOT_A_BACKUP on anything else. */
+export function readHeader(buf: Buffer): { header: PatronbakHeader; headBytes: Buffer; body: Buffer; tag: Buffer } {
+  const nl = buf.subarray(0, MAX_HEADER_BYTES + 1).indexOf(0x0a);
+  if (nl <= 0) throw new BackupCryptoError('NOT_A_BACKUP', 'Not an encrypted patron backup');
+  const headBytes = buf.subarray(0, nl);
+  const header = parseHeader(headBytes);
   const rest = buf.subarray(nl + 1);
   if (rest.length < TAG_BYTES) throw new BackupCryptoError('WRONG_PASSPHRASE_OR_DAMAGED', 'The file is cut short');
   return { header, headBytes, body: rest.subarray(0, rest.length - TAG_BYTES), tag: rest.subarray(rest.length - TAG_BYTES) };
@@ -169,25 +230,33 @@ export interface DecryptSecrets {
   keyHex?: string | null;
 }
 
-/** Open a `.patronbak` file; returns the backup JSON bytes. */
-export async function decryptBackup(buf: Buffer, secrets: DecryptSecrets): Promise<Buffer> {
-  const { header, headBytes, body, tag } = readHeader(buf);
-  let key: Buffer;
+/** المفتاح الذي يطلبه رأس الملف: من العبارة السرية أو من BACKUP_ENCRYPTION_KEY. */
+async function keyFor(header: PatronbakHeader, secrets: DecryptSecrets): Promise<Buffer> {
   if (header.kdf.name === 'scrypt') {
     if (!secrets.passphrase) {
       throw new BackupCryptoError('PASSPHRASE_REQUIRED', 'This file was encrypted with a passphrase: give the passphrase');
     }
     const { N, r, p, salt } = header.kdf;
     checkScryptParams({ N, r, p });
-    key = await scrypt(normalise(secrets.passphrase), Buffer.from(salt, 'base64'), 32, scryptOptions({ N, r, p }));
-  } else {
-    const k = parseBackupKey(secrets.keyHex);
-    if (!k) throw new BackupCryptoError('KEY_REQUIRED', 'This file was encrypted with BACKUP_ENCRYPTION_KEY: give that key');
-    if (keyCheck(k) !== header.kdf.check) {
-      throw new BackupCryptoError('WRONG_KEY', 'This file was encrypted with a different BACKUP_ENCRYPTION_KEY');
-    }
-    key = k;
+    return scrypt(normalise(secrets.passphrase), Buffer.from(salt, 'base64'), 32, scryptOptions({ N, r, p }));
   }
+  const k = parseBackupKey(secrets.keyHex);
+  if (!k) throw new BackupCryptoError('KEY_REQUIRED', 'This file was encrypted with BACKUP_ENCRYPTION_KEY: give that key');
+  if (keyCheck(k) !== header.kdf.check) {
+    throw new BackupCryptoError('WRONG_KEY', 'This file was encrypted with a different BACKUP_ENCRYPTION_KEY');
+  }
+  return k;
+}
+
+const damaged = (header: PatronbakHeader) => new BackupCryptoError(
+  'WRONG_PASSPHRASE_OR_DAMAGED',
+  header.kdf.name === 'scrypt' ? 'Wrong passphrase, or the file is damaged' : 'The file is damaged',
+);
+
+/** Open a `.patronbak` file; returns the backup JSON bytes. */
+export async function decryptBackup(buf: Buffer, secrets: DecryptSecrets): Promise<Buffer> {
+  const { header, headBytes, body, tag } = readHeader(buf);
+  const key = await keyFor(header, secrets);
   try {
     const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(header.iv, 'base64'));
     decipher.setAAD(headBytes);
@@ -195,11 +264,49 @@ export async function decryptBackup(buf: Buffer, secrets: DecryptSecrets): Promi
     const zipped = Buffer.concat([decipher.update(body), decipher.final()]);
     return await gunzip(zipped);
   } catch {
-    throw new BackupCryptoError(
-      'WRONG_PASSPHRASE_OR_DAMAGED',
-      header.kdf.name === 'scrypt' ? 'Wrong passphrase, or the file is damaged' : 'The file is damaged',
-    );
+    throw damaged(header);
   }
+}
+
+/**
+ * ملف نسخة على القرص كمجرى يُقرأ قطعة قطعة: نصّ JSON مباشرة لملف عادي، أو فكّ التشفير ثم
+ * فكّ الضغط لملف `.patronbak` (يُقرأ الرأس والوسم من طرفي الملف أولًا). لا يُحمَّل الملف كله في
+ * الذاكرة. `stages` تُمرَّر كما هي إلى pipeline، و`damaged` هو الخطأ الذي يُرفع إن فشل فكّ التشفير
+ * أو الضغط (عبارة خاطئة أو ملف تالف): GCM لا يتحقق من الوسم إلا في آخر الملف.
+ */
+export async function openBackupFile(
+  path: string,
+  secrets: DecryptSecrets = {},
+): Promise<{ encrypted: boolean; stages: [Readable, ...Transform[]]; damaged: BackupCryptoError | null }> {
+  const fh = await open(path, 'r');
+  let header: PatronbakHeader;
+  let headBytes: Buffer;
+  let size: number;
+  let tag: Buffer;
+  try {
+    size = (await fh.stat()).size;
+    const first = Buffer.alloc(Math.min(size, MAX_HEADER_BYTES + 1));
+    await fh.read(first, 0, first.length, 0);
+    if (!isEncryptedBackup(first)) return { encrypted: false, stages: [createReadStream(path)], damaged: null };
+    const nl = first.indexOf(0x0a);
+    if (nl <= 0) throw new BackupCryptoError('NOT_A_BACKUP', 'Not an encrypted patron backup');
+    headBytes = first.subarray(0, nl);
+    header = parseHeader(headBytes);
+    if (size - nl - 1 < TAG_BYTES) throw new BackupCryptoError('WRONG_PASSPHRASE_OR_DAMAGED', 'The file is cut short');
+    tag = Buffer.alloc(TAG_BYTES);
+    await fh.read(tag, 0, TAG_BYTES, size - TAG_BYTES);
+  } finally {
+    await fh.close();
+  }
+  const key = await keyFor(header, secrets);
+  const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(header.iv, 'base64'));
+  decipher.setAAD(headBytes);
+  decipher.setAuthTag(tag);
+  const start = headBytes.length + 1;
+  const end = size - TAG_BYTES - 1;
+  // نص مشفّر فارغ: لا شيء يُقرأ (createReadStream يرفض نهاية قبل البداية)
+  const body = end >= start ? createReadStream(path, { start, end }) : Readable.from([]);
+  return { encrypted: true, stages: [body, decipher, createGunzip()], damaged: damaged(header) };
 }
 
 /** A backup file as bytes (plain JSON or `.patronbak`) → the parsed backup object. */

@@ -175,8 +175,9 @@ second purchase. Test offer 999 proves the token without real stock.
     `PriceWatchService` skips these categories (it quotes one offer at a time).
   - The store never loads these categories in `useCatalog`
     (`excludeCategory=pc-keys,intl-cards`); they have their own search pages
-    `/keys` and `/cards`. Watch backup size as they grow (backups load whole
-    tables).
+    `/keys` and `/cards`. Backups skip them unless referenced, and since
+    Dec 2026 the backup streams (pages of 500 rows, temp file, chunked Drive
+    upload), so its memory does not grow with the catalog.
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another
