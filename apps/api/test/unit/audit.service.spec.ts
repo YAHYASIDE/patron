@@ -25,7 +25,29 @@ describe('toAuditJson', () => {
     }) as any;
     expect(out).toEqual({
       user: { name: 'Sam', passwordHash: '[REDACTED]' },
-      devices: [{ token: 't', tokenHash: '[REDACTED]' }],
+      devices: [{ token: '[REDACTED]', tokenHash: '[REDACTED]' }],
+    });
+  });
+
+  it('redacts keys named like a secret: password, code(s), token(s), apiKey / api_key, secret, otp, any case', () => {
+    const out = toAuditJson({
+      password: 'p', PASSWORD: 'p', newPassword: 'n', code: '123456', codes: ['AAAA-BBBB'], token: 't', tokens: ['t'],
+      apiKey: 'k', api_key: 'k', ApiKey: 'k', secret: 's', clientSecret: 'c', otp: '1234', OTP: '9',
+      nested: { pin: { code: 'x' } },
+    }) as any;
+    expect(Object.values(out).filter((v) => v !== '[REDACTED]')).toEqual([{ pin: { code: '[REDACTED]' } }]);
+  });
+
+  it('keeps counts and flags under those names, and every look-alike field the audit trail relies on', () => {
+    const out = toAuditJson({
+      codes: 3, token: true, otp: null,
+      couponCode: 'EID10', orderNumber: 'PTN-1', codeId: 'c1', batchRef: 'b', resultType: 'code', passkeysRemoved: 2,
+      countryCode: 'ML', tokenCount: 1, secretary: 'x', codeword: 'y',
+    }) as any;
+    expect(out).toEqual({
+      codes: 3, token: true, otp: null,
+      couponCode: 'EID10', orderNumber: 'PTN-1', codeId: 'c1', batchRef: 'b', resultType: 'code', passkeysRemoved: 2,
+      countryCode: 'ML', tokenCount: 1, secretary: 'x', codeword: 'y',
     });
   });
 
