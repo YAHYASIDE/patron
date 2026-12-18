@@ -7,6 +7,15 @@ import { feasibility, judgeQuote } from './live-quote';
 import { purchaseCap } from './provider-engine.service';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { SupplyCheck, SupplyContext, SupplyLine } from '../orders/supply-check';
+import { SupplierQuote } from './adapters/provider-adapter.interface';
+
+/** سبب الجواب النهائي كما يقرؤه المالك. */
+const REASON_AR: Record<string, string> = {
+  out_of_stock: 'نفد أو لا يكفي المخزون للكمية',
+  blocked: 'محظور في البلد',
+  not_found: 'العرض غير موجود',
+  mapping: 'ربط المنتج بالمورّد غير صالح',
+};
 
 /** رسالة الزبون حين لا يبيعه أي مورّد الآن بسعر البيع (المتجر يترجمها). */
 export const NO_SUPPLIER_MESSAGE = 'هذا المنتج غير متوفر الآن بهذا السعر، جرّب لاحقًا';
@@ -14,13 +23,16 @@ export const NO_SUPPLIER_MESSAGE = 'هذا المنتج غير متوفر الآ
 /** أقصى انتظار لكل الفحص: بعده يُقبل الطلب كما قبل (والحرس باقٍ عند الشراء). */
 export const FEASIBILITY_DEADLINE_MS = 7_000;
 
+/** أقصى عمر لجواب محفوظ يُرفض به طلب: الأقدم يُسأل عنه المورّد من جديد قبل الرفض. */
+export const FRESH_MS = 10_000;
+
 /** لا يُكتب إشعار المالك عن المنتج نفسه أكثر من مرة في هذه المدة (والمفتاح يومي في القاعدة). */
 const NOTICE_EVERY_MS = 10 * 60_000;
 
 /**
  * قبل قبول الطلب (قبل الدفع): لكل منتج تسليمه آلي من مورّد، يجب أن يبيعه مورّد نشط سليم واحد على
  * الأقل الآن بما لا يتجاوز ما سيدفعه الزبون في القطعة (بعد خصم المنتج والكوبون، بالدولار بسعر صرف
- * العرض، ناقص سنت كما في الشراء) ولا التكلفة المتفق عليها. يُرفض الطلب فقط حين يجيب كل المورّدين
+ * العرض، ناقص سنت: الحدّ نفسه الذي يحرس الشراء) ولا التكلفة المتفق عليها. يُرفض الطلب فقط حين يجيب كل المورّدين
  * جوابًا نهائيًا (سعر أعلى، نفد، غير موجود). مورّد لا يجيب (مهلة أو خطأ) لا يمنع الطلب.
  */
 @Injectable()
@@ -37,11 +49,6 @@ export class SupplyFeasibilityService implements SupplyCheck {
   async assertFeasible(lines: SupplyLine[], ctx: SupplyContext): Promise<void> {
     const auto = lines.filter((l) => l.delivery === 'AUTO_PROVIDER');
     if (auto.length === 0) return;
-    // نصيب كل سطر من خصم الكوبون بنسبة سعره: ما يدفعه الزبون فعلًا في القطعة
-    const paidShare = ctx.subtotal.gt(0)
-      ? Prisma.Decimal.max(ctx.subtotal.minus(ctx.discount), 0).div(ctx.subtotal)
-      : new Prisma.Decimal(1);
-
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), FEASIBILITY_DEADLINE_MS);
@@ -50,7 +57,7 @@ export class SupplyFeasibilityService implements SupplyCheck {
     // خطأ غير متوقع في الفحص (قاعدة البيانات مثلًا) لا يمنع الطلب: يُقبل كما قبل، والحرس عند الشراء باقٍ
     const checks = Promise.all(
       auto.map((line) =>
-        this.checkLine(line, ctx.fxRate, paidShare).catch((err) => {
+        this.checkLine(line, ctx.fxRate).catch((err) => {
           this.logger.error(`supplier price check for ${line.productId} failed: ${(err as Error)?.message ?? err}`);
           return null;
         }),
@@ -75,17 +82,24 @@ export class SupplyFeasibilityService implements SupplyCheck {
   }
 
   /** null إن أمكن الشراء أو لم يُعرف (فيُقبل)، وإلا تفاصيل الرفض. */
-  private async checkLine(line: SupplyLine, fxRate: Prisma.Decimal, paidShare: Prisma.Decimal) {
+  private async checkLine(line: SupplyLine, fxRate: Prisma.Decimal) {
     const links = await this.registry.candidatesFor(line.productId);
     if (links.length === 0) return null; // assertAvailable رفضه قبل هذا إن لم يكن له مورّد
-    const paidUnit = line.unitPrice.mul(paidShare);
-    const quotes = await this.live.quoteMany(links);
-    const rows = links.map((link, i) => {
-      const guard = purchaseCap({ unitPrice: paidUnit, order: { fxRate } }, link.providerCost);
-      const verdict = judgeQuote(quotes[i], guard);
-      return { ...describe(link, quotes[i], verdict), maxUnitCost: guard.maxUnitCost, saleCeiling: guard.saleCeiling };
-    });
-    const decision = feasibility(rows.map((r) => r.verdict));
+    // الحدّ نفسه الذي يحرس الشراء (purchaseCap على سعر البند في الطلب): سعر القطعة بعد خصم المنتج ÷ سعر
+    // الصرف ناقص سنت، بلا حصة الكوبون؛ فالكوبون قد يأخذ الهامش كله بقاعدة المالك ولا يمنع الشراء
+    const guards = links.map((link) => purchaseCap({ unitPrice: line.unitPrice, order: { fxRate } }, link.providerCost));
+    const judge = (quotes: SupplierQuote[]) =>
+      links.map((link, i) => {
+        const verdict = judgeQuote(quotes[i], guards[i]);
+        return { ...describe(link, quotes[i], verdict), maxUnitCost: guards[i].maxUnitCost, saleCeiling: guards[i].saleCeiling };
+      });
+    let rows = judge(await this.live.quoteMany(links, { quantity: line.quantity }));
+    let decision = feasibility(rows.map((r) => r.verdict));
+    // لا رفض بجواب محفوظ قديم: يُسأل المورّدون مرة أخرى بأجوبة لا يتجاوز عمرها FRESH_MS قبل الرفض
+    if (decision === 'blocked') {
+      rows = judge(await this.live.quoteMany(links, { quantity: line.quantity, maxAgeMs: FRESH_MS }));
+      decision = feasibility(rows.map((r) => r.verdict));
+    }
     if (decision === 'unknown') {
       this.logger.warn(`supplier price check for ${line.productId}: no supplier answered; order accepted, purchase guards still apply`);
     }
@@ -108,7 +122,7 @@ export class SupplyFeasibilityService implements SupplyCheck {
     const ceiling = rows[0]?.saleCeiling;
     const detail = rows
       .map((r) => {
-        if (r.cost === undefined) return `${r.code}: ${r.reason === 'out_of_stock' ? 'نفد' : r.reason === 'blocked' ? 'محظور في البلد' : 'العرض غير موجود'}`;
+        if (r.cost === undefined) return `${r.code}: ${REASON_AR[r.reason ?? ''] ?? 'العرض غير موجود'}`;
         const aboveSale = ceiling !== undefined && r.cost > ceiling;
         return `${r.code}: ${usd(r.cost)} (${aboveSale ? 'أعلى من سعر البيع' : `أعلى من التكلفة المتفق عليها ${usd(r.maxUnitCost)}`})`;
       })
@@ -118,8 +132,10 @@ export class SupplyFeasibilityService implements SupplyCheck {
       priority: 'HIGH',
       title: `منتج ${line.productNameAr}: لا يوجد مورّد يبيعه بأقل من سعر البيع الآن`,
       body:
-        `رُفض طلب زبون قبل الدفع لأن أسعار المورّدين الآن أعلى مما سيدفعه (${usd(ceiling)} للقطعة) أو العرض غير متوفر: ${detail}. ` +
-        'ارفع سعر البيع أو اربط مورّدًا أرخص من صفحة المنتج.',
+        `رُفض طلب زبون قبل الدفع (${line.quantity} قطعة) لأن أسعار المورّدين الآن أعلى مما سيدفعه (${usd(ceiling)} للقطعة) أو العرض غير متوفر: ${detail}. ` +
+        (rows.some((r) => r.reason === 'mapping')
+          ? 'صحّح ربط المنتج بالمورّد، أو ارفع سعر البيع أو اربط مورّدًا أرخص من صفحة المنتج.'
+          : 'ارفع سعر البيع أو اربط مورّدًا أرخص من صفحة المنتج.'),
       link: `/products/${line.productId}`,
       entityType: 'Product',
       entityId: line.productId,

@@ -256,12 +256,13 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
 
   /**
    * تكلفة القطعة الآن بالدولار لمقارنة المورّدين: قراءة المشغّل وسعر صرفه فقط، بالحساب نفسه الذي
-   * يسبق الشراء (`costNow`). فئة لا يقدّمها المشغّل أو مشغّل غير موجود جواب نهائي (`not_found`)؛
-   * خطأ الشبكة أو سعر صرف غير صالح لا يثبت شيئًا (`error`).
+   * يسبق الشراء (`costNow`). فئة لا يقدّمها المشغّل أو مشغّل غير موجود جواب نهائي (`not_found`)؛ ربط
+   * لا يصلح للشراء (رمز غير مفهوم، عملة الحساب ليست الدولار، مشغّل لا يقبل القيم المحلية) جواب نهائي
+   * `mapping`؛ خطأ الشبكة أو سعر صرف غير صالح لا يثبت شيئًا (`error`). الكمية لا تُفحص هنا.
    */
   async quote(providerSku: string, creds: ProviderCredentials): Promise<SupplierQuote> {
     const sku = parseSku(providerSku);
-    if (!sku) return { ok: false, reason: 'not_found' };
+    if (!sku) return { ok: false, reason: 'mapping' };
     let op: Operator;
     try {
       op = await this.call<Operator>(creds, `/operators/${sku.operatorId}`);
@@ -271,7 +272,10 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
       return { ok: false, reason: /timed out/i.test(e?.message ?? '') ? 'timeout' : 'error' };
     }
     const priced = costNow(op, sku);
-    if (priced.status === 'FAILED') return { ok: false, reason: priced.retryable ? 'error' : 'not_found' };
+    if (priced.status === 'FAILED') {
+      if (priced.retryable) return { ok: false, reason: 'error' };
+      return { ok: false, reason: priced.errorCode === 'bad_amount' ? 'not_found' : 'mapping' };
+    }
     // القيمة المحلية مقسومة على سعر صرف حساب غير دولاري ليست دولارًا: لا مقارنة بها
     if (sku.local && (op.senderCurrencyCode ?? 'USD').toUpperCase() !== 'USD') return { ok: false, reason: 'error' };
     return { ok: true, cost: priced.cost, currency: 'USD' };

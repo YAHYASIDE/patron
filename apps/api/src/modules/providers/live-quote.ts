@@ -20,7 +20,12 @@ export interface PurchaseGuard {
 /** هامش التقريب على التكلفة المتفق عليها، مطابق لـpriceCheck في GamesDrop وReloadly. */
 const COST_TOLERANCE = 1.005;
 
-const DEFINITIVE: ReadonlySet<SupplierQuoteFailure> = new Set(['not_found', 'out_of_stock', 'blocked']);
+const DEFINITIVE: ReadonlySet<SupplierQuoteFailure> = new Set(['not_found', 'out_of_stock', 'blocked', 'mapping']);
+
+/** هل الجواب نهائي من المورّد (لا خطأ ولا مهلة)؟ */
+export function isDefinitive(quote: SupplierQuote): boolean {
+  return quote.ok || DEFINITIVE.has(quote.reason);
+}
 
 export function judgeQuote(quote: SupplierQuote, guard: PurchaseGuard): QuoteVerdict {
   if (!quote.ok) return DEFINITIVE.has(quote.reason) ? 'gone' : 'unknown';
@@ -37,9 +42,10 @@ export interface RankEntry<T> {
 
 /**
  * ترتيب المرشّحين للشراء: من يناسب سعره الآن أولًا من الأرخص إلى الأغلى (التعادل يحفظ ترتيب
- * الأولوية الأصلي)، ثم من لم يُعرف سعره بترتيبه الأصلي (المحوّل يحرس السعر عند الشراء). يُستبعد
- * من سعره فوق الحدّ أو من أجاب بأنه لا يملك العرض. إن لم يناسب أحد يقينًا فالترتيب الأصلي كما هو
- * (`ranked: false`): المقارنة لا تُنقص خيارات الشراء أبدًا، والمحوّلات تفحص السعر لحظة الشراء.
+ * الأولوية الأصلي)، ثم من لم يُعرف سعره، ثم من كان سعره فوق الحدّ أو أجاب بأنه لا يملك العرض (قد
+ * يكون جوابه محفوظًا منذ دقيقة وتغيّر)، كلٌّ بترتيبه الأصلي. لا يُحذف أحد: المقارنة لا تُنقص خيارات
+ * الشراء أبدًا، والمحوّلات تفحص السعر لحظة الشراء. إن لم يناسب أحد يقينًا فالترتيب الأصلي كما هو
+ * (`ranked: false`).
  */
 export function rankByLiveCost<T>(entries: Array<RankEntry<T>>): { ordered: T[]; ranked: boolean } {
   const fits = entries
@@ -48,7 +54,8 @@ export function rankByLiveCost<T>(entries: Array<RankEntry<T>>): { ordered: T[];
     .sort((a, b) => (a.e.quote.ok && b.e.quote.ok ? a.e.quote.cost - b.e.quote.cost : 0) || a.i - b.i);
   if (fits.length === 0) return { ordered: entries.map((e) => e.link), ranked: false };
   const unknown = entries.filter((e) => e.verdict === 'unknown');
-  return { ordered: [...fits.map(({ e }) => e.link), ...unknown.map((e) => e.link)], ranked: true };
+  const rest = entries.filter((e) => e.verdict === 'over' || e.verdict === 'gone');
+  return { ordered: [...fits.map(({ e }) => e.link), ...unknown.map((e) => e.link), ...rest.map((e) => e.link)], ranked: true };
 }
 
 /**

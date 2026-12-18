@@ -11,16 +11,13 @@ export interface SupplyLine {
   productNameAr: string;
   delivery: DeliveryMode;
   quantity: number;
-  /** سعر القطعة بعملة العرض بعد خصم المنتج (قبل الكوبون). */
+  /** سعر القطعة بعملة العرض بعد خصم المنتج (قبل الكوبون)، كما يُحفظ في البند ويحرس الشراء. */
   unitPrice: Prisma.Decimal;
 }
 
 export interface SupplyContext {
   /** وحدات عملة العرض لكل دولار. */
   fxRate: Prisma.Decimal;
-  subtotal: Prisma.Decimal;
-  /** خصم الكوبون على العرض كله، يوزَّع على السطور بنسبة أسعارها. */
-  discount: Prisma.Decimal;
 }
 
 export interface SupplyCheck {

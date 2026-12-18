@@ -432,7 +432,14 @@ describe('ReloadlyAdapter.quote (مقارنة المورّدين، قراءة ف
     await expect(adapter.quote('651:100', creds())).resolves.toEqual({ ok: false, reason: 'not_found' });
     mockApi({ [AUTH]: [token()], [`${API}/operators/651`]: [resp({ errorCode: 'OPERATOR_NOT_FOUND' }, 404)] });
     await expect(adapter.quote('651:100', creds())).resolves.toEqual({ ok: false, reason: 'not_found' });
-    await expect(adapter.quote('bad', creds())).resolves.toEqual({ ok: false, reason: 'not_found' });
+  });
+
+  it('ربط لا يصلح للشراء (رمز غير مفهوم، عملة الحساب ليست الدولار، لا قيم محلية): mapping', async () => {
+    await expect(adapter.quote('bad', creds())).resolves.toEqual({ ok: false, reason: 'mapping' });
+    mockApi({ [AUTH]: [token()], [`${API}/operators/700`]: [resp(operator({ operatorId: 700, senderCurrencyCode: 'EUR' }))] });
+    await expect(adapter.quote('700:usd:5', creds())).resolves.toEqual({ ok: false, reason: 'mapping' });
+    mockApi({ [AUTH]: [token()], [`${API}/operators/651`]: [resp(operator({ supportsLocalAmounts: false }))] });
+    await expect(adapter.quote('651:100', creds())).resolves.toEqual({ ok: false, reason: 'mapping' });
   });
 
   it('خطأ الشبكة أو سعر صرف غير صالح: error لا يمنع شيئًا', async () => {

@@ -100,12 +100,12 @@ export class QuotesService {
     const fees = ZERO();
     const total = subtotal.minus(discount).plus(fees).plus(taxAmount);
 
-    // قبل قبول الطلب: منتج يُسلَّم آليًا من مورّد يجب أن يبيعه مورّد الآن بما لا يتجاوز ما سيدفعه
-    // الزبون فيه (بعد الخصم والكوبون). يُرفض فقط بجواب نهائي من كل المورّدين؛ مورّد لا يجيب لا يمنعه.
+    // قبل قبول الطلب: منتج يُسلَّم آليًا من مورّد يجب أن يبيعه مورّد الآن ضمن حدّ الشراء نفسه (سعر القطعة
+    // بعد خصم المنتج). يُرفض فقط بجواب نهائي من كل المورّدين؛ مورّد لا يجيب لا يمنعه.
     if (this.supply) {
       await this.supply.assertFeasible(
         priced.map((p) => ({ productId: p.productId, productNameAr: p.productNameAr, delivery: p.delivery, quantity: p.quantity, unitPrice: p.unitPrice })),
-        { fxRate: rate, subtotal, discount },
+        { fxRate: rate },
       );
     }
 

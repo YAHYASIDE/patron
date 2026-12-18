@@ -115,16 +115,18 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
   }
 
   /**
-   * سعر العرض الآن بالدولار لمقارنة المورّدين (find-one لقطعة واحدة، قراءة فقط). لا يُعدّ جوابًا
+   * سعر القطعة الآن بالدولار لمقارنة المورّدين (find-one بالكمية المطلوبة، قراءة فقط؛ canFulfillQuantity
+   * يقول هل يكفي المخزون). لا يُعدّ جوابًا
    * نهائيًا إلا «العرض غير موجود» و«نفد» و«محظور في البلد»؛ أي رمز خطأ آخر (مصادقة، ازدحام…)
    * أو عملة غير الدولار لا يثبت شيئًا فيعود `error`، حتى لا يُرفض طلب زبون بسبب عطل عندنا.
    */
-  async quote(providerSku: string, creds: ProviderCredentials): Promise<SupplierQuote> {
+  async quote(providerSku: string, creds: ProviderCredentials, quantity = 1): Promise<SupplierQuote> {
     const offerId = Number(providerSku);
-    if (!Number.isInteger(offerId) || offerId <= 0) return { ok: false, reason: 'not_found' };
+    if (!Number.isInteger(offerId) || offerId <= 0) return { ok: false, reason: 'mapping' };
+    const qty = Number.isInteger(quantity) && quantity > 0 ? quantity : 1;
     let quote: Quote;
     try {
-      quote = await this.post<Quote>(creds, '/api/v1/offers/find-one', { offerId, quantity: 1, countryCode: this.country(creds) });
+      quote = await this.post<Quote>(creds, '/api/v1/offers/find-one', { offerId, quantity: qty, countryCode: this.country(creds) });
     } catch (err) {
       return { ok: false, reason: /timed out/i.test((err as Error)?.message ?? '') ? 'timeout' : 'error' };
     }

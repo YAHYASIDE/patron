@@ -118,7 +118,7 @@ export class ProviderEngine {
     // مقارنة لطلب مفتوح عند مورّد أو مورّد فرضه الموظف: هناك مورّد واحد فقط مسموح.
     let compared: LiveComparison | undefined;
     if (!onlyProviderId && candidates.length >= 2 && this.liveQuotes) {
-      const ranking = await this.liveQuotes.rank(candidates, (c) => purchaseCap(item, c.providerCost));
+      const ranking = await this.liveQuotes.rank(candidates, (c) => purchaseCap(item, c.providerCost), item.quantity);
       candidates = ranking.ordered;
       compared = { ranked: ranking.ranked, quotes: ranking.compared };
       this.logger.log(

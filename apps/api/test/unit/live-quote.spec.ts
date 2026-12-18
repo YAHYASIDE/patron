@@ -21,11 +21,11 @@ describe('مقارنة الأسعار: المنطق الخالص', () => {
     expect(judgeQuote(ok(9.04), guard)).toBe('fits'); // هامش التقريب 0.5% كما في المحوّلات
     expect(judgeQuote(ok(9.5), guard)).toBe('over'); // فوق التكلفة المتفق عليها
     expect(judgeQuote(ok(10), { maxUnitCost: 10, saleCeiling: 9.99 })).toBe('over'); // فوق ما دفعه الزبون، بلا هامش
-    for (const r of ['not_found', 'out_of_stock', 'blocked'] as const) expect(judgeQuote(no(r), guard)).toBe('gone');
+    for (const r of ['not_found', 'out_of_stock', 'blocked', 'mapping'] as const) expect(judgeQuote(no(r), guard)).toBe('gone');
     for (const r of ['error', 'timeout', 'unsupported'] as const) expect(judgeQuote(no(r), guard)).toBe('unknown');
   });
 
-  it('rankByLiveCost: الأرخص أولًا، التعادل بالأولوية، غير المعروف بعدها، ويُستبعد ما فوق الحد أو نفد', () => {
+  it('rankByLiveCost: الأرخص أولًا، التعادل بالأولوية، غير المعروف بعدها، وما فوق الحد أو نفد في الآخر (لا يُحذف أحد)', () => {
     const r = rankByLiveCost([
       { link: 'A', quote: ok(8), verdict: 'fits' },
       { link: 'B', quote: no('error'), verdict: 'unknown' },
@@ -34,7 +34,7 @@ describe('مقارنة الأسعار: المنطق الخالص', () => {
       { link: 'E', quote: ok(7), verdict: 'fits' },
       { link: 'F', quote: no('out_of_stock'), verdict: 'gone' },
     ]);
-    expect(r).toEqual({ ordered: ['C', 'E', 'A', 'B'], ranked: true });
+    expect(r).toEqual({ ordered: ['C', 'E', 'A', 'B', 'D', 'F'], ranked: true });
   });
 
   it('rankByLiveCost: لا سعر مناسب لأحد = الترتيب الأصلي كما هو (المحوّل يحرس عند الشراء)', () => {
@@ -118,6 +118,25 @@ describe('LiveQuoteService', () => {
     registry.getAdapter.mockReturnValue(fixed);
     await expect(service.quote(link({ provider: { code: 'fazercards' }, providerCost: '7.5' }))).resolves.toEqual(ok(7.5));
     expect(registry.credentialsFor).not.toHaveBeenCalled();
+  });
+
+  it('maxAgeMs: جواب محفوظ أقدم من الحد يُعاد السؤال عنه، والأحدث يُستعمل', async () => {
+    await service.quote(link());
+    clock += 5_000;
+    await service.quote(link(), { maxAgeMs: 10_000 });
+    expect(adapter.quote).toHaveBeenCalledTimes(1);
+    clock += 6_000;
+    await service.quote(link(), { maxAgeMs: 10_000 });
+    expect(adapter.quote).toHaveBeenCalledTimes(2);
+  });
+
+  it('الكمية تصل المحوّل، ولكل كمية جوابها المحفوظ', async () => {
+    await service.quote(link(), { quantity: 3 });
+    await service.quote(link());
+    await service.quote(link(), { quantity: 3 });
+    expect(adapter.quote).toHaveBeenCalledTimes(2);
+    expect(adapter.quote.mock.calls[0][2]).toBe(3);
+    expect(adapter.quote.mock.calls[1][2]).toBe(1);
   });
 
   it('quoteMany: بالتوازي بحد أقصى 4، وبترتيب الروابط', async () => {
@@ -217,7 +236,7 @@ describe('ProviderEngine + مقارنة الأسعار اللحظية', () => {
     await expect(engine.fulfilItem('item-1')).resolves.toMatchObject({ providerId: 'prov-gd' });
   });
 
-  it('يستبعد المورّد الأرخص إن تجاوز ما دفعه الزبون أو نفد، ويشتري ممن يناسب', async () => {
+  it('يؤخّر المورّد الأرخص إن تجاوز ما دفعه الزبون، ويشتري ممن يناسب أولًا', async () => {
     gd.quote.mockResolvedValue(ok(10.5)); // فوق 9.99
     rl.quote.mockResolvedValue(ok(8.9));
     await expect(engine.fulfilItem('item-1')).resolves.toMatchObject({ providerId: 'prov-rl' });
@@ -250,6 +269,24 @@ describe('ProviderEngine + مقارنة الأسعار اللحظية', () => {
     await expect(engine.fulfilItem('item-1')).resolves.toMatchObject({ status: 'DELIVERED', providerId: 'prov-gd' });
   });
 
+  it('من سعره المحفوظ فوق الحد يبقى في آخر الترتيب: إن فشل الأرخص يُجرَّب (المحوّل يحرس السعر)', async () => {
+    gd.quote.mockResolvedValue(ok(10.5)); // محفوظ منذ دقيقة: فوق 9.99
+    rl.quote.mockResolvedValue(ok(7));
+    rl.fulfil.mockResolvedValue({ status: 'FAILED', errorCode: 'out_of_stock', errorMessage: 'x', retryable: true, raw: {} });
+    await expect(engine.fulfilItem('item-1')).resolves.toMatchObject({ status: 'DELIVERED', providerId: 'prov-gd' });
+    expect(rl.fulfil.mock.invocationCallOrder[0]).toBeLessThan(gd.fulfil.mock.invocationCallOrder[0]);
+  });
+
+  it('يسأل المورّدين بكمية البند', async () => {
+    prisma.orderItem.findUniqueOrThrow.mockResolvedValue({
+      id: 'item-1', orderId: 'o-1', productId: 'p1', quantity: 2, attemptCount: 1, inputs: [], unitPrice: '10', order: { fxRate: '1' },
+    });
+    gd.quote.mockResolvedValue(ok(8));
+    rl.quote.mockResolvedValue(ok(8));
+    await engine.fulfilItem('item-1');
+    expect(gd.quote.mock.calls[0][2]).toBe(2);
+  });
+
   it('مورّد واحد: لا سؤال إضافي (المحوّل يفحص السعر عند الشراء)', async () => {
     registry.candidatesFor.mockResolvedValue([candidates[0]]);
     await engine.fulfilItem('item-1');
@@ -280,7 +317,7 @@ describe('SupplyFeasibilityService (قبل قبول الطلب)', () => {
   const line = (over: Partial<any> = {}): SupplyLine => ({
     productId: 'p1', productNameAr: 'بطاقة', delivery: 'AUTO_PROVIDER', quantity: 1, unitPrice: D(10), ...over,
   });
-  const ctx = (over: Partial<any> = {}) => ({ fxRate: D(1), subtotal: D(10), discount: D(0), ...over });
+  const ctx = (over: Partial<any> = {}) => ({ fxRate: D(1), ...over });
 
   beforeEach(() => {
     registry = { candidatesFor: jest.fn().mockResolvedValue(links) };
@@ -319,11 +356,24 @@ describe('SupplyFeasibilityService (قبل قبول الطلب)', () => {
     await expect(service.assertFeasible([line()], ctx())).resolves.toBeUndefined();
   });
 
-  it('الكوبون يخفض ما يدفعه الزبون: سعر كان يناسب يصبح فوق سعر البيع', async () => {
-    live.quoteMany.mockResolvedValue([ok(8.5), ok(8.6)]);
-    await expect(service.assertFeasible([line()], ctx())).resolves.toBeUndefined();
-    // خصم 2 من 10 → يدفع 8 → الحد 7.99
-    await expect(service.assertFeasible([line()], ctx({ discount: D(2) }))).rejects.toBeInstanceOf(BadRequestException);
+  it('يسأل بكمية السطر، ويعيد السؤال بأجوبة حديثة (≤ 10 ث) قبل أي رفض', async () => {
+    live.quoteMany.mockResolvedValueOnce([ok(12), no('out_of_stock')]).mockResolvedValueOnce([ok(12), ok(8)]);
+    await expect(service.assertFeasible([line({ quantity: 3 })], ctx())).resolves.toBeUndefined();
+    expect(live.quoteMany.mock.calls[0][1]).toEqual({ quantity: 3 });
+    expect(live.quoteMany.mock.calls[1][1]).toEqual({ quantity: 3, maxAgeMs: 10_000 });
+    expect(staff.notify).not.toHaveBeenCalled();
+  });
+
+  it('جواب مقبول لا يُعاد السؤال عنه', async () => {
+    live.quoteMany.mockResolvedValue([ok(8), ok(12)]);
+    await service.assertFeasible([line()], ctx());
+    expect(live.quoteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('ربط غير صالح يُذكر للمالك بسببه', async () => {
+    live.quoteMany.mockResolvedValue([no('mapping'), ok(12)]);
+    await expect(service.assertFeasible([line()], ctx())).rejects.toBeInstanceOf(BadRequestException);
+    expect(staff.notify.mock.calls[0][0].body).toContain('ربط المنتج بالمورّد غير صالح');
   });
 
   it('عملة العرض تُحوّل بسعر الصرف: 400 أوقية بسعر 40 = 10 دولارات', async () => {
@@ -357,7 +407,7 @@ describe('SupplyFeasibilityService: عطل غير متوقع', () => {
     const service = new SupplyFeasibilityService(registry as any, { quoteMany: jest.fn() } as any, { notify: jest.fn() } as any);
     await expect(service.assertFeasible(
       [{ productId: 'p1', productNameAr: 'x', delivery: 'AUTO_PROVIDER', quantity: 1, unitPrice: D(10) }],
-      { fxRate: D(1), subtotal: D(10), discount: D(0) },
+      { fxRate: D(1) },
     )).resolves.toBeUndefined();
   });
 });

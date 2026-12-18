@@ -173,22 +173,25 @@ second purchase. Test offer 999 proves the token without real stock.
   - Purchase-time guards (`saleCeiling`/`maxUnitCost` in the adapters) are
     unchanged: nothing is ever bought at a loss.
 - **Live supplier price comparison (owner, 18 Dec 2026: «قارن الأسعار قبل قبول الطلب، واشترِ من الأرخص»):**
-  - Adapters expose `quote(providerSku, creds)` (read only, USD): GamesDrop `find-one` qty 1, Reloadly
-    `GET /operators/{id}` through `costNow` (the same cost math as `fulfil`). Definitive answers:
-    `not_found|out_of_stock|blocked`; `error|timeout|unsupported` prove nothing. Fixed-price adapters
+  - Adapters expose `quote(providerSku, creds, quantity?)` (read only, USD per unit): GamesDrop `find-one`
+    with the line quantity (`canFulfillQuantity`), Reloadly `GET /operators/{id}` through `costNow` (the
+    same cost math as `fulfil`; quantity not checked). Definitive answers: `not_found|out_of_stock|blocked|
+    mapping` (mapping = the link cannot be bought: bad SKU, non-USD account, no local amounts);
+    `error|timeout|unsupported` prove nothing. Fixed-price adapters
     (fazercards/foxreload) quote their `providerCost`.
-  - `LiveQuoteService` (`providers/live-quote.service.ts`): cache per (provider, sku) 60 s (errors 15 s),
+  - `LiveQuoteService` (`providers/live-quote.service.ts`): cache per (provider, sku, quantity) 60 s (errors 15 s), `maxAgeMs` to refuse older answers,
     in-flight coalescing, 5 s timeout, 4 parallel. Pure rules in `providers/live-quote.ts`
     (`judgeQuote` fits|over|gone|unknown, `rankByLiveCost`, `feasibility`).
   - Fulfilment (`ProviderEngine.fulfilItem`): with ≥2 candidates and no open/forced supplier, candidates
-    are re-ordered: fitting quotes cheapest first (tie → priority), then unknown ones; over/gone dropped;
+    are re-ordered: fitting quotes cheapest first (tie → priority), then unknown ones, then over/gone at the end (never dropped: a cached answer may be stale);
     no fitting quote → the old priority order. Failover/idempotency unchanged (never after an unconfirmed
     attempt; key per item+provider). The comparison is saved on each purchase row:
     `provider_calls.requestBody.liveQuotes {ranked, quotes[], chosen}`.
   - Before payment (`QuotesService.create` → token `SUPPLY_CHECK` from the global `SupplyCheckModule` →
     `SupplyFeasibilityService`): each AUTO_PROVIDER line needs one supplier quoting ≤ what the customer
-    pays per unit (after product discount and the coupon's pro-rata share, ÷ quote FX, − 1 cent) and ≤
-    agreed cost ×1.005. Blocked only if every supplier answered definitively → 400 `NO_SUPPLIER_AT_PRICE`
+    pays per unit with exactly the purchase guard `purchaseCap` (unit price after product discount, ÷ quote
+    FX, − 1 cent; NO coupon share: a coupon may take the whole margin) and ≤ agreed cost ×1.005. Blocked only
+    if every supplier answered definitively, and only after re-asking with answers ≤ 10 s old → 400 `NO_SUPPLIER_AT_PRICE`
     («هذا المنتج غير متوفر الآن بهذا السعر، جرّب لاحقًا», with `productId`; the store drops the line and
     says why) + HIGH notice `supplier.no_seller:<productId>:<day>` (in-memory 10 min throttle). No answer or
     the whole check over 7 s → accepted as before.
