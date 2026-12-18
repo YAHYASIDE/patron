@@ -29,6 +29,9 @@ WORKDIR /app
 
 # dumb-init reaps zombies and forwards signals, so SIGTERM actually reaches
 # Node and in-flight requests drain instead of being severed.
+# ترقية حزم Alpine الأساسية (busybox وssl_client…) إلى إصلاحاتها الأمنية
+# المنشورة بعد صورة node الأساسية، فلا يُسقط فحص Trivy البناء عند كل ثغرة جديدة.
+RUN apk upgrade --no-cache
 RUN apk add --no-cache openssl dumb-init curl \
  && addgroup -g 1001 -S nodejs \
  && adduser -u 1001 -S patron -G nodejs \
