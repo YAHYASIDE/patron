@@ -96,6 +96,14 @@ describe('GamesDropAdapter', () => {
     expect(bodyOf(fn, '/api/v1/offers/create-order')).toHaveLength(0);
   });
 
+  it('never buys above what the customer paid: no rounding tolerance on the sale ceiling', async () => {
+    // 10.03 يمرّ بهامش التقريب على التكلفة (10 × 1.005) لكنه فوق ما دفعه الزبون ناقص سنت (9.99)
+    const fn = mockApi({ '/api/v1/offers/find-one': [resp(quote({ price: 10.03 }))] });
+    const out = await adapter.fulfil(req({ maxUnitCost: 9.99, saleCeiling: 9.99 }), creds);
+    expect(out).toMatchObject({ status: 'FAILED', errorCode: 'below_sale_price', retryable: true });
+    expect(bodyOf(fn, '/api/v1/offers/create-order')).toHaveLength(0);
+  });
+
   it('an invalid player id stops before any purchase', async () => {
     const fn = mockApi({
       '/api/v1/offers/find-one': [resp(quote())],

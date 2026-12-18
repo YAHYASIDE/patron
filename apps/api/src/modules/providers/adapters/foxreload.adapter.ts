@@ -41,7 +41,8 @@ export class FoxReloadAdapter extends BaseHttpAdapter implements ProviderAdapter
       });
       return this.toOutcome(res);
     } catch (err) {
-      return this.toFailure(err);
+      // مهلة أو 5xx بعد الإرسال: ربما اشترى المورّد، فلا انتقال إلى مورّد آخر
+      return this.toSubmitFailure(err, req.idempotencyKey);
     }
   }
 
@@ -53,7 +54,7 @@ export class FoxReloadAdapter extends BaseHttpAdapter implements ProviderAdapter
       });
       return this.toOutcome(res);
     } catch (err) {
-      return this.toFailure(err);
+      return this.lookupFailed(providerRef, err);
     }
   }
 
@@ -119,10 +120,6 @@ export class FoxReloadAdapter extends BaseHttpAdapter implements ProviderAdapter
       retryable: res.status_code === 3, // 3 = provider temporarily unavailable
       raw: res,
     };
-  }
-
-  private toFailure(err: unknown): FulfilOutcome {
-    return this.toTransportFailure(err);
   }
 }
 

@@ -86,6 +86,7 @@ interface GdOrder {
 @Injectable()
 export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter, ProviderAdapterCatalog {
   readonly code = 'gamesdrop';
+  readonly quotesLivePrice = true;
 
   private headers(creds: ProviderCredentials) {
     return { authorization: creds.apiKey };
@@ -132,7 +133,7 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
     if (quote.countryCompatibility === 'blocked') {
       return fail('country_blocked', `This offer cannot be activated in ${countryCode}`, false, quote);
     }
-    const tooDear = this.priceCheck(quote.price, req.maxUnitCost, quote);
+    const tooDear = this.priceCheck(quote.price, req, quote);
     if (tooDear) return tooDear;
 
     const customer: Record<string, string> = {};
@@ -221,13 +222,18 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
     }
     const quoteError = errorCode(quote);
     if (quoteError) return fail(quoteError.toLowerCase(), 'find-one refused the offer', false, quote);
-    const tooDear = this.priceCheck(quote.price, req.maxUnitCost, quote);
+    const tooDear = this.priceCheck(quote.price, req, quote);
     if (tooDear) return tooDear;
     return this.createOrder(creds, req, offerId, countryCode, quote, customer, false);
   }
 
-  private priceCheck(price: number, maxUnitCost: number | undefined, raw: unknown): FulfilOutcome | null {
+  private priceCheck(price: number, req: FulfilRequest, raw: unknown): FulfilOutcome | null {
+    const { maxUnitCost, saleCeiling } = req;
     if (!Number.isFinite(price) || price <= 0) return fail('bad_quote', 'GamesDrop returned no usable price', true, raw);
+    // حدّ صارم بلا هامش: لا نشتري للزبون بأكثر مما دفعه (قد يكون مورّد آخر أرخص، فلا يوقف التجربة)
+    if (saleCeiling !== undefined && price > saleCeiling) {
+      return fail('below_sale_price', `Supplier price ${price} is above what the customer paid (${saleCeiling} per unit)`, true, raw);
+    }
     // a small tolerance for rounding; anything more waits for the owner
     if (maxUnitCost !== undefined && maxUnitCost > 0 && price > maxUnitCost * 1.005) {
       return fail('price_above_cost', `Supplier price ${price} is above the agreed cost ${maxUnitCost}`, false, raw);
