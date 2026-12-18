@@ -249,6 +249,19 @@ second purchase. Test offer 999 proves the token without real stock.
     owner-hidden products (inactive with none of our flags) are never shown; the lock row is not backed up;
   - store `/airtime` (`components/AirtimeSection.tsx`: country → operator → phone + amount), section `airtime`
     in `lib/bulk.ts`. Backups skip these products unless referenced.
+- Supplier pages (owner, 18 Dec 2026: «اعرض كل مورّد وحده وما عنده، وقارن الأسعار»), read only,
+  `providers.read`, separate `SupplierBoardController` on `admin/providers` (ProvidersController untouched):
+  `GET board` (cards from the DB only: stored balance/health, links, selling, today's spend/failures),
+  `GET :id/overview` (status() live + catalog stats from the census settings per code via
+  `catalogStats()`, product counts by category, stop flags keyPaused/autoFrozen/lockedStop/
+  priceJumpStop/airtimeHeld(+reason)/airtimeGone, last 20 `fulfil` provider_calls without bodies,
+  7/30-day ok/failed/spend with the same cost SQL as `spentToday`), `GET compare?search&brand&country&
+  cheaper&page` (live = products with ≥2 active links, cost = `providerCost` per link; then the stored
+  Reloadly census pairs not yet linked to both, labelled with the census date; `pageWindow()` pages
+  live first). Pure helpers in `supplier-board.ts`. Admin: `/suppliers` = cards + price-watch +
+  connect forms for a missing supplier, `/suppliers/[id]` tabs (الحالة والرصيد / ما عنده / ما نبيعه
+  منه / الطلبات الأخيرة; GamesDrop tools on its page, Reloadly status/keys on its page),
+  `/suppliers/compare`. The old page's forms live in `components/suppliers/SupplierTools.tsx`.
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another

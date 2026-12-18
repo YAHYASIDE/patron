@@ -212,6 +212,10 @@ describe('Auth & permissions (e2e)', () => {
     const login = await http().post('/auth/login').send({ email, password });
     await http().get('/users').set('authorization', `Bearer ${login.body.accessToken}`).expect(403);
     await http().get('/roles').set('authorization', `Bearer ${login.body.accessToken}`).expect(403);
+    // لوحة المورّدين ومقارنة الأسعار: providers.read فقط
+    for (const path of ['/admin/providers/board', '/admin/providers/compare', `/admin/providers/${'0'.repeat(8)}-0000-4000-8000-${'0'.repeat(12)}/overview`]) {
+      await http().get(path).set('authorization', `Bearer ${login.body.accessToken}`).expect(403);
+    }
   });
 
   it('invalidates every session on password change', async () => {
