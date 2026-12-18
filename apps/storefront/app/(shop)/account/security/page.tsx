@@ -52,7 +52,7 @@ export default function SecurityPage() {
             <PasswordCard me={me} onChange={load} />
           </div>
           <div className="space-y-5">
-            <PasskeysCard />
+            <PasskeysCard verified={!!me.phoneVerifiedAt || !!me.emailVerifiedAt} />
             <SessionsCard />
           </div>
         </div>
@@ -202,7 +202,8 @@ function PasswordCard({ me, onChange }: { me: MeSecurity; onChange: () => void }
   );
 }
 
-function PasskeysCard() {
+/** `verified`: الخادم يرفض البصمة قبل توثيق الرقم أو البريد، فلا يظهر الزر قبله. */
+function PasskeysCard({ verified }: { verified: boolean }) {
   const t = useT();
   const available = usePasskeysAvailable();
   const [list, setList] = useState<Passkey[] | null>(null);
@@ -272,7 +273,9 @@ function PasskeysCard() {
       <div className="mt-3">
         <FormError message={error} />
       </div>
-      {available ? (
+      {available && !verified ? (
+        <p className="mt-3 text-xs text-muted">{t('وثّق رقمك أولًا ثم أضف البصمة أو الوجه.')}</p>
+      ) : available ? (
         <button
           onClick={add}
           disabled={busy}
