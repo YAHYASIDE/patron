@@ -30,7 +30,7 @@ describe('ConnectProviderDto: ربط Reloadly', () => {
 
 describe('ConnectProviderDto: ربط Bulk Epin', () => {
   it('يقبل مفتاحًا واحدًا بلا سري', async () => {
-    expect(await props({ code: 'bulkepin', apiKey: 'be-key-12345678', dailyLimit: 20, lowBalanceAlert: 10 })).toEqual([]);
+    expect(await props({ code: 'bulkepin', apiKey: 'x'.repeat(16), dailyLimit: 20, lowBalanceAlert: 10 })).toEqual([]);
   });
 
   it('يرفض مفتاحًا قصيرًا', async () => {
