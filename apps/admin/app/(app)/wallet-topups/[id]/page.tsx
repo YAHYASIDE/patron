@@ -111,6 +111,7 @@ export default function WalletTopupPage({ params }: { params: Promise<{ id: stri
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-semibold text-muted">المبلغ الذي وصل فعلًا ({t.currency})</span>
                 <input className={`${input} tnum`} dir="ltr" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder={t.amount} />
+                <span className="text-xs text-muted">أكثر من المبلغ المطلوب يحتاج صلاحية «تعديل الأرصدة».</span>
               </label>
             )}
             <textarea

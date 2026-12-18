@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { ReportPayGateway, ReportSummary } from '@/lib/api';
-import { date, money, num } from '@/lib/format';
+import { date, money, moneyIn, num } from '@/lib/format';
 import { countryName, flagOf } from '@/lib/countries';
 import { PAY_LOGOS } from '@/lib/paylogos';
 import PayLogo from '@/components/PayLogo';
@@ -111,12 +111,26 @@ export function TodayHero({ today }: { today: ReportSummary['today'] }) {
           ) : (
             <ul className="mt-1 divide-y divide-white/10">
               {today.cashByMethod.map((m) => (
-                <li key={m.method} className="flex items-center gap-3 px-1 py-2">
+                <li key={`${m.kind ?? 'order'}:${m.method}:${m.local?.currency ?? ''}`} className="flex items-center gap-3 px-1 py-2">
                   <MethodLogo gateway={m.gateway} logo={m.logo} name={m.method} size={34} />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-bold">{m.method}</div>
+                    <div className="truncate text-sm font-bold">
+                      {m.method}
+                      {m.kind === 'topup' && (
+                        <span className="ms-1.5 rounded-full bg-white/15 px-2 py-0.5 text-[10.5px] font-bold">{m.label ?? 'شحن محفظة'}</span>
+                      )}
+                    </div>
                     <div className="text-[11.5px] text-white/65">
-                      <span className="tnum">{m.orders}</span> طلب
+                      {m.kind === 'topup' ? (
+                        <>
+                          <span className="tnum">{m.topups ?? 0}</span> شحن ·{' '}
+                          <span className="tnum">{m.local ? moneyIn(m.local.amount, m.local.currency) : ''}</span> · ليس مبيعات
+                        </>
+                      ) : (
+                        <>
+                          <span className="tnum">{m.orders}</span> طلب
+                        </>
+                      )}
                     </div>
                   </div>
                   <div className="tnum text-base font-extrabold">{money(m.amount)}</div>
