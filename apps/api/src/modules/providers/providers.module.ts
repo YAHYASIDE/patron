@@ -13,12 +13,13 @@ import { CatalogImportService } from './catalog-import.service';
 import { BulkCatalogService } from './bulk-catalog.service';
 import { ProviderSetupService } from './provider-setup.service';
 import { ReloadlyCensusService } from './reloadly-census.service';
+import { IntlAirtimeService } from './intl-airtime.service';
 import { OrdersModule } from '../orders/orders.module';
 
 @Module({
   imports: [OrdersModule], // إعادة احتساب حالة الطلب بعد «إعادة المحاولة» اليدوية
   controllers: [ProvidersController],
-  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter],
-  exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, BulkCatalogService],
+  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter],
+  exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, BulkCatalogService, IntlAirtimeService],
 })
 export class ProvidersModule {}

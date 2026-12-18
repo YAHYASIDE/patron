@@ -53,6 +53,10 @@ interface Operator {
   localFixedAmounts?: number[];
   localMinAmount?: number | null;
   localMaxAmount?: number | null;
+  fixedAmounts?: number[];
+  minAmount?: number | null;
+  maxAmount?: number | null;
+  pin?: boolean;
   senderCurrencyCode?: string;
 }
 
@@ -79,7 +83,10 @@ interface TokenEntry {
  * المصادقة OAuth2 (client credentials): المفتاح العام في `apiKey` والسري في `apiSecret`، يُطلب بهما
  * رمز مؤقت يُحفظ في الذاكرة حتى قبيل انتهائه، ويُجدَّد مرة واحدة عند رد 401.
  *
- * `providerSku` = `${operatorId}:${localAmount}`: قيمة الشحن بعملة المشغّل المحلية (مثل 100 أوقية).
+ * `providerSku` = `${operatorId}:${localAmount}`: قيمة الشحن بعملة المشغّل المحلية (مثل 100 أوقية)،
+ * أو `${operatorId}:usd:${amount}`: قيمة بعملة الحساب (الدولار) لمشغّلين لا يعرضون قيمًا محلية
+ * (باقات إنترنت ورموز كثيرة)، فتُرسل `useLocalAmount: false` والتكلفة هي القيمة نفسها.
+ * مشغّلو الرموز (pin) لا يحتاجون رقم هاتف: الرمز يصل في نتيجة الطلب.
  *
  * قواعد المال:
  * - قبل الشراء يُقرأ سعر صرف المشغّل الآن، والتكلفة = القيمة المحلية ÷ السعر (بعملة حسابنا)،
@@ -171,11 +178,10 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
 
   async fulfil(req: FulfilRequest, creds: ProviderCredentials): Promise<FulfilOutcome> {
     const sku = parseSku(req.providerSku);
-    if (!sku) return fail('bad_sku', `Reloadly SKU must be "<operatorId>:<localAmount>", got "${req.providerSku}"`, false);
+    if (!sku) return fail('bad_sku', `Reloadly SKU must be "<operatorId>:<localAmount>" or "<operatorId>:usd:<amount>", got "${req.providerSku}"`, false);
     // شحن الرصيد قطعة واحدة لكل بند: الكمية الأكبر تُسلَّم يدويًا
     if (req.quantity !== 1) return fail('quantity_unsupported', 'Reloadly airtime is one top-up per item', false);
     const phoneInput = pick(req.inputs, PHONE_KEYS);
-    if (!phoneInput) return fail('missing_phone', 'This top-up needs the customer phone number', false);
 
     // قراءة فقط: المشغّل وسعر صرفه الآن، ثم بلد الرقم ومفتاحه
     let op: Operator;
@@ -186,22 +192,34 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
     }
     const iso = op?.country?.isoName;
     if (!iso || !/^[A-Z]{2}$/.test(iso)) return fail('bad_operator', 'Reloadly operator has no country', false);
-    if (op.supportsLocalAmounts === false) return fail('local_amount_unsupported', 'This operator does not accept local amounts', false);
-    if (!amountAllowed(op, sku.amount)) return fail('bad_amount', `Amount ${sku.amount} is not offered by this operator`, false);
-
-    const rate = Number(op.fx?.rate);
-    if (!Number.isFinite(rate) || rate <= 0) return fail('bad_quote', 'Reloadly returned no usable exchange rate', true);
-    const cost = round4(sku.amount / rate);
+    // رقم الهاتف مطلوب لكل شحن إلا رموز PIN (الرمز يصل في النتيجة)
+    if (!phoneInput && op.pin !== true) return fail('missing_phone', 'This top-up needs the customer phone number', false);
+    let cost: number;
+    if (sku.local) {
+      if (op.supportsLocalAmounts === false) return fail('local_amount_unsupported', 'This operator does not accept local amounts', false);
+      if (!amountAllowed(op, sku.amount)) return fail('bad_amount', `Amount ${sku.amount} is not offered by this operator`, false);
+      const rate = Number(op.fx?.rate);
+      if (!Number.isFinite(rate) || rate <= 0) return fail('bad_quote', 'Reloadly returned no usable exchange rate', true);
+      cost = round4(sku.amount / rate);
+    } else {
+      // قيمة بعملة الحساب: يجب أن يكون الحساب بالدولار (عملة تكلفتنا وأسعارنا)
+      const sender = (op.senderCurrencyCode ?? 'USD').toUpperCase();
+      if (sender !== 'USD') return fail('bad_currency', `Operator sender currency ${sender} is not USD`, false);
+      if (!senderAmountAllowed(op, sku.amount)) return fail('bad_amount', `Amount ${sku.amount} USD is not offered by this operator`, false);
+      cost = round4(sku.amount);
+    }
     const tooDear = priceCheck(cost, req);
     if (tooDear) return tooDear;
 
-    let number: string | null;
-    try {
-      number = await this.nationalNumber(creds, phoneInput, iso);
-    } catch (err) {
-      return this.toTransportFailure(err);
+    let number: string | null = null;
+    if (phoneInput) {
+      try {
+        number = await this.nationalNumber(creds, phoneInput, iso);
+      } catch (err) {
+        return this.toTransportFailure(err);
+      }
+      if (!number) return fail('invalid_phone', 'The phone number does not match the operator country', false);
     }
-    if (!number) return fail('invalid_phone', 'The phone number does not match the operator country', false);
 
     // الرمز قبل الشراء: فشله لم يشترِ شيئًا، فلا يصير «غير مؤكد»
     try {
@@ -217,9 +235,9 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
         body: {
           operatorId: sku.operatorId,
           amount: sku.amount,
-          useLocalAmount: true,
+          useLocalAmount: sku.local,
           customIdentifier: req.idempotencyKey,
-          recipientPhone: { countryCode: iso, number },
+          ...(number && { recipientPhone: { countryCode: iso, number } }),
         },
       });
     } catch (err) {
@@ -388,12 +406,23 @@ function priceCheck(cost: number, req: FulfilRequest): FulfilOutcome | null {
   return null;
 }
 
-function parseSku(sku: string): { operatorId: number; amount: number } | null {
-  const m = /^(\d+):(\d+(?:\.\d+)?)$/.exec(sku.trim());
+/** `<operatorId>:<قيمة محلية>` أو `<operatorId>:usd:<قيمة بعملة الحساب>`. */
+function parseSku(sku: string): { operatorId: number; amount: number; local: boolean } | null {
+  const m = /^(\d+):(usd:)?(\d+(?:\.\d+)?)$/i.exec(sku.trim());
   if (!m) return null;
   const operatorId = Number(m[1]);
-  const amount = Number(m[2]);
-  return operatorId > 0 && amount > 0 ? { operatorId, amount } : null;
+  const amount = Number(m[3]);
+  return operatorId > 0 && amount > 0 ? { operatorId, amount, local: !m[2] } : null;
+}
+
+/** قيمة بعملة الحساب ضمن ما يعرضه المشغّل: فئات ثابتة (fixedAmounts) أو مدى (minAmount/maxAmount). */
+function senderAmountAllowed(op: Operator, amount: number) {
+  if ((op.denominationType ?? '').toUpperCase() === 'FIXED') {
+    return Array.isArray(op.fixedAmounts) && op.fixedAmounts.some((a) => Math.abs(Number(a) - amount) < 1e-9);
+  }
+  if (typeof op.minAmount === 'number' && amount < op.minAmount) return false;
+  if (typeof op.maxAmount === 'number' && amount > op.maxAmount) return false;
+  return true;
 }
 
 /** القيمة ضمن ما يقبله المشغّل محليًا: فئات ثابتة، أو مدى أدنى/أعلى. ما لا يذكره Reloadly لا يُرفض هنا. */

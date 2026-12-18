@@ -138,12 +138,21 @@ describe('SupplierCatalogProcessor (طابور مهام المورّد الطو�
   const job = (name: string): any => ({ name, data: {}, id: '1', attemptsMade: 0 });
   let priceWatch: any;
   let bulk: any;
+  let airtime: any;
   let processor: SupplierCatalogProcessor;
 
   beforeEach(() => {
     priceWatch = { run: jest.fn().mockResolvedValue({ checked: 5, frozen: 1 }) };
     bulk = { run: jest.fn().mockResolvedValue({ created: 3 }) };
-    processor = new SupplierCatalogProcessor(priceWatch, bulk);
+    airtime = { run: jest.fn().mockResolvedValue({ created: 7 }), gate: jest.fn().mockResolvedValue({ changed: 0 }) };
+    processor = new SupplierCatalogProcessor(priceWatch, bulk, airtime);
+  });
+
+  it('runs the daily international airtime sync and the half-hourly visibility gate', async () => {
+    expect(await processor.process(job(JOBS.INTL_AIRTIME))).toEqual({ created: 7 });
+    expect(airtime.run).toHaveBeenCalledWith('schedule');
+    expect(await processor.process(job(JOBS.INTL_AIRTIME_GATE))).toEqual({ changed: 0 });
+    expect(airtime.gate).toHaveBeenCalledWith('schedule');
   });
 
   it('runs the daily supplier price watch as a scheduled run', async () => {
@@ -178,5 +187,7 @@ describe('SupplierCatalogProcessor (طابور مهام المورّد الطو�
     expect(supplier.add).toHaveBeenCalledTimes(SUPPLIER_SCHEDULE.length);
     expect(supplier.add).toHaveBeenCalledWith(JOBS.BULK_CATALOG, {}, expect.objectContaining({ repeat: { pattern: '27 2 * * *' }, jobId: 'cron-bulk-catalog' }));
     expect(supplier.add).toHaveBeenCalledWith(JOBS.PRICE_WATCH, {}, expect.objectContaining({ repeat: { pattern: '43 5 * * *' } }));
+    expect(supplier.add).toHaveBeenCalledWith(JOBS.INTL_AIRTIME, {}, expect.objectContaining({ repeat: { pattern: '13 4 * * *' } }));
+    expect(supplier.add).toHaveBeenCalledWith(JOBS.INTL_AIRTIME_GATE, {}, expect.objectContaining({ repeat: { pattern: '7,37 * * * *' } }));
   });
 });

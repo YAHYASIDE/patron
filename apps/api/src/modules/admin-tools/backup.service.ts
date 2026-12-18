@@ -120,13 +120,14 @@ const TABLES: TableSpec[] = [
   // parents before their sub-categories (جدول صغير: يُقرأ كاملًا بهذا الترتيب)
   { model: 'category', whole: { orderBy: [{ parentId: { sort: 'asc', nulls: 'first' } }, { sortOrder: 'asc' }, { id: 'asc' }] } },
   { model: 'game' },
-  // آلاف مفاتيح الألعاب وبطاقات الدول الأخرى تُعاد من المورّد تلقائيًا (BulkCatalogService)، فلا تدخل
+  // آلاف مفاتيح الألعاب وبطاقات الدول الأخرى ورصيد الدول تُعاد من المورّد تلقائيًا (BulkCatalogService،
+  // IntlAirtimeService)، فلا تدخل
   // النسخة إلا إن ارتبط بها شيء (طلب، تنبيه سعر، تقييم، مخزون، سعر يدوي): الخادم ذاكرته 512MB
   {
     model: 'product',
     where: {
       NOT: {
-        category: { slug: { in: ['pc-keys', 'intl-cards'] } },
+        category: { slug: { in: ['pc-keys', 'intl-cards', 'intl-airtime'] } },
         orderItems: { none: {} }, watches: { none: {} }, reviews: { none: {} }, codes: { none: {} }, prices: { none: {} },
       },
     },

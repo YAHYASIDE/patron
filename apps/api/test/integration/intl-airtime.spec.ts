@@ -1,0 +1,163 @@
+import { PrismaClient } from '@prisma/client';
+import { IntlAirtimeService } from '../../src/modules/providers/intl-airtime.service';
+import { ReloadlyAdapter } from '../../src/modules/providers/adapters/reloadly.adapter';
+import { ProductsService } from '../../src/modules/catalog/products.service';
+import { QueryCatalogDto } from '../../src/modules/catalog/dto/catalog.dto';
+import type { AirtimeOperator } from '../../src/modules/providers/intl-airtime';
+
+/**
+ * رصيد الهاتف للدول على Postgres حقيقي: الإضافة بالجملة مرتبطةً بـ Reloadly، وبوابة الظهور بحسب الرصيد
+ * (تنبيه واحد)، واحترام ما أخفاه المالك أو حذفه، وقاعدة تغيّر السعر في المزامنة التالية.
+ */
+describe('International airtime from Reloadly (Postgres)', () => {
+  const prisma = new PrismaClient();
+  let providerId: string;
+  let operators: AirtimeOperator[];
+  let balance: number;
+
+  beforeAll(() => prisma.$connect());
+  afterAll(() => prisma.$disconnect());
+
+  const orange = (rate = 600): AirtimeOperator => ({
+    operatorId: 300, name: 'Orange Senegal', country: { isoName: 'SN', name: 'Senegal' }, denominationType: 'RANGE',
+    supportsLocalAmounts: true, localMinAmount: 100, localMaxAmount: 50_000, fx: { rate, currencyCode: 'XOF' }, senderCurrencyCode: 'USD',
+  });
+  const turkcell = (amounts = [220, 350]): AirtimeOperator => ({
+    operatorId: 401, name: 'Turkcell Turkey Data', country: { isoName: 'TR', name: 'Turkey' }, denominationType: 'FIXED', data: true,
+    supportsLocalAmounts: true, localFixedAmounts: amounts, fx: { rate: 34, currencyCode: 'TRY' }, senderCurrencyCode: 'USD',
+  });
+  const lebara: AirtimeOperator = {
+    operatorId: 502, name: 'Lebara France PIN', country: { isoName: 'FR', name: 'France' }, denominationType: 'FIXED', pin: true,
+    supportsLocalAmounts: false, fixedAmounts: [10, 20], fx: { rate: 0.92, currencyCode: 'EUR' }, senderCurrencyCode: 'USD',
+  };
+  const mattel: AirtimeOperator = {
+    operatorId: 651, name: 'Mattel', country: { isoName: 'MR' }, denominationType: 'RANGE', localMinAmount: 50, localMaxAmount: 5000,
+    fx: { rate: 39.8, currencyCode: 'MRU' }, senderCurrencyCode: 'USD',
+  };
+
+  beforeEach(async () => {
+    await prisma.currency.create({ data: { code: 'USD', nameAr: 'دولار', nameEn: 'US Dollar', symbol: '$', isBase: true } });
+    providerId = (await prisma.provider.create({ data: { code: 'reloadly', name: 'Reloadly', baseUrl: 'https://x', apiKeyEnc: 'enc' } })).id;
+    operators = [orange(), turkcell(), lebara, mattel];
+    balance = 0;
+  });
+
+  const service = () => {
+    const adapter = new ReloadlyAdapter();
+    const read = jest.spyOn(adapter, 'read').mockImplementation((_c, _s, path: string) => {
+      if (path === '/countries') return Promise.resolve([{ isoName: 'SN', callingCodes: ['+221'] }, { isoName: 'TR', callingCodes: ['+90'] }]) as never;
+      // صفحتان من مشغّلَين: القراءة صفحةً صفحة
+      const page = Number(/page=(\d+)/.exec(path)?.[1]);
+      return Promise.resolve({ content: operators.slice((page - 1) * 2, page * 2), totalPages: 2 }) as never;
+    });
+    jest.spyOn(adapter, 'getBalance').mockImplementation(() => Promise.resolve({ balance, currency: 'USD' }));
+    const registry = { credentialsFor: jest.fn(() => Promise.resolve({ adapter, creds: {}, code: 'reloadly' })) };
+    const staff = { notify: jest.fn((n: { type: string; title: string; priority?: string }) => Promise.resolve(n && null)), resolve: jest.fn((key: string) => Promise.resolve(key && undefined)) };
+    return { svc: new IntlAirtimeService(prisma as never, registry as never, staff as never), staff, read };
+  };
+  const nextDay = () => prisma.systemSetting.update({ where: { key: 'supplier.intl_airtime' }, data: { value: { at: '2026-01-01T00:00:00Z' } } });
+
+  it('adds every non-Mauritanian operator held until the balance can pay, then shows it, respecting owner hides and deletions', async () => {
+    const { svc, staff, read } = service();
+    const summary = await svc.run('boot');
+    expect(summary).toMatchObject({ created: 10, countries: 3, gate: { open: false, reason: 'low_balance' }, complete: true });
+    expect(read.mock.calls.filter(([, , p]) => (p as string).startsWith('/operators')).length).toBe(2);
+
+    const orange1000 = await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-300-1000' }, include: { category: true, providers: true, game: true } });
+    expect(orange1000).toMatchObject({
+      nameAr: 'رصيد أورانج السنغال 1000 فرنك', type: 'GAME_TOPUP', delivery: 'AUTO_PROVIDER', isActive: false, maxPerOrder: 1,
+    });
+    expect(orange1000.category.slug).toBe('intl-airtime');
+    expect(Number(orange1000.sellPrice)).toBe(1.84);
+    expect(orange1000.providers[0]).toMatchObject({ providerId, providerSku: '300:1000', isActive: true });
+    expect(Number(orange1000.providers[0].providerCost)).toBe(1.72);
+    expect(orange1000.metadata).toMatchObject({ airtimeHeld: { reason: 'low_balance' }, cardBrand: { key: 'sn' }, area: { code: 'OP300' } });
+    expect(orange1000.game).toMatchObject({ slug: 'air-sn' });
+    expect((orange1000.game!.inputSchema as Array<{ regex: string }>)[0].regex).toContain('221');
+    // رمز PIN: بطاقة بلا حقول
+    expect(await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-502-USD10' } })).toMatchObject({ type: 'GIFT_CARD', gameId: null });
+    // موريتانيا ليست هنا
+    expect(await prisma.product.count({ where: { sku: { startsWith: 'AIR-651-' } } })).toBe(0);
+
+    // تنبيه واحد فقط مهما تكررت البوابة
+    const held = staff.notify.mock.calls.filter(([n]) => n.type === 'supplier.intl_airtime.held');
+    expect(held).toHaveLength(1);
+    expect(held[0][0].title).toBe('قسم رصيد الدول جاهز: 10 منتجًا في 3 دولة، ويظهر للزبائن بعد شحن رصيد Reloadly بـ 10$ على الأقل');
+    await svc.gate();
+    await svc.run('schedule'); // في اليوم نفسه: البوابة وحدها
+    expect(staff.notify.mock.calls.filter(([n]) => n.type === 'supplier.intl_airtime.held')).toHaveLength(1);
+
+    // شُحن الرصيد: يظهر القسم كله
+    balance = 25;
+    expect((await svc.gate()).changed).toBe(10);
+    expect(await prisma.product.count({ where: { sku: { startsWith: 'AIR-' }, isActive: true } })).toBe(10);
+    expect(staff.resolve).toHaveBeenCalledWith('supplier.intl_airtime.held');
+
+    // المالك أخفى منتجًا وحذف آخر؛ نفد الرصيد ثم عاد: المخفي يبقى مخفيًا، والمحذوف لا يعود
+    await prisma.product.update({ where: { sku: 'AIR-300-500' }, data: { isActive: false } });
+    await prisma.product.update({ where: { sku: 'AIR-300-1000' }, data: { deletedAt: new Date() } });
+    balance = 3;
+    await svc.gate();
+    expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-300-500' } })).metadata).not.toHaveProperty('airtimeHeld');
+    expect(staff.notify.mock.calls.filter(([n]) => n.type === 'supplier.intl_airtime.held')).toHaveLength(2);
+    balance = 25;
+    await svc.gate();
+    expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-300-500' } })).isActive).toBe(false);
+    await nextDay();
+    expect(await svc.run('schedule')).toMatchObject({ created: 0 });
+    expect(await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-300-1000' } })).toMatchObject({ deletedAt: expect.any(Date) });
+
+    // المتجر يجمّع بالدولة ثم المشغّل
+    const products = new ProductsService(prisma as never, {} as never);
+    const countries = await products.cardBrands(Object.assign(new QueryCatalogDto(), { category: 'intl-airtime' }));
+    expect(countries.data.map((c) => c.key).sort()).toEqual(['fr', 'sn', 'tr']);
+    expect(await products.brandAreas('tr', 'intl-airtime')).toMatchObject({
+      nameAr: 'تركيا', areas: [{ code: 'OP401', nameAr: 'تركسل — باقة إنترنت', count: 2 }],
+    });
+  });
+
+  it('follows the owner price rule: raises on a cost rise, stops only a locked price at cost, never lowers, pauses what is no longer offered', async () => {
+    balance = 25;
+    const { svc, staff } = service();
+    await svc.run('boot');
+    // المالك جمّد سعر منتج
+    const locked = await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-300-5000' } });
+    await prisma.product.update({ where: { id: locked.id }, data: { metadata: { ...(locked.metadata as object), priceLocked: true } } });
+
+    // اليوم التالي: الفرنك أغلى بـ 25% (600 ← 480)، وتركسل حذف فئة 350، والليرة كما هي
+    operators = [orange(480), turkcell([220]), lebara, mattel];
+    await nextDay();
+    const summary = await svc.run('schedule');
+    expect(summary).toMatchObject({ raised: 5, stopped: 1, gone: 1, created: 0 });
+
+    const o1000 = await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-300-1000' }, include: { providers: true } });
+    expect(Number(o1000.costPrice)).toBe(2.0834);
+    expect(Number(o1000.sellPrice)).toBe(2.31); // 1.84 × (2.0834 ÷ 1.6667) لأعلى بالسنت
+    expect(o1000.isActive).toBe(true);
+    expect(Number(o1000.providers[0].providerCost)).toBeGreaterThanOrEqual(2.0834);
+    expect(Number(o1000.providers[0].providerCost)).toBeLessThan(2.31);
+
+    // السعر المجمّد لم يتغيّر، والتكلفة (10.4167) بلغته (9.17): يتوقف البيع
+    const l = await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-300-5000' } });
+    expect(Number(l.sellPrice)).toBe(Number(locked.sellPrice));
+    expect(l).toMatchObject({ isActive: false, metadata: expect.objectContaining({ airtimeStopped: expect.any(Object) }) });
+    expect(await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-401-350' } })).toMatchObject({
+      isActive: false, metadata: expect.objectContaining({ airtimeGone: expect.any(Object) }),
+    });
+    expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.intl_airtime.prices', priority: 'HIGH' }));
+
+    // الفرنك رخص من جديد (600): تنبيه فقط، لا يُخفَّض سعر؛ والمجمّد يعود للبيع، وفئة تركسل رجعت
+    operators = [orange(600), turkcell(), lebara, mattel];
+    await nextDay();
+    expect(await svc.run('schedule')).toMatchObject({ dropped: 5, resumed: 1, back: 1, raised: 0 });
+    expect(Number((await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-300-1000' } })).sellPrice)).toBe(2.31);
+    expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-300-5000' } })).isActive).toBe(true);
+    expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'AIR-401-350' } })).isActive).toBe(true);
+
+    // مشغّل اختفى من Reloadly كليًا: منتجاته تتوقف
+    operators = [orange(600), lebara, mattel];
+    await nextDay();
+    await svc.run('schedule');
+    expect(await prisma.product.count({ where: { sku: { startsWith: 'AIR-401-' }, isActive: false } })).toBe(2);
+  });
+});
