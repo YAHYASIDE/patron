@@ -340,6 +340,25 @@ second purchase. Test offer 999 proves the token without real stock.
   (BOM, one Arabic header row, formula-injection guard, only the latest file kept; lost on restart). Pure
   mappers in `price-export.ts`; non-USD prices stay empty with the original in «ملاحظات». Card «تصدير أسعار
   الشراء (CSV)» on `/suppliers` (`components/suppliers/PriceExport.tsx`) polls every 5 s while running.
+- **Bulk Epin** (18 Dec 2026, code `bulkepin`, `BulkEpinAdapter`), connected from «المورّدون» with one API key
+  (encrypted; owner copies it from Bulk Epin → API & Keys). Docs: https://bulkepin.com/reseller-api and the
+  contract https://bulkepin.com/api/public/v1/openapi.json. Base `https://bulkepin.com/api/public/v1`,
+  `Authorization: Bearer <key>`, prepaid USD balance (`GET /balance`). No sandbox and no test order:
+  «جرّب الربط» only pings. `providerSku` = `<kind>:<productId>:<offerId>` for `topups` (category_id:offer_id),
+  `giftcards` (category_id:card_id), `gamekeys` (game_id:key_id); other kinds (Steam, Telegram, manual) are not
+  bought. Purchase: `GET /offers` (recipient `ui.fields`, mapped from our inputs: exact key, then account/server
+  aliases) → `POST /quote` (price now, no charge) → `price_above_cost` / `below_sale_price` guards →
+  `POST /orders` with `idempotency_key` = our 40-hex key and `title` = `Patron <key>`. Create order re-prices
+  with no cap: a charge above the cap is delivered and flagged `priceAboveCap` in provider_calls. Timeout,
+  5xx, an undocumented status or a reply without an order id → `unconfirmed:` PENDING; `lookupByKey` scans
+  the last 500 orders (`GET /orders`) for that title, never re-posts; not found stays unconfirmed for staff
+  (there is no documented lookup by idempotency key). Top-ups deliver a receipt; cards/keys only with
+  `codes.length >= quantity`. Topups quantity 1 only, cards/keys ≤ 10. Limits: 120 reads/min/key, 60
+  purchases/min/account, 429 Retry-After 60 s. Quote (live-quote engine) reads `price_usd` from `/offers`.
+  Catalog browse: 8 products per page (`hasMore`), kind chosen in the link sheet. Price export section
+  «Bulk Epin» reads every product's offers paced at 700 ms (≤ 1500 products per kind). Nothing is linked or
+  created automatically; Bulk Epin also documents optional webhooks (`/webhook`, HMAC `X-BulkEpin-Signature`)
+  that we do not use (polling only).
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another
