@@ -17,11 +17,13 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 export class RetentionService {
   private readonly logger = new Logger(RetentionService.name);
 
-  /** Days to keep. Financial records are excluded — those are kept forever. */
+  /**
+   * Days to keep. Financial records are excluded — those are kept forever.
+   * وكذلك العمليات: سجل التدقيق (audit_logs) وسجلات الشراء من المزوّدين (provider_calls)
+   * تُحفظ للأبد بقرار المالك، فلا مهمة تنظيف لهما. يُنظَّف هنا الضجيج وحده.
+   */
   private static readonly POLICY = {
     outboxPublished: 7,
-    providerCalls: 180,   // long enough to cover a provider billing dispute
-    auditLogs: 730,       // 2 years — regulatory
     loginAttempts: 30,
     notifications: 90,
     verificationTokens: 7,
@@ -53,12 +55,6 @@ export class RetentionService {
       // DEAD events are never pruned: they represent work that was committed
       // and never done, and someone has to look at them.
       outbox: () => this.pruneOutbox(RetentionService.POLICY.outboxPublished),
-
-      providerCalls: () =>
-        this.chunkedDeleteRaw('provider_calls', 'createdAt', RetentionService.POLICY.providerCalls),
-
-      auditLogs: () =>
-        this.chunkedDeleteRaw('audit_logs', 'createdAt', RetentionService.POLICY.auditLogs),
 
       loginAttempts: () =>
         this.chunkedDeleteRaw('login_attempts', 'createdAt', RetentionService.POLICY.loginAttempts),

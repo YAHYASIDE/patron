@@ -287,7 +287,10 @@ export class UsdtService {
     };
   }
 
-  /** The receipt for the transfer; a new picture replaces the previous one. */
+  /**
+   * The receipt for the transfer. الصورة الجديدة تصبح الحالية (proofUploadId) والسابقة لا تُحذف
+   * أبدًا: يبقى رقمها في سجل الطلب (previousProofId) ليُعثر عليها لاحقًا.
+   */
   async attachProof(userId: string, id: string, file: IncomingFile | undefined) {
     if (!file?.buffer?.length) throw bad('USDT_PROOF_REQUIRED', 'Attach an image');
     if (file.size > MAX_UPLOAD_BYTES) throw bad('UPLOAD_TOO_LARGE', 'The image is too large (4 MB at most)');
@@ -297,13 +300,16 @@ export class UsdtService {
     const proofId = await this.prisma.$transaction(async (tx) => {
       const order = await this.lockOwn(tx, id, userId);
       if (order.status !== 'AWAITING_PAYMENT' && order.status !== 'UNDER_REVIEW') throw wrongStatus(order.status);
-      if (order.proofUploadId) await tx.upload.deleteMany({ where: { id: order.proofUploadId, kind: USDT_PROOF_KIND } });
       const upload = await tx.upload.create({
         data: { kind: USDT_PROOF_KIND, mime, size: file.size, data: new Uint8Array(file.buffer), isPublic: false, userId },
         select: { id: true },
       });
       await tx.usdtOrder.update({ where: { id }, data: { proofUploadId: upload.id } });
-      await this.event(tx, id, { action: 'proof.attached', actorId: userId });
+      await this.event(tx, id, {
+        action: 'proof.attached',
+        actorId: userId,
+        data: { proofId: upload.id, ...(order.proofUploadId && { previousProofId: order.proofUploadId }) },
+      });
       await this.audit.record(tx, { actorId: userId, action: 'usdt.order.proof', entityType: 'UsdtOrder', entityId: id });
       return upload.id;
     });

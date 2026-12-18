@@ -291,11 +291,15 @@ describe('UsdtService — customer reads', () => {
 describe('UsdtService — receipt and payment', () => {
   const file = { buffer: PNG, size: PNG.length };
 
-  it('stores the receipt privately and replaces an earlier one', async () => {
+  it('stores the receipt privately and keeps the earlier one, recorded in the order history', async () => {
     const { service, prisma } = setup();
     prisma.usdtOrder.findUnique.mockResolvedValue(order({ proofUploadId: 'old' }));
     await expect(service.attachProof('u1', 'o1', file)).resolves.toEqual({ proofId: 'up1' });
-    expect(prisma.upload.deleteMany).toHaveBeenCalledWith({ where: { id: 'old', kind: 'usdt_proof' } });
+    // الإيصال السابق لا يُحذف أبدًا؛ رقمه يبقى في سجل الطلب ليُعثر عليه لاحقًا
+    expect(prisma.upload.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.usdtOrderEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ action: 'proof.attached', data: { proofId: 'up1', previousProofId: 'old' } }),
+    });
     expect(prisma.upload.create.mock.calls[0][0].data).toMatchObject({ kind: 'usdt_proof', isPublic: false, mime: 'image/png', userId: 'u1' });
     expect(prisma.usdtOrder.update).toHaveBeenCalledWith({ where: { id: 'o1' }, data: { proofUploadId: 'up1' } });
   });

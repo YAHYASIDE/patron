@@ -541,9 +541,9 @@ export class PaymentsService {
     });
   }
 
-  /** Staff open the receipt while checking a transfer. */
-  proof(paymentId: string) {
-    return this.uploads.getProof(paymentId);
+  /** Staff open the receipt while checking a transfer (the newest, or an earlier one of the same payment). */
+  proof(paymentId: string, proofId?: string) {
+    return this.uploads.getProof(paymentId, proofId);
   }
 
   /**
@@ -572,7 +572,7 @@ export class PaymentsService {
     const settled = this.reviewOutcome(payment);
     if (settled) return settled;
     // INITIATED بإيصال مرفوع (لم يُرسل الزبون المرجع) يُراجَع كذلك؛ الحسم نفسه تحت أقفال الالتقاط
-    // (الطلب ثم الدفعة)، والإيصال لا يُحذف بعد رفعه بل يُستبدل فقط
+    // (الطلب ثم الدفعة)، والإيصال لا يُحذف بعد رفعه أبدًا: الجديد يُضاف إلى ما سبقه
     const withoutReference = payment.status === PaymentStatus.INITIATED && (await this.uploads.hasProof(paymentId));
     if (payment.status !== PaymentStatus.AUTHORIZED && !withoutReference) {
       throw new BadRequestException('Approve a transfer only after the customer has submitted its reference');

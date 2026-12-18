@@ -570,6 +570,23 @@ describe('Money states: payments, refunds, cancels and coupons on a real databas
       }
     });
 
+    it('a second receipt never deletes the first: both are kept, the newest is the current one', async () => {
+      const order = await newOrder();
+      const transfer = await newPayment(order.id, 'MANUAL', 'INITIATED');
+      const PNG = { buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]), size: 10 };
+      const first = await withUploads.attachProof(transfer.id, userId, JPEG);
+      const second = await withUploads.attachProof(transfer.id, userId, PNG);
+
+      // الإيصالان محفوظان في قاعدة البيانات
+      const kept = await prisma.upload.findMany({ where: { paymentId: transfer.id, kind: 'payment_proof' }, select: { id: true } });
+      expect(kept.map((u) => u.id).sort()).toEqual([first.proofId, second.proofId].sort());
+      // الحالي هو الأحدث، والسابق يُفتح برقمه لهذه الدفعة فقط
+      await expect(withUploads.proof(transfer.id)).resolves.toMatchObject({ mime: 'image/png' });
+      await expect(withUploads.proof(transfer.id, first.proofId)).resolves.toMatchObject({ mime: 'image/jpeg' });
+      const other = await newPayment((await newOrder()).id, 'MANUAL', 'INITIATED');
+      await expect(withUploads.proof(other.id, first.proofId)).rejects.toThrow('No receipt');
+    });
+
     it('an INITIATED transfer with a receipt reaches the owner (queue and attention list) and can be approved', async () => {
       const order = await newOrder();
       const transfer = await newPayment(order.id, 'MANUAL', 'INITIATED');

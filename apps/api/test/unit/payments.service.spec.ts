@@ -617,7 +617,9 @@ describe('PaymentsService', () => {
 
     it('lets staff open the receipt', async () => {
       await expect(service.proof('pay1')).resolves.toEqual(expect.objectContaining({ mime: 'image/jpeg' }));
-      expect(uploads.getProof).toHaveBeenCalledWith('pay1');
+      expect(uploads.getProof).toHaveBeenCalledWith('pay1', undefined);
+      await service.proof('pay1', 'old-1');
+      expect(uploads.getProof).toHaveBeenLastCalledWith('pay1', 'old-1');
     });
 
     it('shows customers only usable accounts, and the dashboard all of them', async () => {
