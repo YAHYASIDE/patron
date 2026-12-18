@@ -117,6 +117,17 @@ describe('StaffEventsService', () => {
       expect(staff.resolve).toHaveBeenCalledWith('refund.pending:r1');
     });
 
+    it('a card refund settled while an item was with the supplier is URGENT, one per refund, and survives the refund closing the order notices', async () => {
+      await events.refundedWithItemInFlight({ refundId: 'r1', orderId: 'o1', orderNumber: 'PTN-1' });
+      expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'refund.item_in_flight', priority: 'URGENT', dedupeKey: 'refund.item_in_flight:r1', link: '/orders/o1', entityType: 'Order', entityId: 'o1',
+      }));
+      expect(staff.notify.mock.calls[0][0].title).toContain('PTN-1');
+      // refund.processed يغلق إشعارات الطلب المعتادة فقط، لا هذا
+      await events.onOutboxEvent('refund.processed', { refundId: 'r1', orderId: 'o1' });
+      for (const call of staff.resolveFor.mock.calls) expect(call[2]).not.toContain('refund.item_in_flight');
+    });
+
     it('a support message, about an order or not', async () => {
       await events.supportMessage({ ticketId: 't1', subject: 'لم يصل الكود', orderNumber: 'PTN-9' });
       await events.supportMessage({ ticketId: 't2', subject: 'سؤال' });
@@ -134,6 +145,7 @@ describe('StaffEventsService', () => {
       await expect(events.transferReviewed('p')).resolves.toBeUndefined();
       await expect(events.refundRequested({ refundId: 'r', orderId: 'o', orderNumber: 'n', amount: '1', currency: 'MRU' })).resolves.toBeUndefined();
       await expect(events.refundClosed('r')).resolves.toBeUndefined();
+      await expect(events.refundedWithItemInFlight({ refundId: 'r', orderId: 'o', orderNumber: 'n' })).resolves.toBeUndefined();
       await expect(events.supportMessage({ ticketId: 't', subject: 's' })).resolves.toBeUndefined();
       await expect(events.supportHandled('t')).resolves.toBeUndefined();
       await expect(events.serverError({ message: 'm', method: 'GET', path: '/x', status: 500 })).resolves.toBeUndefined();

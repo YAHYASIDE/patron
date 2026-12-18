@@ -312,6 +312,28 @@ describe('RefundsService', () => {
       expect(tx.order.update).not.toHaveBeenCalled();
     });
 
+    it('once the card gateway has refunded, an item that left for the supplier meanwhile does not roll back: it settles and warns the owner', async () => {
+      const staffEvents = { refundedWithItemInFlight: jest.fn().mockResolvedValue(undefined), refundRequested: jest.fn(), refundClosed: jest.fn() };
+      const withStaff = new RefundsService(prisma, wallet, gateways, outbox, staffEvents as any);
+      prisma.refund.findUnique.mockResolvedValue(cardRefund);
+      // الفحص المبكر نظيف، ثم صار البند عند المورّد بين نداء البوابة والتسوية
+      tx.order.findUniqueOrThrow.mockResolvedValue({ status: 'PROCESSING', items: [{ status: 'PROCESSING' }] });
+
+      await expect(withStaff.process('ref1', 'admin')).resolves.toEqual(expect.objectContaining({ id: 'ref1' }));
+      expect(gateway.refund).toHaveBeenCalledTimes(1);
+      expect(tx.refund.updateMany).toHaveBeenCalled();
+      expect(tx.order.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'REFUNDED' }) }));
+      expect(staffEvents.refundedWithItemInFlight).toHaveBeenCalledWith({ refundId: 'ref1', orderId: 'ord1', orderNumber: 'ORD-1000' });
+    });
+
+    it('raises no in-flight warning for a card refund when nothing was with the supplier', async () => {
+      const staffEvents = { refundedWithItemInFlight: jest.fn(), refundRequested: jest.fn(), refundClosed: jest.fn() };
+      const withStaff = new RefundsService(prisma, wallet, gateways, outbox, staffEvents as any);
+      prisma.refund.findUnique.mockResolvedValue(cardRefund);
+      await withStaff.process('ref1', 'admin');
+      expect(staffEvents.refundedWithItemInFlight).not.toHaveBeenCalled();
+    });
+
     it('moves the order to REFUNDED only through the state machine', async () => {
       prisma.refund.findUnique.mockResolvedValue({ ...cardRefund, toWallet: true });
       tx.order.findUniqueOrThrow.mockResolvedValue({ status: 'CANCELLED', items: [] });

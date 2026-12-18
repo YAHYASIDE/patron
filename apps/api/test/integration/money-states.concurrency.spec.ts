@@ -8,6 +8,7 @@ import { PaymentsService } from '../../src/modules/payments/payments.service';
 import { RefundsService } from '../../src/modules/refunds/refunds.service';
 import { WalletService } from '../../src/modules/wallet/wallet.service';
 import { ProviderEngine } from '../../src/modules/providers/provider-engine.service';
+import { UploadsService } from '../../src/modules/uploads/uploads.service';
 
 /**
  * حالات المال على Postgres حقيقي: الأقفال والفهارس الجزئية والتراجع عن المعاملة
@@ -523,6 +524,125 @@ describe('Money states: payments, refunds, cancels and coupons on a real databas
       const order = await newOrder();
       await newPayment(order.id, 'MANUAL', 'INITIATED');
       await expect(payments.initiate(order.id, userId, 'WALLET' as any)).resolves.toMatchObject({ status: 'CAPTURED' });
+    });
+  });
+  // ───────────── 9) متابعات المال: الإيصال بعد الدفع، والإيصال دون مرجع، والاسترجاع بعد البوابة ─────────────
+  describe('money follow-ups', () => {
+    const JPEG = { buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]), size: 6 };
+    let withUploads: PaymentsService;
+
+    beforeAll(() => {
+      const metrics = { paymentsTotal: { inc: jest.fn() }, orderValue: { inc: jest.fn() }, webhooksTotal: { inc: jest.fn() } };
+      withUploads = new PaymentsService(
+        prisma, {} as any, new OutboxService(prisma), metrics as any, { record: jest.fn() } as any, {} as any, new UploadsService(prisma), wallet,
+      );
+    });
+
+    it('refuses a receipt for a transfer once the order was paid from the wallet, and stores nothing', async () => {
+      const order = await newOrder();
+      const transfer = await newPayment(order.id, 'MANUAL', 'INITIATED');
+      await expect(withUploads.initiate(order.id, userId, 'WALLET' as any)).resolves.toMatchObject({ status: 'CAPTURED' });
+
+      await expect(withUploads.attachProof(transfer.id, userId, JPEG)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'ORDER_NOT_AWAITING_PAYMENT' }),
+      });
+      expect(await prisma.upload.count({ where: { paymentId: transfer.id } })).toBe(0);
+    });
+
+    it('a receipt racing a wallet payment: either the receipt blocks the wallet, or the wallet wins and no receipt is stored', async () => {
+      for (let i = 0; i < 4; i++) {
+        const order = await newOrder();
+        const transfer = await newPayment(order.id, 'MANUAL', 'INITIATED');
+        const [proof, paid] = await Promise.allSettled([
+          withUploads.attachProof(transfer.id, userId, JPEG),
+          withUploads.initiate(order.id, userId, 'WALLET' as any),
+        ]);
+        const final = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+        const stored = await prisma.upload.count({ where: { paymentId: transfer.id } });
+        if (final.status === 'PAID') {
+          expect(err(proof)).toBe('ORDER_NOT_AWAITING_PAYMENT');
+          expect(stored).toBe(0);
+        } else {
+          expect(proof.status).toBe('fulfilled');
+          expect(err(paid)).toBe('PAYMENT_UNDER_REVIEW');
+          expect(stored).toBe(1);
+        }
+      }
+    });
+
+    it('an INITIATED transfer with a receipt reaches the owner (queue and attention list) and can be approved', async () => {
+      const order = await newOrder();
+      const transfer = await newPayment(order.id, 'MANUAL', 'INITIATED');
+      await withUploads.attachProof(transfer.id, userId, JPEG);
+      const bare = await newPayment((await newOrder()).id, 'MANUAL', 'INITIATED');
+
+      const queue = await withUploads.listManualPending();
+      expect(queue.find((p) => p.id === transfer.id)).toMatchObject({ awaitingReference: true });
+      expect(queue.map((p) => p.id)).not.toContain(bare.id);
+
+      // بعد مهلة التأخير يظهر في قائمة «يحتاج انتباهك» موسومًا بأنه بلا مرجع
+      await prisma.$executeRaw`UPDATE "payments" SET "updatedAt" = NOW() - INTERVAL '1 hour' WHERE "id" IN (${transfer.id}::uuid, ${bare.id}::uuid)`;
+      const attention = await orders.attention(15);
+      expect(attention.waitingTransfers.items.find((p) => p.paymentId === transfer.id)).toMatchObject({ awaitingReference: true });
+      expect(attention.waitingTransfers.items.map((p) => p.paymentId)).not.toContain(bare.id);
+      expect((await orders.findOneAdmin(order.id)).payments.find((p) => p.id === transfer.id)).toMatchObject({ hasProof: true });
+
+      await expect(withUploads.approveManual(transfer.id, adminId)).resolves.toEqual({ status: 'CAPTURED' });
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PAID');
+      await expect(withUploads.approveManual(bare.id, adminId)).rejects.toThrow('submitted its reference');
+    });
+
+    it('a card refund already sent by the gateway settles even if an item left for the supplier meanwhile, and warns the owner', async () => {
+      const order = await newOrder('PAID', 'PENDING');
+      const card = await prisma.payment.create({
+        data: {
+          orderId: order.id, userId, gateway: 'STRIPE', status: 'CAPTURED', amount: 40, currency: 'MRU', baseCurrency: 'USD',
+          fxRate: 39.8, amountBase: 1.01, capturedAt: new Date(), gatewayRef: `pi_${Date.now()}_${seq++}`,
+        },
+      });
+      const staffEvents = { refundRequested: jest.fn(), refundClosed: jest.fn(), refundedWithItemInFlight: jest.fn() };
+      // المورّد يستلم البند بين الفحص المبكر ونداء البوابة
+      const gateway = {
+        refund: jest.fn(async () => {
+          await prisma.orderItem.update({ where: { id: order.items[0].id }, data: { status: 'PROCESSING' } });
+          await prisma.order.update({ where: { id: order.id }, data: { status: 'PROCESSING' } });
+          return { gatewayRef: 're_1' };
+        }),
+      };
+      const viaCard = new RefundsService(prisma, wallet, { get: () => gateway } as any, new OutboxService(prisma), staffEvents as any);
+
+      const refund = await viaCard.request(order.id, undefined, 'customer asked', adminId);
+      await expect(viaCard.process(refund.id, adminId)).resolves.toMatchObject({ status: 'PROCESSED', gatewayRef: 're_1' });
+
+      expect(gateway.refund).toHaveBeenCalledTimes(1);
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('REFUNDED');
+      expect((await prisma.payment.findUniqueOrThrow({ where: { id: card.id } })).status).toBe('REFUNDED');
+      expect(staffEvents.refundedWithItemInFlight).toHaveBeenCalledWith({ refundId: refund.id, orderId: order.id, orderNumber: order.orderNumber });
+      // لا شيء في المحفظة: المال عاد إلى البطاقة
+      expect(await prisma.walletTransaction.count({ where: { referenceId: refund.id } })).toBe(0);
+    });
+
+    it('a wallet refund still waits for the item with the supplier (nothing has left yet)', async () => {
+      const order = await newOrder('PAID', 'PENDING');
+      await newPayment(order.id, 'WALLET', 'CAPTURED');
+      const refund = await refunds.request(order.id, undefined, 'x', adminId);
+      await prisma.orderItem.update({ where: { id: order.items[0].id }, data: { status: 'PROCESSING' } });
+      await expect(refunds.process(refund.id, adminId)).rejects.toMatchObject({ response: expect.objectContaining({ error: 'ITEM_IN_FLIGHT' }) });
+      expect((await prisma.refund.findUniqueOrThrow({ where: { id: refund.id } })).status).toBe('REQUESTED');
+    });
+
+    it('refuses to close a supplier purchase sent less than 10 minutes ago (409 ITEM_TOO_RECENT)', async () => {
+      const order = await newOrder('PROCESSING', 'PROCESSING');
+      const itemId = order.items[0].id;
+      await expect(orders.closeSupplierOrder(order.id, itemId, adminId)).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({ error: 'ITEM_TOO_RECENT' }),
+      });
+      expect((await prisma.orderItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe('PROCESSING');
+
+      await prisma.$executeRaw`UPDATE "order_items" SET "updatedAt" = NOW() - INTERVAL '11 minutes' WHERE "id" = ${itemId}::uuid`;
+      await orders.closeSupplierOrder(order.id, itemId, adminId);
+      expect((await prisma.orderItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe('FAILED');
     });
   });
 });

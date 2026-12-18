@@ -65,6 +65,20 @@ describe('UploadsService', () => {
     expect(prisma.tx.payment.updateMany).toHaveBeenCalledWith({ where: { id: 'pay1' }, data: { updatedAt: expect.any(Date) } });
   });
 
+  it("runs the caller's guard first inside the same transaction; a refusal stores nothing", async () => {
+    const guard = jest.fn().mockResolvedValue(undefined);
+    await service.saveProof('pay1', { buffer: JPEG, size: JPEG.length }, 'u1', guard);
+    expect(guard).toHaveBeenCalledWith(prisma.tx);
+    expect(guard.mock.invocationCallOrder[0]).toBeLessThan(prisma.tx.upload.deleteMany.mock.invocationCallOrder[0]);
+
+    prisma.tx.upload.create.mockClear();
+    prisma.tx.upload.deleteMany.mockClear();
+    const refuse = jest.fn().mockRejectedValue(new BadRequestException('This order is not awaiting payment'));
+    await expect(service.saveProof('pay1', { buffer: JPEG, size: JPEG.length }, 'u1', refuse)).rejects.toThrow('not awaiting payment');
+    expect(prisma.tx.upload.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.tx.upload.create).not.toHaveBeenCalled();
+  });
+
   it('tells whether a payment has a receipt', async () => {
     await expect(service.hasProof('pay1')).resolves.toBe(true);
     prisma.upload.count.mockResolvedValueOnce(0);

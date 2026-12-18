@@ -179,6 +179,28 @@ export class StaffEventsService {
     }
   }
 
+  /**
+   * استرجاع كامل عبر البوابة سُوّي وبند ما زال عند المورّد: المال عاد للزبون، فإن نفّذ المورّد
+   * الشراء فقد دفعنا له بلا مقابل. المالك يحسمه مع المورّد (إلغاء أو استرداد رصيد).
+   */
+  async refundedWithItemInFlight(p: { refundId: string; orderId: string; orderNumber: string }) {
+    try {
+      await this.staff.notify({
+        type: 'refund.item_in_flight',
+        priority: 'URGENT',
+        title: `استرجاع والبند عند المورّد — ${p.orderNumber}`,
+        body: 'أُعيد المبلغ للزبون عبر البوابة بينما بند من الطلب ما زال قيد الشراء عند المورّد. لن يُسلَّم للزبون؛ راجع المورّد ليلغيه أو يعيد رصيدك.',
+        link: `/orders/${p.orderId}`,
+        dedupeKey: `refund.item_in_flight:${p.refundId}`,
+        entityType: 'Order',
+        entityId: p.orderId,
+        data: { refundId: p.refundId },
+      });
+    } catch (e) {
+      this.log.warn(`refund.item_in_flight not raised: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+
   async supportMessage(p: { ticketId: string; subject: string; orderNumber?: string | null }) {
     try {
       await this.staff.notify({
