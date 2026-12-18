@@ -44,8 +44,20 @@ describe('catalog-readiness rules', () => {
       product({ sku: 'TOP-B-1', delivery: 'AUTO_PROVIDER', providers: [sick, ready] }),
       product({ sku: 'TOP-C-1', delivery: 'MANUAL' }),
     ]);
-    expect(found.map((f) => f.fingerprint)).toEqual(['catalog.no-provider:TOP-A-1']);
+    expect(found.map((f) => f.fingerprint)).toEqual(['catalog.no-provider:gift-cards']);
     expect(found[0]).toMatchObject({ kind: 'catalog', severity: 'HIGH' });
+  });
+
+  it('one no-provider finding per category with its SKUs, not one per product (a supplier blip over thousands)', () => {
+    const sick = { isActive: true, provider: { isActive: true, isHealthy: false } };
+    const keys = Array.from({ length: 25 }, (_, i) =>
+      product({ sku: `KEY-STEAM-${i}`, delivery: 'AUTO_PROVIDER', providers: [sick], category: { slug: 'pc-keys' } }));
+    const found = noProviderFindings([...keys, product({ sku: 'TOP-A-1', delivery: 'AUTO_PROVIDER', providers: [sick], category: { slug: 'games' } })]);
+    expect(found.map((f) => f.fingerprint)).toEqual(['catalog.no-provider:pc-keys', 'catalog.no-provider:games']);
+    expect(found[0].title).toContain('25');
+    expect(found[0].description).toContain('KEY-STEAM-0');
+    expect(found[0].description).toContain('(+15)');
+    expect(found[1].title).toContain('ستيم 10');
   });
 
   it('flags a served currency that cannot price products without their own price', () => {
