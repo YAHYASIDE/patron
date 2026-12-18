@@ -1,9 +1,16 @@
-'use client';
-
-import { use } from 'react';
+import type { Metadata } from 'next';
 import BrandPage from '@/components/BrandPage';
+import { brandMetadata } from '@/lib/meta';
 
-export default function BrandRoute({ params }: { params: Promise<{ key: string }> }) {
-  const { key } = use(params);
+type Props = { params: Promise<{ key: string }> };
+
+/** عنوان الصفحة باسم اللعبة، لمعاينة الرابط عند مشاركته. */
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { key } = await params;
+  return brandMetadata(decodeURIComponent(key));
+}
+
+export default async function BrandRoute({ params }: Props) {
+  const { key } = await params;
   return <BrandPage brandKey={decodeURIComponent(key)} />;
 }

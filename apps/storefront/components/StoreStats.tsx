@@ -9,9 +9,10 @@ import { CheckIcon, ShieldIcon } from './icons';
 
 /**
  * Trust numbers from real counts (GET /catalog/stats): orders delivered and
- * customers. Hidden until there is at least one delivered order, and when the
- * API does not answer.
+ * customers. Hidden when the API does not answer.
+ * لا تظهر قبل 50 طلبًا مُسلَّمًا: رقم صغير («3 طلبات سُلِّمت») ينفّر الزائر بدل أن يطمئنه.
  */
+const MIN_DELIVERED = 50;
 export default function StoreStats() {
   const t = useT();
   const [s, setS] = useState<Stats | null>(null);
@@ -23,7 +24,7 @@ export default function StoreStats() {
       .catch(() => setS(null));
   }, []);
 
-  if (!s || s.ordersDelivered < 1) return null;
+  if (!s || s.ordersDelivered < MIN_DELIVERED) return null;
   const items = [
     { n: s.ordersDelivered, label: t('طلبات سُلِّمت'), icon: <CheckIcon size={15} /> },
     ...(s.customers > 0 ? [{ n: s.customers, label: t('عملاء يثقون بنا'), icon: <ShieldIcon size={15} /> }] : []),

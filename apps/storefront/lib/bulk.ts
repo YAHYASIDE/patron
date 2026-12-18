@@ -3,6 +3,9 @@
  * لا تدخل الكتالوج المحمَّل في الذاكرة (lib/brands.ts)، ولكل منها صفحة ببحث في الخادم
  * (components/BulkSection.tsx). النصوص عربية، وتُترجم بـ t() عند العرض.
  */
+/** صيغ العدد في العربية كما يعيدها Intl.PluralRules('ar') (الصفر يُعامل كـ other). */
+type PluralForm = 'one' | 'two' | 'few' | 'many' | 'other';
+
 export type BulkSection = {
   id: 'keys' | 'cards';
   /** رابط القسم (slug) في الكتالوج. */
@@ -32,8 +35,8 @@ export type BulkSection = {
   /** صفحة العلامة المختارة: سطر الشرح، ونص البحث، وعدد المنتجات تحت بطاقة العلامة. */
   groupIntro: string;
   groupPlaceholder: string;
-  countOne: string;
-  countMany: string;
+  /** عدد المنتجات بصيغ الجمع العربية (Intl.PluralRules)، وتُترجم كل صيغة إلى الفرنسية والإنجليزية. */
+  counts: Record<PluralForm, string>;
   /** عدد العلامات أعلى القائمة. */
   groupsCount: string;
 };
@@ -46,7 +49,8 @@ export const BULK_SECTIONS: BulkSection[] = [
     title: 'مفاتيح الألعاب',
     intro: 'مفاتيح تفعيل ألعاب ستيم وإكس بوكس وEA ويوبيسوفت. يصلك الرمز بعد الدفع؛ تحقّق من المنطقة المكتوبة في اسم المفتاح.',
     teaser: 'مفاتيح ستيم وإكس بوكس وEA ويوبيسوفت. ابحث باسم اللعبة.',
-    placeholder: 'ابحث باسم اللعبة: Cyberpunk، FIFA، GTA…',
+    // أسماء لها مفاتيح فعلًا في الكتالوج (بحث «GTA» أو «Cyberpunk» لا يجد شيئًا)
+    placeholder: 'ابحث باسم اللعبة: Starfield، Forza، Grand Theft Auto…',
     searchIn: 'ابحث في مفاتيح الألعاب',
     loadError: 'تعذّر تحميل المفاتيح. حاول مرة أخرى.',
     noneFor: 'لا توجد مفاتيح لـ «{search}»',
@@ -59,8 +63,7 @@ export const BULK_SECTIONS: BulkSection[] = [
     grouped: true,
     groupIntro: 'كل مفاتيح هذه اللعبة على كل المنصات والمناطق. المنطقة مكتوبة في اسم المفتاح؛ إن لم يكن بلدك منها فقد تحتاج VPN عند التفعيل.',
     groupPlaceholder: 'ابحث بالمنصة أو المنطقة: ستيم، أوروبا…',
-    countOne: 'مفتاح واحد',
-    countMany: '{n} مفتاح',
+    counts: { one: 'مفتاح واحد', two: 'مفتاحان', few: '{n} مفاتيح', many: '{n} مفتاحًا', other: '{n} مفتاح' },
     groupsCount: 'الألعاب: {n}',
   },
   {
@@ -83,8 +86,7 @@ export const BULK_SECTIONS: BulkSection[] = [
     grouped: true,
     groupIntro: 'كل فئات هذه البطاقة ودولها. كل بطاقة تعمل بحساب من دولتها؛ تحقّق قبل الشراء.',
     groupPlaceholder: 'ابحث بالدولة أو القيمة: تركيا، 50…',
-    countOne: 'بطاقة واحدة',
-    countMany: '{n} بطاقة',
+    counts: { one: 'بطاقة واحدة', two: 'بطاقتان', few: '{n} بطاقات', many: '{n} بطاقة', other: '{n} بطاقة' },
     groupsCount: 'العلامات: {n}',
   },
 ];
@@ -99,4 +101,15 @@ export function bulkSection(id: BulkSection['id']): BulkSection {
 /** القسم الكبير الذي ينتمي إليه منتج أو علامة (برابط قسمها)، إن كان. */
 export function bulkOf(categorySlug: string | null | undefined): BulkSection | undefined {
   return categorySlug ? BULK_SECTIONS.find((s) => s.category === categorySlug) : undefined;
+}
+
+const AR_PLURAL = new Intl.PluralRules('ar');
+
+/**
+ * النص العربي لعدد منتجات القسم بالصيغة الصحيحة: مفتاح واحد، مفتاحان، 3 مفاتيح، 11 مفتاحًا، 100 مفتاح.
+ * يُمرَّر الناتج إلى t() مع { n }، وفي القاموس ترجمة كل صيغة.
+ */
+export function countText(section: BulkSection, n: number): string {
+  const form = AR_PLURAL.select(n) as PluralForm | 'zero';
+  return section.counts[form === 'zero' ? 'other' : form];
 }
