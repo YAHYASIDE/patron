@@ -1,5 +1,10 @@
 'use client';
 
+/**
+ * أدوات «المورّدون» (نُقلت من الصفحة القديمة كما هي): ربط الحساب والحالة لكل مورّد، الفحص اليومي للأسعار،
+ * إضافة منتجات GamesDrop، التفعيل، والروابط. تستعملها صفحة القائمة وصفحة كل مورّد.
+ */
+
 import { useCallback, useEffect, useState } from 'react';
 import Notice from '@/components/Notice';
 import { useFetch } from '@/lib/hooks';
@@ -8,64 +13,7 @@ import {
   money, suppliers, type ActivationPlan, type ActivationStatus, type CatalogImportState, type PriceWatchChange, type PriceWatchState, type CatalogOffer, type DraftBrand, type GamesDropDraftPreview, type ProductHit, type SupplierLink, type SupplierStatus,
 } from '@/lib/suppliers';
 
-const errText = (e: unknown) => (e instanceof Error ? e.message : 'حدث خطأ. حاول مجددا.');
-
-/**
- * «المورّدون»: connect a supplier account (GamesDrop, Reloadly), see its balance and
- * today's spend, link each product to the supplier's offer with the most it
- * may cost, and switch automatic delivery on per product. Linking never buys
- * anything; automatic delivery is off until the owner switches it on.
- */
-export default function SuppliersPage() {
-  const [status, setStatus] = useState<SupplierStatus | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const rows = await suppliers.list();
-      const gd = rows.find((r) => r.code === 'gamesdrop');
-      setStatus(gd ? await suppliers.status(gd.id) : null);
-    } catch (e) {
-      setError(errText(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  return (
-    <div className="flex flex-col gap-5">
-      <div>
-        <h1 className="text-2xl font-extrabold">المورّدون</h1>
-        <p className="mt-1 text-sm text-muted">
-          اربط منتجاتك بمورّد يسلّمها للزبون تلقائيًا بعد تأكيد الدفع. الربط لا يشتري شيئًا، والتسليم التلقائي مطفأ حتى تفعّله لكل
-          منتج.
-        </p>
-      </div>
-
-      {error && <Notice text={error} />}
-      {loading && !status && <Skeleton rows={2} h="h-32" />}
-      {!loading && !status && !error && <ConnectCard onDone={setStatus} />}
-      {status && <StatusCard s={status} onChange={setStatus} />}
-      <ReloadlySection />
-      {status && (
-        <>
-          <ActivateAvailable providerId={status.id} active={status.isActive} dailyLimit={status.dailyLimit} />
-          <PriceWatch />
-          <CatalogImport active={status.isActive} />
-          <DraftImport providerId={status.id} />
-          <LinksSection providerId={status.id} active={status.isActive} />
-        </>
-      )}
-    </div>
-  );
-}
+export const errText = (e: unknown) => (e instanceof Error ? e.message : 'حدث خطأ. حاول مجددا.');
 
 const ACTIVATION_LABEL: Record<ActivationStatus, string> = {
   ready: 'جاهز للتفعيل',
@@ -88,7 +36,7 @@ const CATEGORY_AR: Record<string, string> = { 'Top Up': 'شحن مباشر', 'Gi
  * «أضف كل ما يبيعه المورّد»: كل عرض عند GamesDrop قابل للبيع وليس عندنا يُضاف ظاهرًا وبالشراء
  * التلقائي، بسعر المورّد + 10%. لا يشتري شيئًا الآن. يُضاف على دفعات حتى لا يثقل المتجر.
  */
-function CatalogImport({ active }: { active: boolean }) {
+export function CatalogImport({ active }: { active: boolean }) {
   const { data, error, reload } = useFetch<CatalogImportState>('/admin/providers/catalog-import');
   const [confirm, setConfirm] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
@@ -182,7 +130,7 @@ const WATCH_BAD: ReadonlyArray<PriceWatchChange['action']> = ['stopped', 'jump_s
  * يُباع بالشراء التلقائي. غلاء = يُرفع سعر البيع ليبقى الربح ويصلك تنبيه؛ لا يُخفى منتج بسبب السعر،
  * إلا منتجًا جمّدت سعر بيعه وبلغ سعر الشراء ذلك السعر.
  */
-function PriceWatch() {
+export function PriceWatch() {
   const { data, error, reload } = useFetch<PriceWatchState>('/admin/providers/price-watch');
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [margin, setMargin] = useState('');
@@ -323,7 +271,7 @@ function PriceWatch() {
  * «تفعيل كل المتوفّر»: فحص كل منتج مربوط بسعر المورّد وتوفّره الآن، ثم إظهار الجاهز منها
  * وتشغيل شرائه التلقائي بنقرة واحدة بعد تأكيد. الشراء نفسه لا يحدث إلا بعد دفع زبون.
  */
-function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: string; active: boolean; dailyLimit: number | null }) {
+export function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: string; active: boolean; dailyLimit: number | null }) {
   const [plan, setPlan] = useState<ActivationPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -451,7 +399,7 @@ function ActivateAvailable({ providerId, active, dailyLimit }: { providerId: str
   );
 }
 
-function DraftImport({ providerId }: { providerId: string }) {
+export function DraftImport({ providerId }: { providerId: string }) {
   const [brands, setBrands] = useState<DraftBrand[] | null>(null);
   const [brand, setBrand] = useState('');
   const [preview, setPreview] = useState<GamesDropDraftPreview | null>(null);
@@ -583,7 +531,7 @@ function DraftImport({ providerId }: { providerId: string }) {
 
 // ─── connect ───
 
-function ConnectCard({ onDone, reconnect = false }: { onDone: (s: SupplierStatus) => void; reconnect?: boolean }) {
+export function ConnectCard({ onDone, reconnect = false }: { onDone: (s: SupplierStatus) => void; reconnect?: boolean }) {
   const [token, setToken] = useState('');
   const [limit, setLimit] = useState('20');
   const [alert, setAlert] = useState('10');
@@ -686,7 +634,7 @@ function problemText(p: SupplierStatus['problem']): string {
   }
 }
 
-function StatusCard({ s, onChange }: { s: SupplierStatus; onChange: (s: SupplierStatus) => void }) {
+export function StatusCard({ s, onChange }: { s: SupplierStatus; onChange: (s: SupplierStatus) => void }) {
   const [rekey, setRekey] = useState(false);
   const [test, setTest] = useState<{ busy: boolean; text?: string; ok?: boolean }>({ busy: false });
   const [toggling, setToggling] = useState(false);
@@ -774,7 +722,7 @@ function StatusCard({ s, onChange }: { s: SupplierStatus; onChange: (s: Supplier
   );
 }
 
-function Fact({ k, v, warn = false }: { k: string; v: string; warn?: boolean }) {
+export function Fact({ k, v, warn = false }: { k: string; v: string; warn?: boolean }) {
   return (
     <div className="min-w-0 rounded-xl bg-ink-400/5 p-3">
       <dt className="text-[11px] text-muted">{k}</dt>
@@ -787,38 +735,7 @@ function Fact({ k, v, warn = false }: { k: string; v: string; warn?: boolean }) 
 
 // ─── Reloadly (شحن رصيد الهاتف) ───
 
-/**
- * «Reloadly»: ربط حساب شحن رصيد الهاتف بمعرّف العميل ومفتاحه السري، ثم حالة الاتصال والرصيد.
- * الربط لا يشتري شيئًا؛ ربط المنتجات بمشغّلي Reloadly يأتي لاحقًا.
- */
-function ReloadlySection() {
-  const [status, setStatus] = useState<SupplierStatus | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const row = (await suppliers.list()).find((r) => r.code === 'reloadly');
-      setStatus(row ? await suppliers.status(row.id) : null);
-    } catch (e) {
-      setError(errText(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  if (loading && !status) return <Skeleton rows={1} h="h-24" />;
-  if (error) return <Notice text={error} />;
-  return status ? <ReloadlyStatus s={status} onChange={setStatus} /> : <ReloadlyConnect onDone={setStatus} />;
-}
-
-function ReloadlyConnect({ onDone, reconnect = false, sandboxNow = false }: { onDone: (s: SupplierStatus) => void; reconnect?: boolean; sandboxNow?: boolean }) {
+export function ReloadlyConnect({ onDone, reconnect = false, sandboxNow = false }: { onDone: (s: SupplierStatus) => void; reconnect?: boolean; sandboxNow?: boolean }) {
   const [clientId, setClientId] = useState('');
   const [secret, setSecret] = useState('');
   const [sandbox, setSandbox] = useState(sandboxNow);
@@ -908,7 +825,7 @@ function reloadlyProblemText(p: SupplierStatus['problem'], sandbox: boolean): st
   }
 }
 
-function ReloadlyStatus({ s, onChange }: { s: SupplierStatus; onChange: (s: SupplierStatus) => void }) {
+export function ReloadlyStatus({ s, onChange }: { s: SupplierStatus; onChange: (s: SupplierStatus) => void }) {
   const [rekey, setRekey] = useState(false);
   const [toggling, setToggling] = useState(false);
   const cur = s.balance?.currency ?? '';
@@ -973,7 +890,7 @@ function ReloadlyStatus({ s, onChange }: { s: SupplierStatus; onChange: (s: Supp
 
 // ─── links ───
 
-function LinksSection({ providerId, active }: { providerId: string; active: boolean }) {
+export function LinksSection({ providerId, active }: { providerId: string; active: boolean }) {
   const [links, setLinks] = useState<SupplierLink[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);

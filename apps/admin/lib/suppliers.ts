@@ -1,4 +1,5 @@
 import { api } from '@/lib/api';
+import { countryName } from '@/lib/countries';
 
 /** Contract: apps/api/src/modules/providers (providers.controller, provider-setup.service). */
 export type ProviderRow = { id: string; code: string; name: string; isActive: boolean; isHealthy: boolean; balance: string | number };
@@ -118,7 +119,125 @@ export type CatalogImportState = {
   };
 };
 
+// ─── لوحة المورّدين ومقارنة الأسعار (supplier-board.controller) ───
+
+/** بطاقة مورّد في القائمة: من قاعدة البيانات فقط (آخر رصيد وحالة محفوظين). */
+export type SupplierCard = {
+  id: string; code: string; name: string; isActive: boolean; isHealthy: boolean; lastHealthCheckAt: string | null;
+  balance: number; currency: string | null; dailyLimit: number | null; sandbox: boolean;
+  /** مورّد قديم غير مُختبر (ليس GamesDrop ولا Reloadly). */
+  legacy: boolean;
+  linkedProducts: number; sellingProducts: number; spentToday: number; failedToday: number;
+};
+
+export type StopFlag = 'priceJumpStop' | 'lockedStop' | 'airtimeGone' | 'airtimeHeld' | 'keyPaused' | 'autoFrozen';
+
+type Counts = Record<string, number>;
+
+export type GamesDropCatalog = {
+  kind: 'gamesdrop';
+  census: null | {
+    at: string | null; total: number | null; canSell: number | null; alreadyLinked: number | null; notLinked: number | null;
+    byCategory: Counts; newByCategory: Counts; notSellable: Counts; newTopProducts: Counts;
+  };
+  bulk: null | {
+    at: string | null;
+    keys: { created?: number; total?: number; remaining?: number } | null;
+    intl: { created?: number; total?: number; remaining?: number } | null;
+    paused: number | null; resumed: number | null; raised: number | null; stopped: number | null; jumped: number | null;
+  };
+  lastImport: { at?: string; created?: number; remaining?: number; groups?: number } | null;
+};
+
+export type ReloadlyCatalog = {
+  kind: 'reloadly';
+  census: null | {
+    at: string | null; sandbox: boolean; note: string | null;
+    operators: { total: number | null; countries: number | null; byCountry: Counts } | null;
+    airtimeCountries: Counts;
+    mauritania: Record<string, false | Array<{ id: number; name: string }>> | null;
+    giftcards: { total: number | null; brands: number | null; byCountry: Counts; byCategory: Counts } | null;
+    visa: number;
+    compare: { matched?: number; matchedBrands?: number; cheaperAtReloadly?: number; cheaperAtGamesDrop?: number; equal?: number } | null;
+    missingBrands: Array<{ key: string; name: string; products: number; countries: number }>;
+    errors: number;
+  };
+  airtime: {
+    at?: string; operators?: number; countries?: number; created?: number; existing?: number; gone?: number; back?: number;
+    gate?: unknown; complete?: boolean;
+  } | null;
+};
+
+export type SupplierOverview = {
+  provider: { id: string; code: string; name: string; baseUrl: string; isActive: boolean; priority: number; createdAt: string; legacy: boolean };
+  /** null إن تعذّر فحص الاتصال الآن. */
+  status: SupplierStatus | null;
+  catalog: GamesDropCatalog | ReloadlyCatalog | { kind: 'other' };
+  products: {
+    total: number; selling: number; hidden: number; linkOff: number; priceLocked: number;
+    stopFlags: Record<StopFlag, number>;
+    airtimeHeldReasons: Array<{ reason: string; count: number }>;
+    byCategory: Array<{ slug: string; name: string; total: number; selling: number; hidden: number }>;
+    stoppedSample: Array<{ id: string; sku: string; name: string; at: string; stop: { flag: StopFlag; reason: string | null } | null }>;
+  };
+  attempts: Array<{
+    id: string; createdAt: string; success: boolean; errorCode: string | null; httpStatus: number | null; durationMs: number | null;
+    attemptNo: number; cost: number; itemId: string | null; productName: string | null; productId: string | null; itemStatus: string | null;
+    orderId: string | null; orderNumber: string | null;
+  }>;
+  stats: { days7: { ok: number; failed: number; spend: number }; days30: { ok: number; failed: number; spend: number }; lastOkAt: string | null };
+};
+
+export type CompareCost = { code: string; name: string; cost: number; currency: string | null };
+export type CompareRow = {
+  source: 'live' | 'scan';
+  productId: string | null; sku: string | null; name: string; brand: string | null;
+  face: number | null; faceCurrency: string | null; country: string | null;
+  costs: CompareCost[]; cheapest: string | null; savingPct: number | null; exact?: boolean;
+};
+export type CompareResult = {
+  page: number; pageSize: number; total: number; pages: number; liveTotal: number; scanTotal: number;
+  rows: CompareRow[];
+  summary: {
+    live: { matched: number; cheaperAt: Counts; equal: number; savingPct: { avg: number | null; median: number | null } };
+    scan: null | {
+      at: string | null; sandbox: boolean; matched: number; matchedExactCountry: number; matchedBrands: number;
+      cheaperAtReloadly: number; cheaperAtGamesDrop: number; equal: number;
+      savingPct: { all?: { avg: number | null; median: number | null }; exactCountry?: { avg: number | null; median: number | null } } | null;
+      missingBrands: Array<{ key: string; name: string; products: number; countries: number }>;
+    };
+  };
+  filters: { brands: string[]; countries: string[] };
+};
+export type CompareQuery = { search?: string; brand?: string; country?: string; cheaper?: 'reloadly' | 'gamesdrop' | ''; page?: number };
+
+/** ما يبيعه كل مورّد، بكلمات المالك. */
+export const SUPPLIER_ABOUT: Record<string, string> = {
+  gamesdrop: 'شحن الألعاب، بطاقات الهدايا، ومفاتيح ألعاب الحاسوب',
+  reloadly: 'رصيد الهاتف للدول، وبطاقات الهدايا',
+};
+
+/** اسم الدولة بالعربية، أو «عالمي» لمنطقة واسعة. */
+export function areaName(code: string | null | undefined): string {
+  if (!code || code === '—') return 'غير محدد';
+  if (code === 'GLOBAL') return 'عالمي';
+  return /^[A-Za-z]{2}$/.test(code) ? countryName(code) : code;
+}
+
+export function comparePath(q: CompareQuery): string {
+  const p = new URLSearchParams();
+  if (q.search?.trim()) p.set('search', q.search.trim());
+  if (q.brand) p.set('brand', q.brand);
+  if (q.country) p.set('country', q.country);
+  if (q.cheaper) p.set('cheaper', q.cheaper);
+  if (q.page && q.page > 1) p.set('page', String(q.page));
+  const qs = p.toString();
+  return `/admin/providers/compare${qs ? `?${qs}` : ''}`;
+}
+
 export const suppliers = {
+  board: () => api.get<SupplierCard[]>('/admin/providers/board'),
+  overview: (id: string) => api.get<SupplierOverview>(`/admin/providers/${id}/overview`),
   list: () => api.get<ProviderRow[]>('/admin/providers'),
   connect: (body: {
     code: SupplierCode;
