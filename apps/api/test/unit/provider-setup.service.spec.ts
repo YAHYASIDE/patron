@@ -327,6 +327,13 @@ describe('ProviderSetupService', () => {
       expect(prisma.product.update).not.toHaveBeenCalled();
     });
 
+    it('a locked selling price is never raised by activation: left to the owner as "locked"', async () => {
+      const all = [link('link-2', {}, { metadata: { priceLocked: { at: 'x', by: 'owner' } } })];
+      prisma.productProvider.findMany = jest.fn(() => Promise.resolve(all));
+      const plan = await service.activationPlan('prov-1');
+      expect(plan.items[0]).toMatchObject({ status: 'locked', raise: null, priceLocked: true });
+    });
+
     it('shows and switches on only the ready ones, with an audit entry', async () => {
       expect(await service.activateAvailable('prov-1', ['link-1'], 'owner')).toEqual({ activated: 1, raised: 0, skipped: [] });
       expect(prisma.productProvider.findMany).toHaveBeenCalledWith(expect.objectContaining({

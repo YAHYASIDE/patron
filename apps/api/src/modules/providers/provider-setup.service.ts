@@ -15,6 +15,8 @@ import { ProviderHttpError } from './adapters/base-http.adapter';
 import { BULK_CATEGORIES } from './bulk-catalog.service';
 import { ConnectProviderDto, LinkProductDto, NEEDS_SECRET, ProviderLimitsDto, SECRET_REQUIRED_MESSAGE } from './dto/provider-setup.dto';
 import { RELOADLY_TOPUPS_URL } from './adapters/reloadly.adapter';
+import { currencyStepsOf, usdRatesOf } from './price-context';
+import { priceLockOf } from './price-follow';
 
 const DEFAULTS: Record<string, { name: string; baseUrl: string }> = {
   gamesdrop: { name: 'GamesDrop', baseUrl: 'https://partner.gamesdrop.io' },
@@ -22,11 +24,18 @@ const DEFAULTS: Record<string, { name: string; baseUrl: string }> = {
 };
 
 /** Why a supplier did not answer, as a short code the dashboard explains. */
-/** بيانات المنتج دون علامة «جُمِّد تلقائيًا»؛ undefined إن لم تكن فيها. */
+/**
+ * بيانات المنتج دون علامات الإيقاف الآلي (autoFrozen من القاعدة القديمة، lockedStop من تجميد سعر البيع،
+ * priceJumpStop من قفزة السعر الكبيرة)؛
+ * undefined إن لم تكن فيها. التجميد نفسه (priceLocked) يبقى.
+ */
 export function withoutAutoFrozen(metadata: Prisma.JsonValue | null | undefined): Prisma.InputJsonValue | undefined {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) || !('autoFrozen' in metadata)) return undefined;
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined;
+  if (!('autoFrozen' in metadata) && !('lockedStop' in metadata) && !('priceJumpStop' in metadata)) return undefined;
   const rest = { ...(metadata as Record<string, Prisma.JsonValue>) };
   delete rest.autoFrozen;
+  delete rest.lockedStop;
+  delete rest.priceJumpStop;
   return rest as Prisma.InputJsonValue;
 }
 
@@ -357,7 +366,7 @@ export class ProviderSetupService {
         product: {
           select: {
             id: true, sku: true, nameAr: true, isActive: true, delivery: true, sellPrice: true, currency: true, discountPercent: true,
-            prices: { where: { isActive: true }, select: { id: true, currencyCode: true, sellPrice: true } },
+            metadata: true, prices: { where: { isActive: true }, select: { id: true, currencyCode: true, sellPrice: true } },
           },
         },
       },
@@ -383,7 +392,9 @@ export class ProviderSetupService {
       };
       const checked = r.isActive && autoDelivery && p.isActive ? null : await this.quoteWithRetry(adapter, creds, r.providerSku);
       const offer = checked?.offer ?? null;
-      const status = activationStatus(input, offer);
+      const computed = activationStatus(input, offer);
+      // سعر البيع المجمّد لا يرفعه التفعيل أيضًا: يُترك للمالك (يفكّ التجميد أو يعدّل السعر بنفسه)
+      const status = computed === 'raise' && priceLockOf(p.metadata) ? 'locked' as const : computed;
       // «زد سعر البيع»: الأسعار التي سيضعها التفعيل، ليراها المالك قبل التأكيد
       const raise = status === 'raise' && offer?.ok
         ? raisedPrices(offer.price, {
@@ -402,6 +413,7 @@ export class ProviderSetupService {
         price: offer?.ok ? offer.price : null,
         lowestSellUsd: Math.round(input.lowestSellUsd * 100) / 100,
         status,
+        priceLocked: !!priceLockOf(p.metadata),
         raise,
         /** سبب عدم الإجابة (مثل 429 أو timeout)، دون أي سر. */
         detail: checked?.detail ?? null,
@@ -457,7 +469,7 @@ export class ProviderSetupService {
             data: {
               delivery: DeliveryMode.AUTO_PROVIDER, isActive: true,
               ...(r && { sellPrice: r.sellPrice, costPrice: item.price! }),
-              // تفعيل المالك يرفع التجميد التلقائي الذي وضعه الفحص اليومي
+              // تفعيل المالك يرفع علامات الإيقاف الآلي (القاعدة القديمة وإيقاف التجميد)
               ...(withoutAutoFrozen(frozen?.metadata) !== undefined && { metadata: withoutAutoFrozen(frozen?.metadata) }),
             },
           });
@@ -471,7 +483,11 @@ export class ProviderSetupService {
         });
       }, { timeout: 30_000 });
       // المنتج عاد للبيع: تنبيه «جُمِّد» لم يعد يحتاج المالك
-      for (const item of ready) await this.staff?.resolve(`supplier.product_frozen:${item.productId}`);
+      for (const item of ready) {
+        await this.staff?.resolve(`supplier.product_frozen:${item.productId}`);
+        await this.staff?.resolve(`supplier.locked_stop:${item.productId}`);
+        await this.staff?.resolve(`supplier.price_jump:${item.productId}`);
+      }
     }
     return {
       activated: ready.length,
@@ -481,26 +497,13 @@ export class ProviderSetupService {
   }
 
   /** خطوة تقريب كل عملة (الأوقية 1 مثلًا). */
-  private async currencySteps(codes: string[]) {
-    const rows = codes.length ? await this.prisma.currency.findMany({ where: { code: { in: codes } } }) : [];
-    return new Map(rows.map((c) => [c.code, c.roundingStep?.gt(0) ? Number(c.roundingStep) : 10 ** -c.decimals]));
+  private currencySteps(codes: string[]) {
+    return currencyStepsOf(this.prisma, codes);
   }
 
   /** سعر الدولار الحالي بكل عملة (كم وحدة منها في الدولار). */
-  async usdRates(codes: string[]) {
-    const now = new Date();
-    const rates = new Map<string, number>([['USD', 1]]);
-    const wanted = codes.filter((c) => c !== 'USD');
-    if (!wanted.length) return rates;
-    const rows = await this.prisma.fxRate.findMany({
-      where: {
-        baseCurrency: 'USD', quoteCurrency: { in: wanted }, isActive: true, effectiveAt: { lte: now },
-        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-      },
-      orderBy: { effectiveAt: 'desc' },
-    });
-    for (const r of rows) if (!rates.has(r.quoteCurrency) && r.rate.gt(0)) rates.set(r.quoteCurrency, Number(r.rate));
-    return rates;
+  usdRates(codes: string[]) {
+    return usdRatesOf(this.prisma, codes);
   }
 
   /**
@@ -513,7 +516,7 @@ export class ProviderSetupService {
       this.prisma.provider.findUnique({ where: { id: providerId }, select: { extraConfig: true } }),
       this.prisma.productProvider.findMany({
         where: { providerId, ...(onlyId && { id: onlyId }) },
-        include: { product: { select: { id: true, nameAr: true, sku: true, sellPrice: true, currency: true, delivery: true } } },
+        include: { product: { select: { id: true, nameAr: true, sku: true, sellPrice: true, currency: true, delivery: true, metadata: true } } },
         orderBy: { createdAt: 'asc' },
       }),
     ]);
@@ -534,6 +537,8 @@ export class ProviderSetupService {
         // a margin across two currencies would be a made-up number
         margin: supplierCurrency === r.product.currency ? Math.round((sell - cost) * 10_000) / 10_000 : null,
         autoDelivery: r.isActive && r.product.delivery === DeliveryMode.AUTO_PROVIDER,
+        /** شارة «سعر مجمّد»: الفحص اليومي لا يغيّر سعر بيعه. */
+        priceLocked: !!priceLockOf(r.product.metadata),
       };
     });
   }

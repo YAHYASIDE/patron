@@ -10,7 +10,7 @@ import { Public } from '../../common/decorators/public.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import {
-  AddCodesDto, CreateCategoryDto, CreateGameDto, CreateProductDto, QueryCatalogDto,
+  AddCodesDto, CreateCategoryDto, CreateGameDto, CreateProductDto, PriceLockDto, QueryCatalogDto,
   UpdateCategoryDto, UpdateGameDto, UpdateProductDto,
 } from './dto/catalog.dto';
 
@@ -134,6 +134,12 @@ export class CatalogAdminController {
   @RequirePermissions('catalog.write', 'catalog.pricing') @Patch('products/:id')
   updateProduct(@Param('id') id: string, @Body() dto: UpdateProductDto, @CurrentUser('id') actorId: string) {
     return this.products.update(id, dto, actorId);
+  }
+
+  // «تجميد سعر البيع»: الفحص اليومي لا يغيّر سعر هذا المنتج، ويوقف بيعه إن بلغ سعر الشراء سعر البيع
+  @RequirePermissions('catalog.write', 'catalog.pricing') @Patch('products/:id/price-lock')
+  setPriceLock(@Param('id', ParseUUIDPipe) id: string, @Body() dto: PriceLockDto, @CurrentUser('id') actorId: string) {
+    return this.products.setPriceLock(id, dto.locked, actorId);
   }
 
   @RequirePermissions('catalog.delete') @Delete('products/:id')

@@ -6,7 +6,8 @@ import type { CensusOffer } from '../../src/modules/providers/catalog-census';
 
 /**
  * أقسام المورّد الكبيرة على Postgres حقيقي: مفاتيح الألعاب وبطاقات الدول الأخرى تُكتب بالجملة مع
- * ربطها بالمورّد، وفحص الأسعار يوقف ما غلا أو نفد ويعيد ما أوقفه هو فقط، ولا يعمل مرتين في اليوم.
+ * ربطها بالمورّد، وفحص الأسعار يوقف ما نفد ويرفع سعر بيع ما غلا (إلا المجمّد: يتوقف عند بلوغ التكلفة سعرَ
+ * البيع)، ويعيد ما أوقفه هو فقط، ولا يعمل مرتين في اليوم.
  */
 describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
   const prisma = new PrismaClient();
@@ -76,21 +77,117 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     expect(await svc.run('schedule')).toEqual({ skipped: 'recent' });
     expect(census.brandChecks).toHaveBeenCalledTimes(2);
 
-    // اليوم التالي: Elden Ring غلا فوق أقصى تكلفة، والمالك أخفى Portal 2 بنفسه
+    // سعر ثابت بالأوقية لـ Elden Ring (المالك يعدّل بالأوقية)، والمالك جمّد سعر بيع مفتاح Xbox
+    await prisma.currency.create({ data: { code: 'MRU', nameAr: 'أوقية', nameEn: 'Ouguiya', symbol: 'UM', roundingStep: 1 } });
+    await prisma.fxRate.create({ data: { baseCurrency: 'USD', quoteCurrency: 'MRU', rate: 40 } });
+    await prisma.productPrice.create({ data: { productId: elden.id, currencyCode: 'MRU', sellPrice: 1777 } });
+    const xboxKey = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-XBOX-13' } });
+    await prisma.product.update({
+      where: { id: xboxKey.id }, data: { metadata: { ...(xboxKey.metadata as object), priceLocked: { at: '2026-12-18T00:00:00Z', by: null } } },
+    });
+    expect(Number(xboxKey.sellPrice)).toBe(49.5);
+    // منتج أوقفته القاعدة القديمة لأن سعره تجاوز أقصى تكلفة (keyPaused)، وما زال متوفرًا عند المورّد
+    await prisma.product.update({ where: { sku: 'GD-21' }, data: { isActive: false, metadata: { ...(gp.metadata as object), keyPaused: true } } });
+
+    // اليوم التالي: Elden Ring غلا من 40 إلى 50، ومفتاح Xbox المجمّد بلغ سعر بيعه، والمالك أخفى Portal 2 بنفسه
     await prisma.systemSetting.update({ where: { key: 'supplier.bulk_catalog' }, data: { value: { at: '2026-01-01T00:00:00Z' } } });
     await prisma.product.update({ where: { sku: 'KEY-STEAM-12' }, data: { isActive: false } });
-    rows = [key('11', 'Elden Ring Steam CD Key', { price: 50, region: 'EU' }), key('12', 'Portal 2 Steam CD Key', { price: 2 }), rows[2], rows[3]];
-    expect(await svc.run('schedule')).toMatchObject({ keys: { created: 0 }, paused: 1, resumed: 0 });
-    expect(await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } })).toMatchObject({ isActive: false, metadata: expect.objectContaining({ keyPaused: true }) });
+    const xboxRow = rows[2];
+    rows = [
+      key('11', 'Elden Ring Steam CD Key', { price: 50, region: 'EU' }), key('12', 'Portal 2 Steam CD Key', { price: 2 }),
+      { ...xboxRow, price: 50 }, rows[3],
+    ];
+    staff.notify.mockClear();
+    expect(await svc.run('schedule')).toMatchObject({ keys: { created: 0 }, paused: 0, raised: 1, stopped: 1, resumed: 1 });
+    // ارتفع: سعر البيع يُرفع بالنسبة نفسها (× 1.25) بالدولار وبالأوقية، ويبقى ظاهرًا، ويُرفع حدّ الشراء
+    const raised = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' }, include: { prices: true, providers: true } });
+    expect(raised.isActive).toBe(true);
+    expect(Number(raised.sellPrice)).toBe(55);
+    expect(Number(raised.costPrice)).toBe(50);
+    expect(Number(raised.prices[0].sellPrice)).toBe(2222); // 1777 × 1.25 = 2221.25 ← لأعلى
+    expect(Number(raised.providers[0].providerCost)).toBe(51.5);
+    // المجمّد: سعره لم يتغيّر، وتوقف بيعه بعلامة lockedStop
+    const stopped = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-XBOX-13' } });
+    expect(stopped).toMatchObject({ isActive: false, metadata: expect.objectContaining({ lockedStop: expect.objectContaining({ cost: 50, sellUsd: 49.5 }) }) });
+    expect(Number(stopped.sellPrice)).toBe(49.5);
+    // ما أوقفته القاعدة القديمة يعود
+    expect(await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-21' } })).toMatchObject({ isActive: true });
+    // رسالة واحدة للتشغيل كله، عاجلة لأن منتجًا مجمّدًا توقف
+    expect(staff.notify).toHaveBeenCalledTimes(1);
+    expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.bulk_catalog', priority: 'URGENT' }));
 
-    // رجع السعر: يعود ما أوقفه الفحص، وما أخفاه المالك يبقى مخفيًا
+    // نفدت بطاقة جوجل بلاي: تتوقف (لا يُباع ما ليس عند المورّد)؛ ونزل سعر Xbox تحت سعره المجمّد فيعود
     await prisma.systemSetting.update({ where: { key: 'supplier.bulk_catalog' }, data: { value: { at: '2026-01-01T00:00:00Z' } } });
-    rows = [key('11', 'Elden Ring Steam CD Key', { price: 39, region: 'EU' }), key('12', 'Portal 2 Steam CD Key', { price: 2 }), rows[2], rows[3]];
-    expect(await svc.run('schedule')).toMatchObject({ resumed: 1 });
-    const back = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } });
+    const card = rows[3];
+    rows = [rows[0], rows[1], { ...xboxRow, price: 45 }, { ...card, inStock: false }];
+    expect(await svc.run('schedule')).toMatchObject({ paused: 1, resumed: 1, raised: 0 });
+    expect(await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-21' } })).toMatchObject({ isActive: false, metadata: expect.objectContaining({ keyPaused: true }) });
+    const resumed = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-XBOX-13' } });
+    expect(resumed.isActive).toBe(true);
+    expect(resumed.metadata).not.toHaveProperty('lockedStop');
+    expect(resumed.metadata).toHaveProperty('priceLocked');
+
+    // رجعت البطاقة: يعود ما أوقفه الفحص، وما أخفاه المالك يبقى مخفيًا؛ ونزل سعر Elden Ring
+    await prisma.systemSetting.update({ where: { key: 'supplier.bulk_catalog' }, data: { value: { at: '2026-01-01T00:00:00Z' } } });
+    rows = [key('11', 'Elden Ring Steam CD Key', { price: 49, region: 'EU' }), rows[1], rows[2], card];
+    expect(await svc.run('schedule')).toMatchObject({ resumed: 1, raised: 0, dropped: 1 });
+    const back = await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-21' } });
     expect(back.isActive).toBe(true);
     expect(back.metadata).not.toHaveProperty('keyPaused');
+    // الانخفاض لا يخفض سعر البيع
+    expect(Number((await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } })).sellPrice)).toBe(55);
     expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-12' } })).isActive).toBe(false);
+  });
+
+  it('a rise is applied once (price and cost written together), fixed USD prices follow, deleted products are untouched, a 4× jump stops', async () => {
+    const { svc } = service();
+    await svc.run('boot');
+    const again = async () => {
+      await prisma.systemSetting.update({ where: { key: 'supplier.bulk_catalog' }, data: { value: { at: '2026-01-01T00:00:00Z' } } });
+      return svc.run('schedule');
+    };
+    const elden = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } });
+    // سعر ثابت بالدولار أقل من الأساسي: المتجر يفضّله عند البيع
+    await prisma.productPrice.create({ data: { productId: elden.id, currencyCode: 'USD', sellPrice: 42 } });
+    // المالك حذف مفتاح Portal 2
+    await prisma.product.update({ where: { sku: 'KEY-STEAM-12' }, data: { deletedAt: new Date(), isActive: false } });
+
+    rows = [key('11', 'Elden Ring Steam CD Key', { price: 50, region: 'EU' }), key('12', 'Portal 2 Steam CD Key', { price: 3 }), rows[2], rows[3]];
+    expect(await again()).toMatchObject({ raised: 1 });
+    const once = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' }, include: { prices: true } });
+    expect(Number(once.sellPrice)).toBe(55);
+    expect(Number(once.costPrice)).toBe(50);
+    expect(Number(once.prices[0].sellPrice)).toBe(52.5); // 42 × 1.25
+    // التشغيل التالي بالسعر نفسه لا يرفع مرة ثانية
+    expect(await again()).toMatchObject({ raised: 0 });
+    expect(Number((await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } })).sellPrice)).toBe(55);
+    // المحذوف لم يُلمس
+    const portal = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-12' } });
+    expect(Number(portal.costPrice)).toBe(2);
+
+    // قفزة أكثر من 3 أضعاف (50 ← 170): لا رفع، يتوقف وينتظر المالك، ولا يعود وحده
+    // (سعر Xbox يرتفع معه حتى لا يراه فحص الجودة سعرًا شاذًا فيخفيه)
+    rows = [key('11', 'Elden Ring Steam CD Key', { price: 170, region: 'EU' }), rows[1], { ...rows[2], price: 60 }, rows[3]];
+    expect(await again()).toMatchObject({ raised: 1, jumped: 1 }); // رُفع Xbox وحده
+    const jumped = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } });
+    expect(jumped).toMatchObject({ isActive: false, metadata: expect.objectContaining({ priceJumpStop: expect.objectContaining({ cost: 170, lastCost: 50 }) }) });
+    expect(Number(jumped.sellPrice)).toBe(55);
+    expect(await again()).toMatchObject({ resumed: 0 });
+    expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } })).isActive).toBe(false);
+
+    // قرار رفع قُرئ قبل أن يجمّد المالك السعر أو يعدّله: الكتابة تتخطّاه، ولا تُكتب التكلفة وحدها
+    const xbox = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-XBOX-13' } });
+    const raiseOf = (from: number) => ({
+      pause: [], stop: [], resume: [], costs: [], limits: [], dropped: 0, thin: 0,
+      raise: [{ productId: xbox.id, sellPrice: 99, fixed: [], from, cost: 90, lastCost: 60 }],
+    });
+    const apply = (c: unknown) => (svc as unknown as { applyPriceCheck: (p: string, c: unknown) => Promise<number> }).applyPriceCheck(providerId, c);
+    expect(await apply(raiseOf(Number(xbox.sellPrice) - 1))).toBe(0); // السعر تغيّر بعد القراءة
+    await prisma.product.update({ where: { id: xbox.id }, data: { metadata: { ...(xbox.metadata as object), priceLocked: { at: 'now', by: null } } } });
+    expect(await apply(raiseOf(Number(xbox.sellPrice)))).toBe(0); // جُمِّد بعد القراءة
+    const after = await prisma.product.findUniqueOrThrow({ where: { id: xbox.id } });
+    expect(Number(after.sellPrice)).toBe(Number(xbox.sellPrice));
+    expect(Number(after.costPrice)).toBe(Number(xbox.costPrice));
   });
 
   it('an attempt that never finished (the process died, e.g. out of memory) is not retried for 6 hours: no crash loop', async () => {

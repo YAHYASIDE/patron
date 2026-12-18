@@ -53,6 +53,8 @@ export type SupplierLink = {
   providerCurrency: string | null;
   margin: number | null;
   autoDelivery: boolean;
+  /** سعر البيع مجمّد: الفحص اليومي لا يغيّره. */
+  priceLocked?: boolean;
 };
 
 export type ProductHit = { id: string; sku: string; nameAr: string };
@@ -73,21 +75,25 @@ export type GamesDropDraftPreview = {
 };
 
 export type ActivationStatus =
-  | 'already' | 'ready' | 'raise' | 'price_rose' | 'below_cost' | 'not_found' | 'out_of_stock' | 'blocked' | 'currency' | 'error';
+  | 'already' | 'ready' | 'raise' | 'locked' | 'price_rose' | 'below_cost' | 'not_found' | 'out_of_stock' | 'blocked' | 'currency' | 'error';
 
 export type ActivationPlan = {
   counts: Partial<Record<ActivationStatus, number>>;
   items: Array<{
     linkId: string; productId: string; sku: string; name: string; visible: boolean; offerId: string;
     maxCost: number; price: number | null; lowestSellUsd: number; status: ActivationStatus; detail: string | null;
+    /** سعر البيع مجمّد بيد المالك: التفعيل لا يرفعه. */
+    priceLocked?: boolean;
     /** عند «raise»: سعر البيع الجديد بالدولار وأقصى تكلفة، والأسعار الثابتة التي ستُرفع. */
     raise: { sellPrice: number; maxCost: number; fixed: Array<{ currencyCode: string; from: number; to: number }> } | null;
   }>;
 };
 
+/** ما حدث لمنتج في الفحص. rose وfrozen من فحوص القاعدة القديمة (قبل 18 ديسمبر 2026) وقد تبقى في آخر نتيجة. */
 export type PriceWatchChange = {
-  sku: string; name: string; productId: string; action: 'rose' | 'frozen' | 'limit_raised';
-  from: number | null; to: number; sellUsd: number; marginPercent: number;
+  sku: string; name: string; productId: string;
+  action: 'raised' | 'restored' | 'dropped' | 'stopped' | 'resumed' | 'thin' | 'locked_rose' | 'jump_stopped' | 'limit_raised' | 'rose' | 'frozen';
+  from: number | null; to: number; sellUsd: number; sellUsdBefore?: number; marginPercent: number; locked?: boolean;
 };
 export type PriceWatchState = {
   enabled: boolean;
@@ -95,7 +101,10 @@ export type PriceWatchState = {
   running: boolean;
   lastRun: null | {
     at: string; finishedAt: string; trigger: 'schedule' | 'manual'; minMarginPercent: number;
-    checked: number; ok: number; rose: number; frozen: number; limitRaised: number; unavailable: number; errors: number;
+    checked: number; ok: number; rose: number; limitRaised: number; unavailable: number; errors: number;
+    raised?: number; dropped?: number; restored?: number; stopped?: number; resumed?: number; thin?: number; jumped?: number; stale?: number;
+    /** القاعدة القديمة فقط. */
+    frozen?: number;
     changes: PriceWatchChange[];
   };
 };

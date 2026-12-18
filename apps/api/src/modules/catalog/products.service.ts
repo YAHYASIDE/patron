@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { priceLockOf } from '../providers/price-follow';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { paginate } from '../../common/dto/pagination.dto';
 import { PricingService } from './pricing.service';
@@ -291,13 +292,47 @@ export class ProductsService {
       }
       return tx.product.update({
         where: { id },
-        data: { ...scalars, metadata: dto.metadata as Prisma.InputJsonValue },
+        data: { ...scalars, metadata: ownerMetadata(before, dto) },
         include: { prices: true },
       });
     });
 
     await this.audit(actorId, 'catalog.product.update', id, before, after);
     return after;
+  }
+
+  /**
+   * «تجميد سعر البيع» (قاعدة المالك، 18 ديسمبر 2026): metadata.priceLocked = {at, by}. المجمّد لا يرفع
+   * الفحص اليومي سعره، ويوقف بيعه إن بلغ سعر الشراء سعر البيع. فكّ التجميد يُبقي المنتج كما هو، والفحص
+   * التالي يطبّق عليه القاعدة العادية (يرفع السعر ويعيده للبيع إن كان التجميد قد أوقفه).
+   */
+  async setPriceLock(id: string, locked: boolean, actorId: string) {
+    const before = await this.prisma.product.findFirst({ where: { id, deletedAt: null }, select: { id: true, metadata: true } });
+    if (!before) throw new NotFoundException('Product not found');
+    const current = priceLockOf(before.metadata);
+    if (locked === !!current) return { id, priceLocked: current };
+    const lock = locked ? { at: new Date().toISOString(), by: actorId } : null;
+    // دمج في قاعدة البيانات نفسها (jsonb) لا قراءة ثم كتابة: لا يمحو علامة كتبها الفحص في اللحظة نفسها
+    await this.prisma.$transaction(async (tx) => {
+      if (lock) {
+        await tx.$executeRaw`
+          UPDATE products SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('priceLocked', ${JSON.stringify(lock)}::jsonb),
+            "updatedAt" = now()
+          WHERE id = ${id}::uuid AND "deletedAt" IS NULL`;
+      } else {
+        await tx.$executeRaw`
+          UPDATE products SET metadata = COALESCE(metadata, '{}'::jsonb) - 'priceLocked', "updatedAt" = now()
+          WHERE id = ${id}::uuid AND "deletedAt" IS NULL`;
+      }
+      await tx.auditLog.create({
+        data: {
+          userId: actorId, action: locked ? 'catalog.product.price_lock' : 'catalog.product.price_unlock',
+          entityType: 'Product', entityId: id,
+          before: { priceLocked: !!current }, after: { priceLocked: locked },
+        },
+      });
+    });
+    return { id, priceLocked: lock };
   }
 
   async remove(id: string, actorId: string) {
@@ -352,6 +387,37 @@ export class ProductsService {
       data: { userId, action, entityType: 'Product', entityId, before: toAuditJson(before), after: toAuditJson(after) },
     });
   }
+}
+
+/** علامات تضعها الأنظمة وحدها (التجميد وإيقافاته): تعديل المنتج العادي لا يمحوها. */
+const INTERNAL_METADATA_KEYS = ['priceLocked', 'lockedStop', 'autoFrozen', 'keyPaused', 'keyPruned', 'priceJumpStop'] as const;
+/** علامات «أوقفه نظام آليًا وسيعيده»: إن أظهر المالك المنتج أو أخفاه بيده تُمحى، فلا يعكس الفحص قراره لاحقًا. */
+const AUTO_STOP_KEYS = ['autoFrozen', 'lockedStop', 'keyPaused', 'priceJumpStop'] as const;
+
+/**
+ * بيانات المنتج بعد تعديل المالك: علامات الأنظمة محفوظة، إلا إن غيّر المالك الظهور بنفسه، فتُمحى علامات
+ * الإيقاف الآلي (يبقى التجميد priceLocked). undefined = لا تغيير.
+ */
+export function ownerMetadata(
+  before: { metadata: Prisma.JsonValue; isActive: boolean },
+  dto: { metadata?: Record<string, unknown>; isActive?: boolean },
+): Prisma.InputJsonValue | undefined {
+  const manualToggle = dto.isActive !== undefined && dto.isActive !== before.isActive;
+  const kept = keepInternalMetadata(before.metadata, dto.metadata);
+  if (!manualToggle) return kept;
+  const base = (kept ?? before.metadata ?? {}) as Record<string, unknown>;
+  if (typeof base !== 'object' || Array.isArray(base) || !AUTO_STOP_KEYS.some((k) => base[k] !== undefined)) return kept;
+  const out = { ...base };
+  for (const k of AUTO_STOP_KEYS) delete out[k];
+  return out as Prisma.InputJsonValue;
+}
+
+export function keepInternalMetadata(before: Prisma.JsonValue, next: Record<string, unknown> | undefined): Prisma.InputJsonValue | undefined {
+  if (next === undefined) return undefined;
+  const old = before && typeof before === 'object' && !Array.isArray(before) ? (before as Record<string, unknown>) : {};
+  const out: Record<string, unknown> = { ...next };
+  for (const k of INTERNAL_METADATA_KEYS) if (old[k] !== undefined && out[k] === undefined) out[k] = old[k];
+  return out as Prisma.InputJsonValue;
 }
 
 /**

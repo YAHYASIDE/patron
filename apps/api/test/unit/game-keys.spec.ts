@@ -1,5 +1,10 @@
 import { isGameKey, keyArea, keyCountry, keyGame, keyNames, keysPlan, keysPriceCheck, keysPrune, keyTitle, PLATFORMS } from '../../src/modules/providers/game-keys';
 import type { CensusOffer } from '../../src/modules/providers/catalog-census';
+import type { FollowProduct } from '../../src/modules/providers/price-follow';
+
+const follow = (patch: Partial<FollowProduct> = {}): FollowProduct => ({
+  sellPrice: 11, discountPercent: null, fixed: [], lastCost: 10, providerCost: 10.3, locked: false, lockedStop: false, oldFreeze: false, ...patch,
+});
 
 /** مفاتيح الألعاب: الاختيار والأسماء والدفعات وفحص الأسعار من الكتالوج. */
 describe('game keys', () => {
@@ -55,24 +60,44 @@ describe('game keys', () => {
     ];
     expect(keysPlan(rows, new Set(), 10).offers.map((o) => o.offerId).sort()).toEqual(['3', '4', '5']);
     // ما أُضيف قبل الفحص يُخفى؛ ما أخفاه المالك بنفسه لا يُلمس
-    const link = (id: string, isActive = true, pausedByUs = false) => ({ productId: 'p' + id, providerSku: id, maxCost: 999, isActive, pausedByUs });
+    const link = (id: string, isActive = true, pausedByUs = false) => ({ productId: 'p' + id, providerSku: id, maxCost: 999, isActive, pausedByUs, price: follow() });
     expect(keysPrune(rows, [link('1'), link('2', false, true), link('3'), link('6', false), link('9')])).toEqual(['p1', 'p2']);
   });
 
-  it('price check from the catalog: pause what ran out or went above max cost, bring back only what it paused', () => {
+  it('price check from the catalog: pause what ran out, raise the selling price of what rose, stop only a locked price at cost', () => {
+    const ctx = { rates: new Map([['USD', 1]]), steps: new Map<string, number>(), minMarginPercent: 5 };
+    const l = (id: string, isActive: boolean, pausedByUs: boolean, patch: Partial<FollowProduct> = {}) =>
+      ({ productId: 'p' + id, providerSku: id, maxCost: 10.3, isActive, pausedByUs, price: follow(patch) });
     const res = keysPriceCheck(
-      [key('1', 'A', { price: 10 }), key('2', 'B', { price: 20 }), key('3', 'C', { inStock: false }), key('5', 'E', { price: 5 }), key('6', 'F', { price: 5 })],
       [
-        { productId: 'p1', providerSku: '1', maxCost: 10.3, isActive: true, pausedByUs: false },
-        { productId: 'p2', providerSku: '2', maxCost: 10.3, isActive: true, pausedByUs: false },
-        { productId: 'p3', providerSku: '3', maxCost: 10.3, isActive: true, pausedByUs: false },
-        { productId: 'p4', providerSku: '4', maxCost: 10.3, isActive: true, pausedByUs: false },
-        { productId: 'p5', providerSku: '5', maxCost: 10.3, isActive: false, pausedByUs: true },
-        { productId: 'p6', providerSku: '6', maxCost: 10.3, isActive: false, pausedByUs: false },
+        key('1', 'A', { price: 10 }), key('2', 'B', { price: 20 }), key('3', 'C', { inStock: false }), key('5', 'E', { price: 5 }),
+        key('6', 'F', { price: 5 }), key('7', 'G', { price: 11 }), key('8', 'H', { price: 9 }), key('9', 'I', { price: 12 }),
+        key('10', 'J', { price: 40 }),
       ],
+      [
+        l('1', true, false), // السعر نفسه
+        l('2', true, false), // تضاعف: يُرفع سعر البيع ولا يُوقف
+        l('3', true, false), // نفد
+        l('4', true, false), // اختفى
+        l('5', false, true, { lastCost: 5 }), // أوقفه فحص سابق ثم رجع
+        l('6', false, false), // أخفاه المالك
+        l('7', true, false, { locked: true }), // مجمّد وبلغت التكلفة سعر البيع
+        l('8', true, false), // انخفض
+        l('9', false, true, { locked: true, lockedStop: true }), // مجمّد وموقوف وما زالت التكلفة فوق سعر البيع
+        l('10', true, false), // قفز 4 أضعاف: لا يُرفع، يتوقف وينتظر المالك
+      ],
+      ctx,
     );
-    expect(res.pause).toEqual(['p2', 'p3', 'p4']);
+    expect(res.pause).toEqual(['p3', 'p4']);
     expect(res.resume).toEqual(['p5']);
+    expect(res.stop).toEqual([
+      { productId: 'p7', cost: 11, sellUsd: 11, kind: 'locked', lastCost: 10 },
+      { productId: 'p10', cost: 40, sellUsd: 11, kind: 'jump', lastCost: 10 },
+    ]);
+    expect(res.raise).toEqual([{ productId: 'p2', sellPrice: 22, fixed: [], from: 11, cost: 20, lastCost: 10 }]);
+    expect(res.costs.map((c) => c.productId)).toEqual(['p2', 'p7', 'p8', 'p9', 'p10']);
+    expect(res.limits).toEqual([{ productId: 'p2', providerCost: 20.6 }]);
+    expect(res.dropped).toBe(1);
   });
 
   it('one game for all its keys: every platform, region and edition under the game name', () => {

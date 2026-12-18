@@ -10,6 +10,7 @@ export type ActivationStatus =
   | 'already' // مفعّل ومعروض من قبل
   | 'ready' // يُفعَّل عند التأكيد
   | 'raise' // سعر المورّد فوق أقصى تكلفة أو فوق سعر بيعنا: يُرفع سعر البيع ثم يُفعَّل (طلب المالك)
+  | 'locked' // سعر البيع مجمّد بيد المالك وسعر المورّد فوق ما يسمح به: لا يُرفع السعر، يقرّر المالك
   | 'price_rose' // قفز سعر المورّد قفزة كبيرة جدًا: لا يُرفع تلقائيًا، يراجعه المالك
   | 'below_cost' // (قديم) سعر بيعنا لا يغطي سعر المورّد
   | 'not_found' // العرض لم يعد موجودًا
@@ -63,7 +64,8 @@ export function raisedPrices(
   const fixed: Array<{ id: string; currencyCode: string; from: number; to: number }> = [];
   for (const f of product.fixed) {
     const rate = rates.get(f.currencyCode);
-    if (!rate || f.currencyCode === 'USD') continue;
+    // الثابت بالدولار أيضًا: المتجر يفضّله عند البيع
+    if (!rate) continue;
     const min = ceilTo((floorPrice(cost) * rate) / (1 - d / 100), steps.get(f.currencyCode) ?? 0.01);
     if (f.sellPrice < min) fixed.push({ id: f.id, currencyCode: f.currencyCode, from: f.sellPrice, to: min });
   }

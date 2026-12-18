@@ -154,3 +154,8 @@ export class AddCodesDto {
   @IsOptional() @IsString() @Length(0, 60) batchRef?: string;
   @IsOptional() @IsDateString() expiresAt?: string;
 }
+
+/** زر «تجميد سعر البيع» في صفحة المنتج. */
+export class PriceLockDto {
+  @IsBoolean() locked!: boolean;
+}

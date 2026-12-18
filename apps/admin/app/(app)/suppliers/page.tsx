@@ -71,6 +71,7 @@ const ACTIVATION_LABEL: Record<ActivationStatus, string> = {
   ready: 'جاهز للتفعيل',
   already: 'مفعّل من قبل',
   raise: 'يُرفع سعره ثم يُفعَّل',
+  locked: 'سعر البيع مجمّد وسعر المورّد فوقه، عدّله أو فكّ التجميد',
   price_rose: 'قفز سعر المورّد كثيرًا، راجعه يدويًا',
   below_cost: 'سعر بيعك لا يغطي سعر المورّد',
   out_of_stock: 'غير متوفّر الآن',
@@ -79,7 +80,7 @@ const ACTIVATION_LABEL: Record<ActivationStatus, string> = {
   currency: 'عملة مختلفة، راجعه يدويًا',
   error: 'لم يُجب المورّد، افحص مجددًا',
 };
-const ACTIVATION_ORDER: ActivationStatus[] = ['ready', 'raise', 'already', 'price_rose', 'below_cost', 'out_of_stock', 'not_found', 'blocked', 'currency', 'error'];
+const ACTIVATION_ORDER: ActivationStatus[] = ['ready', 'raise', 'already', 'locked', 'price_rose', 'below_cost', 'out_of_stock', 'not_found', 'blocked', 'currency', 'error'];
 
 const CATEGORY_AR: Record<string, string> = { 'Top Up': 'شحن مباشر', 'Gift Cards': 'بطاقات وأكواد' };
 
@@ -161,14 +162,25 @@ function CatalogImport({ active }: { active: boolean }) {
 }
 
 const WATCH_ACTION: Record<PriceWatchChange['action'], string> = {
-  rose: 'ارتفع سعره (لم يتغيّر سعر بيعك)',
-  frozen: 'جُمِّد: أُخفي لأن ربحه ضعيف',
-  limit_raised: 'رُفعت أقصى تكلفة فقط (ربحك كافٍ)',
+  raised: 'ارتفع سعر المورّد فرُفع سعر البيع',
+  restored: 'عاد ظاهرًا بسعر مرفوع (كان مخفيًا بالقاعدة القديمة)',
+  dropped: 'انخفض سعر المورّد (سعر بيعك لم يتغيّر)',
+  stopped: 'سعره مجمّد وبلغ سعر الشراء سعر البيع: توقف البيع',
+  resumed: 'سعره مجمّد ونزل سعر الشراء: عاد البيع',
+  thin: 'سعره مجمّد وربحه تحت الحد (البيع مستمر)',
+  locked_rose: 'ارتفع سعر المورّد (سعره مجمّد فلم يتغيّر)',
+  jump_stopped: 'قفز سعر المورّد أكثر من 3 أضعاف: توقف البيع وينتظرك',
+  limit_raised: 'رُفعت أقصى تكلفة للشراء التلقائي',
+  // من فحوص القاعدة القديمة
+  rose: 'ارتفع سعره (القاعدة القديمة)',
+  frozen: 'أُخفي لضعف ربحه (القاعدة القديمة)',
 };
+const WATCH_BAD: ReadonlyArray<PriceWatchChange['action']> = ['stopped', 'jump_stopped', 'frozen'];
 
 /**
- * «الفحص اليومي لأسعار المورّد»: كل صباح يُسأل المورّد عن سعر كل منتج يُباع بالشراء التلقائي.
- * غلاء = تنبيه فقط؛ ربح تحت الحد = إخفاء المنتج تلقائيًا. لا يرفع أسعارك أبدًا.
+ * «الفحص اليومي لأسعار المورّد» (قاعدة المالك، 18 ديسمبر 2026): كل صباح يُسأل المورّد عن سعر كل منتج
+ * يُباع بالشراء التلقائي. غلاء = يُرفع سعر البيع ليبقى الربح ويصلك تنبيه؛ لا يُخفى منتج بسبب السعر،
+ * إلا منتجًا جمّدت سعر بيعه وبلغ سعر الشراء ذلك السعر.
  */
 function PriceWatch() {
   const { data, error, reload } = useFetch<PriceWatchState>('/admin/providers/price-watch');
@@ -221,8 +233,14 @@ function PriceWatch() {
       <div>
         <h2 className="text-lg font-extrabold">الفحص اليومي لأسعار المورّد</h2>
         <p className="text-sm text-muted">
-          كل صباح نسأل المورّد عن سعر كل منتج يُباع بالشراء التلقائي، دون شراء. إن زاد السعر يصلك تنبيه ولا يتغيّر سعر بيعك. وإن صار ربحك أقل
-          من الحد أدناه يُخفى المنتج عن الزبائن تلقائيًا (يُجمَّد) ويصلك تنبيه عاجل. لإعادته اضغط «افحص المتوفّر» ثم «إظهار وتفعيل».
+          كل صباح نسأل المورّد عن سعر كل منتج يُباع بالشراء التلقائي، دون شراء. إن ارتفع السعر يُرفع سعر بيعك (بالدولار وبالأوقية) بالنسبة
+          نفسها فيبقى ربحك كما كان، ويصلك تنبيه لتعدّله إن أردت. إن كان ربحه السابق أقل من الحد أدناه يُرفع إلى 10% على الأقل، وإن صار سعر
+          بيع بعملة ما تحت التكلفة بسبب سعر الصرف يُرفع ذلك السعر. وإن انخفض سعر المورّد يصلك تنبيه فقط ولا يُخفَّض سعر بيعك. لا يُخفى منتج
+          بسبب السعر، إلا إن قفز سعر مورّده أكثر من 3 أضعاف (غالبًا تغيّر العرض): يتوقف بيعه ويصلك تنبيه عاجل لتراجعه.
+        </p>
+        <p className="text-sm text-muted">
+          لتثبيت سعر منتج استعمل «تجميد سعر البيع» في صفحته: لا يتغيّر سعره أبدًا، وإن بلغ سعر الشراء سعر البيع يتوقف بيعه ويصلك تنبيه
+          عاجل، ثم يعود وحده حين ينزل سعر المورّد.
         </p>
       </div>
       {error && <Notice text={error} />}
@@ -254,7 +272,14 @@ function PriceWatch() {
               <div className="flex flex-wrap gap-2">
                 <Chip label={`فُحص: ${last.checked}`} cls="bg-line/40" />
                 <Chip label={`ارتفع: ${last.rose}`} cls={last.rose ? 'bg-warn/12 text-warn' : 'bg-line/40'} />
-                <Chip label={`جُمِّد: ${last.frozen}`} cls={last.frozen ? 'bg-bad/12 text-bad' : 'bg-line/40'} />
+                <Chip label={`رُفع سعر بيعه: ${last.raised ?? 0}`} cls={last.raised ? 'bg-warn/12 text-warn' : 'bg-line/40'} />
+                <Chip label={`انخفض: ${last.dropped ?? 0}`} cls="bg-line/40" />
+                {(last.restored ?? 0) > 0 && <Chip label={`أُعيد للبيع: ${last.restored}`} cls="bg-ok/12 text-ok" />}
+                {(last.stopped ?? 0) > 0 && <Chip label={`توقف (سعر مجمّد): ${last.stopped}`} cls="bg-bad/12 text-bad" />}
+                {(last.resumed ?? 0) > 0 && <Chip label={`عاد (سعر مجمّد): ${last.resumed}`} cls="bg-ok/12 text-ok" />}
+                {(last.jumped ?? 0) > 0 && <Chip label={`قفزة سعر كبيرة، متوقف: ${last.jumped}`} cls="bg-bad/12 text-bad" />}
+                {(last.stale ?? 0) > 0 && <Chip label={`تغيّر أثناء الفحص فتُرك: ${last.stale}`} cls="bg-line/40" />}
+                {(last.frozen ?? 0) > 0 && <Chip label={`أُخفي (القاعدة القديمة): ${last.frozen}`} cls="bg-bad/12 text-bad" />}
                 <Chip label={`رُفعت أقصى تكلفته: ${last.limitRaised}`} cls="bg-line/40" />
                 <Chip label={`غير متوفّر: ${last.unavailable}`} cls="bg-line/40" />
                 {last.errors > 0 && <Chip label={`لم يُجب: ${last.errors}`} cls="bg-warn/12 text-warn" />}
@@ -264,16 +289,18 @@ function PriceWatch() {
                   <table className="w-full text-sm">
                     <thead>
                       <tr>
-                        {['المنتج', 'ما حدث', 'سعر المورّد $', 'يدفع الزبون $', 'الربح'].map((h) => <th key={h} className="p-2 text-start">{h}</th>)}
+                        {['المنتج', 'ما حدث', 'سعر المورّد $', 'أقل ما يدفعه الزبون $', 'الربح'].map((h) => <th key={h} className="p-2 text-start">{h}</th>)}
                       </tr>
                     </thead>
                     <tbody>
                       {last.changes.map((c) => (
                         <tr key={`${c.productId}-${c.action}`} className="border-t border-line">
                           <td className="p-2"><a className="underline" href={`/products/${c.productId}`}><bdi>{c.name}</bdi></a></td>
-                          <td className={`p-2 ${c.action === 'frozen' ? 'text-bad' : 'text-warn'}`}>{WATCH_ACTION[c.action]}</td>
+                          <td className={`p-2 ${WATCH_BAD.includes(c.action) ? 'text-bad' : 'text-warn'}`}>{WATCH_ACTION[c.action] ?? c.action}</td>
                           <td className="p-2">{c.from !== null && c.from !== c.to ? `${money(c.from)} ← ${money(c.to)}` : money(c.to)}</td>
-                          <td className="p-2">{money(c.sellUsd)}</td>
+                          <td className="p-2">
+                            {c.sellUsdBefore !== undefined && c.sellUsdBefore !== c.sellUsd ? `${money(c.sellUsdBefore)} ← ${money(c.sellUsd)}` : money(c.sellUsd)}
+                          </td>
                           <td className="p-2" dir="ltr">{`${c.marginPercent}%`}</td>
                         </tr>
                       ))}
@@ -1010,7 +1037,10 @@ function LinksSection({ providerId, active }: { providerId: string; active: bool
         {links?.map((l) => (
           <li key={l.id} className="surface flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
-              <p className="font-bold">{l.productName}</p>
+              <p className="font-bold">
+                {l.productName}
+                {l.priceLocked && <Chip label="سعر مجمّد" cls="ms-2 bg-teal/12 text-teal" />}
+              </p>
               <p className="text-xs text-muted" dir="ltr" style={{ textAlign: 'right' }}>
                 {l.productSku} ← GamesDrop #{l.providerSku}
               </p>

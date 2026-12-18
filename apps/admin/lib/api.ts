@@ -516,6 +516,8 @@ export type AdminProduct = {
   /** Orderable in the store (the API's availability rule); false = greyed out for customers. */
   inStock?: boolean;
   prices?: FixedPrice[];
+  /** علامات داخلية، منها priceLocked (تجميد سعر البيع) وlockedStop (توقف لأن سعر الشراء بلغ السعر المجمّد). */
+  metadata?: Record<string, unknown> | null;
 };
 
 /**
@@ -549,6 +551,26 @@ export function productPatchBody(p: AdminProduct, changes: Record<string, unknow
 
 export const updateProduct = (id: string, body: Record<string, unknown>) =>
   api.patch<AdminProduct>(`/admin/catalog/products/${id}`, body);
+
+/** «تجميد سعر البيع»: PATCH /admin/catalog/products/:id/price-lock (catalog.write + catalog.pricing). */
+export const setPriceLock = (id: string, locked: boolean) =>
+  api.patch<{ id: string; priceLocked: { at: string; by: string | null } | null }>(`/admin/catalog/products/${id}/price-lock`, { locked });
+
+/** هل سعر بيع المنتج مجمّد؟ */
+export const isPriceLocked = (metadata: unknown): boolean =>
+  !!metadata && typeof metadata === 'object' && (metadata as Record<string, unknown>).priceLocked != null;
+
+/** توقف بيعه لأن سعر المورّد قفز أكثر من 3 أضعاف (لم يُرفع سعره آليًا). */
+export const priceJumpStopOf = (metadata: unknown): { at?: string; cost?: number; lastCost?: number | null } | null => {
+  const v = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).priceJumpStop : null;
+  return v && typeof v === 'object' ? (v as { at?: string; cost?: number; lastCost?: number | null }) : null;
+};
+
+/** توقف بيعه لأن سعر الشراء بلغ سعر البيع المجمّد. */
+export const lockedStopOf = (metadata: unknown): { at?: string; cost?: number; sellUsd?: number } | null => {
+  const v = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).lockedStop : null;
+  return v && typeof v === 'object' ? (v as { at?: string; cost?: number; sellUsd?: number }) : null;
+};
 
 /* ─────────────────────────────────────────────────────────────────────────────
  * Owner's reports page (/reports): GET /admin/reports/summary (reports.read).
