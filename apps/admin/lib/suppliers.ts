@@ -59,7 +59,7 @@ export type SupplierLink = {
   /** سعر البيع مجمّد: الفحص اليومي لا يغيّره. */
   priceLocked?: boolean;
   /** أوقف المتجر الربط لأن المورّد خصم أكثر من الحد (يزول بإعادة تفعيل التسليم التلقائي). */
-  capStop?: { at: string | null; orderNumber: string | null; unitPrice: number | null; cap: number | null } | null;
+  capStop?: { at: string | null; orderNumber: string | null; unitPrice: number | null; cap: number | null; hidProduct?: boolean } | null;
 };
 
 export type ProductHit = { id: string; sku: string; nameAr: string };

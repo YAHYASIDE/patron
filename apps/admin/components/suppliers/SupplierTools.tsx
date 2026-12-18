@@ -978,7 +978,7 @@ export function LinksSection({ providerId, active, supplier = 'GamesDrop', kinds
                 <p className="mt-1 rounded-lg bg-bad/10 px-2 py-1 text-xs font-semibold text-bad">
                   أوقفنا التسليم التلقائي: في الطلب {l.capStop.orderNumber ?? '—'} خصم المورّد{' '}
                   {l.capStop.unitPrice === null ? '—' : money(l.capStop.unitPrice, l.providerCurrency)} للقطعة والحد{' '}
-                  {l.capStop.cap === null ? '—' : money(l.capStop.cap, l.providerCurrency)}. راجع السعر ثم أعد التفعيل.
+                  {l.capStop.cap === null ? '—' : money(l.capStop.cap, l.providerCurrency)}.{l.capStop.hidProduct ? ' وأخفينا المنتج عن الزبائن.' : ''} راجع السعر ثم أعد التفعيل فيعود ظاهرًا.
                 </p>
               )}
             </div>
