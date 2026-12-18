@@ -101,13 +101,17 @@ describe('Payment capture idempotency', () => {
     await expect(create()).rejects.toThrow();
   });
 
-  it('rolls the whole capture back if the order transition is illegal', async () => {
+  it('sets a payment for a cancelled order aside for a refund instead of capturing it', async () => {
     await prisma.order.update({ where: { id: orderId }, data: { status: 'CANCELLED' } });
 
-    await expect(payments.markCaptured(paymentId, 'pi_ref')).rejects.toThrow(/Illegal order transition/);
+    // كان يرمي «انتقال غير مسموح» ويترك الدفعة AUTHORIZED بلا أحد يعلم أن المال أُخذ
+    await expect(payments.markCaptured(paymentId, 'pi_ref')).resolves.toEqual({ alreadyCaptured: true, duplicate: true });
 
     // The payment must not be left CAPTURED against a cancelled order.
     const payment = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
-    expect(payment.status).toBe('AUTHORIZED');
+    expect(payment.status).toBe('FAILED');
+    expect(payment.failureCode).toBe('duplicate_payment');
+    const order = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+    expect(order.status).toBe('CANCELLED');
   });
 });

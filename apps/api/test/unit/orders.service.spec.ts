@@ -69,9 +69,16 @@ describe('OrdersService', () => {
       },
       orderItem: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       orderResult: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-      coupon: { update: jest.fn().mockResolvedValue({}) },
+      coupon: {
+        update: jest.fn().mockResolvedValue({}),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ maxUsesPerUser: null }),
+      },
+      payment: { count: jest.fn().mockResolvedValue(0) },
       // the customer's referring agent, read when the order is made
       user: { findUnique: jest.fn().mockResolvedValue({ referredByAgent: null }) },
+      // acquireLocks (SELECT … FOR UPDATE) والزيادة الشرطية للكوبون
+      $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(1),
     };
     prisma = {
       checkoutQuote: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
@@ -80,6 +87,8 @@ describe('OrdersService', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       orderItem: { findUnique: jest.fn() },
+      // دفعات يدوية أُرفق إيصالها (expireUnpaid)
+      $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn((cb: any) => cb(tx)),
     };
     crypto = { decrypt: jest.fn((v: string) => `dec:${v}`) };
@@ -131,9 +140,32 @@ describe('OrdersService', () => {
     it('increments coupon usage when the quote carried a coupon', async () => {
       prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote({ couponId: 'c1' }));
       await service.createFromQuote('u1', 'q1', meta);
-      expect(tx.coupon.update).toHaveBeenCalledWith({
-        where: { id: 'c1' }, data: { usedCount: { increment: 1 } },
+      // زيادة شرطية واحدة في قاعدة البيانات، لا زيادة عمياء
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+      const sql = tx.$executeRaw.mock.calls[0][0].join('?');
+      expect(sql).toContain('"usedCount" = "usedCount" + 1');
+      expect(sql).toContain('"maxUses" IS NULL OR "usedCount" < "maxUses"');
+      expect(tx.order.create).toHaveBeenCalled();
+    });
+
+    it('refuses the order when the coupon ran out between pricing and checkout', async () => {
+      prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote({ couponId: 'c1' }));
+      tx.$executeRaw.mockResolvedValueOnce(0);
+      await expect(service.createFromQuote('u1', 'q1', meta)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'COUPON_EXHAUSTED' }),
       });
+      expect(tx.order.create).not.toHaveBeenCalled();
+    });
+
+    it('re-counts the customer\'s uses under the coupon lock', async () => {
+      prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote({ couponId: 'c1' }));
+      tx.coupon.findUniqueOrThrow.mockResolvedValue({ maxUsesPerUser: 1 });
+      tx.order.count = jest.fn().mockResolvedValue(1);
+      await expect(service.createFromQuote('u1', 'q1', meta)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'COUPON_ALREADY_USED' }),
+      });
+      expect(tx.order.count.mock.calls[0][0].where).toEqual(expect.objectContaining({ userId: 'u1', couponId: 'c1' }));
+      expect(tx.order.create).not.toHaveBeenCalled();
     });
 
     it('throws when the quote does not exist', async () => {
@@ -369,6 +401,28 @@ describe('OrdersService', () => {
         where: { id: 'c1' }, data: { usedCount: { decrement: 1 } },
       });
       expect(audit.record).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'orders.cancel' }));
+      // تحت قفل الطلب، ويُخبَر الزبون كما في الإلغاء التلقائي
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'o1');
+      expect(outbox.emit).toHaveBeenCalledWith(tx, expect.objectContaining({
+        eventType: 'order.cancelled', payload: expect.objectContaining({ orderId: 'o1', status: 'CANCELLED' }),
+      }));
+    });
+
+    it('refuses a paid order: its money goes back through a refund', async () => {
+      tx.order.findUniqueOrThrow.mockResolvedValue({ id: 'o1', status: 'PAID', couponId: null });
+      await expect(service.cancelUnpaid('o1', 'reason')).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'ORDER_NOT_CANCELLABLE' }),
+      });
+      expect(tx.order.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses while a transfer for the order waits for review', async () => {
+      tx.order.findUniqueOrThrow.mockResolvedValue({ id: 'o1', status: 'PENDING_PAYMENT', couponId: null });
+      tx.payment.count.mockResolvedValue(1);
+      await expect(service.cancelUnpaid('o1', 'reason')).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'PAYMENT_UNDER_REVIEW' }),
+      });
+      expect(tx.order.update).not.toHaveBeenCalled();
     });
 
     it('skips the coupon release when there is no coupon', async () => {
@@ -424,6 +478,16 @@ describe('OrdersService', () => {
       expect(where.payments).toEqual({
         none: { OR: [{ gateway: 'MANUAL', status: 'AUTHORIZED' }, { updatedAt: { gte: expect.any(Date) } }] },
       });
+      // and the same guard again at write time, under the row locks
+      expect(tx.order.findMany.mock.calls[0][0].where).toEqual(expect.objectContaining({ payments: where.payments }));
+    });
+
+    it('never expires an order whose customer attached a transfer receipt', async () => {
+      prisma.$queryRaw.mockResolvedValue([{ id: 'pay-proof' }]);
+      await service.expireUnpaid(30);
+
+      const where = prisma.order.findMany.mock.calls[0][0].where;
+      expect(where.payments.none.OR).toContainEqual({ id: { in: ['pay-proof'] } });
       // and the same guard again at write time, under the row locks
       expect(tx.order.findMany.mock.calls[0][0].where).toEqual(expect.objectContaining({ payments: where.payments }));
     });
@@ -534,6 +598,17 @@ describe('OrdersService', () => {
       prisma.order.findUnique.mockResolvedValue(order([item()], 'REFUNDED'));
       expect(await service.deliverFromStock('o1')).toBe(0);
       expect(tx.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('hands out nothing when the order was refunded after it was first read', async () => {
+      prisma.order.findUnique.mockResolvedValue(order([item()]));
+      // تحت قفل الطلب: صار مسترجعًا
+      tx.order.findUniqueOrThrow.mockResolvedValue({ status: 'REFUNDED' });
+
+      expect(await service.deliverFromStock('o1')).toBe(0);
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'o1');
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
+      expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
     });
 
     it('does not hand out codes for an item someone else just delivered', async () => {

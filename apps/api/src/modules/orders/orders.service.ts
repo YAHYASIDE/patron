@@ -12,6 +12,10 @@ import { cursorWhere, toCursorPage } from '../../common/dto/cursor.dto';
 import { assertTransition, deriveOrderStatus } from './order-state.machine';
 import { createdAtRange, ManualFulfilDto, QueryOrdersDto } from './dto/order.dto';
 import { agentForOrder } from '../agents/referrals';
+import { LockRank, acquireLocks } from '../../common/locking/lock-order';
+
+/** حالات طلب مدفوع ما زال ينتظر التسليم. */
+const DELIVERABLE: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
 
 /**
  * The shape `present()` reads. Declared structurally rather than pulled from a
@@ -85,6 +89,8 @@ export class OrdersService {
       });
       if (claimed.count === 0) throw new BadRequestException('This quote has already been used or expired');
 
+      if (quote.couponId) await this.redeemCoupon(tx, quote.couponId, userId);
+
       const created = await tx.order.create({
         data: {
           orderNumber: await this.reference.order(tx),
@@ -134,10 +140,6 @@ export class OrdersService {
         include: { items: true },
       });
 
-      if (quote.couponId) {
-        await tx.coupon.update({ where: { id: quote.couponId }, data: { usedCount: { increment: 1 } } });
-      }
-
       await this.outbox.emit(tx, {
         aggregate: 'Order',
         aggregateId: created.id,
@@ -149,6 +151,31 @@ export class OrdersService {
     });
 
     return this.findOne(order.id, userId);
+  }
+
+  /**
+   * استعمال واحد للكوبون داخل معاملة إنشاء الطلب. الزيادة شرطية في قاعدة البيانات
+   * (لا تتجاوز maxUses)، وقفل صف الكوبون الذي تأخذه يرتّب الطلبات المتزامنة، فيُعاد
+   * عدّ استعمالات الزبون بعده ويرى ما أُنشئ قبله. الفحص عند التسعير وحده كان يسمح
+   * لطلبين متزامنين بتجاوز الحدّين معًا.
+   */
+  private async redeemCoupon(tx: Prisma.TransactionClient, couponId: string, userId: string) {
+    const taken = await tx.$executeRaw`
+      UPDATE "coupons" SET "usedCount" = "usedCount" + 1, "updatedAt" = NOW()
+      WHERE "id" = ${couponId}::uuid AND ("maxUses" IS NULL OR "usedCount" < "maxUses")`;
+    if (taken === 0) {
+      throw new BadRequestException({ message: 'نفدت استعمالات هذا الكوبون؛ أزله من السلة وأعد المحاولة', error: 'COUPON_EXHAUSTED' });
+    }
+    const coupon = await tx.coupon.findUniqueOrThrow({ where: { id: couponId }, select: { maxUsesPerUser: true } });
+    if (coupon.maxUsesPerUser !== null) {
+      // العدّ نفسه الذي يجريه التسعير، لكن بعد قفل الكوبون
+      const used = await tx.order.count({
+        where: { userId, couponId, status: { notIn: ['CANCELLED', 'FAILED'] } },
+      });
+      if (used >= coupon.maxUsesPerUser) {
+        throw new BadRequestException({ message: 'استعملت هذا الكوبون من قبل', error: 'COUPON_ALREADY_USED' });
+      }
+    }
   }
 
   /**
@@ -302,6 +329,8 @@ export class OrdersService {
    */
   async deliverManually(orderId: string, orderItemId: string, dto: ManualFulfilDto, actorId: string) {
     await this.prisma.$transaction(async (tx) => {
+      // قفل الطلب: استرجاع كامل متزامن إمّا يسبق (فيُرفض التسليم) وإمّا ينتظر
+      await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
       const order = await tx.order.findUnique({ where: { id: orderId }, include: { items: true } });
       if (!order) throw new NotFoundException('Order not found');
       const item = order.items.find((i) => i.id === orderItemId);
@@ -358,13 +387,18 @@ export class OrdersService {
       where: { id: orderId },
       include: { items: { include: { product: { select: { delivery: true } } } } },
     });
-    if (!order || !['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'].includes(order.status)) return 0;
+    if (!order || !DELIVERABLE.includes(order.status)) return 0;
 
     let delivered = 0;
     for (const item of order.items) {
       if (!['PENDING', 'FAILED'].includes(item.status) || item.product?.delivery === 'AUTO_PROVIDER') continue;
 
       const done = await this.prisma.$transaction(async (tx) => {
+        // قفل الطلب وإعادة قراءة حالته: طلب استُرجع أو أُلغي بعد القراءة أعلاه لا يُسلَّم له كود
+        await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
+        const current = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
+        if (!DELIVERABLE.includes(current.status)) return false;
+
         const codes = await tx.$queryRaw<{ id: string; codeEnc: string; serialEnc: string | null }[]>`
           SELECT "id", "codeEnc", "serialEnc" FROM "product_codes"
           WHERE "productId" = ${item.productId}::uuid AND "isUsed" = false
@@ -380,7 +414,6 @@ export class OrdersService {
         });
         if (claimed.count === 0) return false;
 
-        const current = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
         if (current.status === 'PAID' || current.status === 'FAILED') {
           assertTransition(current.status, 'PROCESSING');
           await tx.order.update({ where: { id: orderId }, data: { status: 'PROCESSING', version: { increment: 1 } } });
@@ -478,9 +511,28 @@ export class OrdersService {
     });
   }
 
+  /**
+   * إلغاء من الموظف لطلب لم يُدفع فقط. الطلب المدفوع يُعاد ماله عبر الاسترجاع؛
+   * والطلب الذي ينتظر تحويله مراجعةً يُراجَع أولًا (قبولًا أو رفضًا) ثم يُلغى.
+   */
   cancelUnpaid(orderId: string, reason: string, actorId?: string) {
     return this.prisma.$transaction(async (tx) => {
+      // قفل الطلب، فلا يسبقه دفع من المحفظة أو قبول تحويل في اللحظة نفسها
+      await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
       const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
+      if (order.status !== 'PENDING_PAYMENT') {
+        throw new BadRequestException({
+          message: 'لا يُلغى إلا طلب لم يُدفع؛ الطلب المدفوع يُعاد ماله من «الاسترجاع»',
+          error: 'ORDER_NOT_CANCELLABLE',
+        });
+      }
+      const underReview = await tx.payment.count({ where: { orderId, status: PaymentStatus.AUTHORIZED } });
+      if (underReview > 0) {
+        throw new BadRequestException({
+          message: 'لهذا الطلب دفعة قيد المراجعة؛ اقبلها أو ارفضها قبل الإلغاء',
+          error: 'PAYMENT_UNDER_REVIEW',
+        });
+      }
       assertTransition(order.status, 'CANCELLED');
 
       const updated = await tx.order.update({
@@ -496,6 +548,13 @@ export class OrdersService {
       if (order.couponId) {
         await tx.coupon.update({ where: { id: order.couponId }, data: { usedCount: { decrement: 1 } } });
       }
+      // يُخبَر الزبون كما في الإلغاء التلقائي، وتُغلق تنبيهات الطلب وعمولته
+      await this.outbox.emit(tx, {
+        aggregate: 'Order',
+        aggregateId: orderId,
+        eventType: 'order.cancelled',
+        payload: { orderId, userId: order.userId, status: 'CANCELLED', reason: 'staff' },
+      });
       await this.audit.record(tx, {
         actorId, action: 'orders.cancel', entityType: 'Order', entityId: orderId, after: { reason },
       });
@@ -518,11 +577,26 @@ export class OrdersService {
     // (a transfer the owner just rejected, a card page just opened) gives the
     // customer the full window again from that moment, so "you can pay
     // again" is never followed by a cancellation minutes later.
+    //
+    // ولا يُعدّ متروكًا طلب أرفق زبونه إيصال تحويل ولم يُرسل المرجع بعد: المال
+    // ربما خرج، وإلغاؤه يجعل إرسال المرجع المتأخر مرفوضًا.
+    const withProof = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT p."id" FROM "payments" p
+      JOIN "orders" o ON o."id" = p."orderId"
+      JOIN "uploads" u ON u."paymentId" = p."id" AND u."kind" = 'payment_proof'
+      WHERE p."gateway" = 'MANUAL' AND p."status" IN ('INITIATED', 'AUTHORIZED')
+        AND o."status" = 'PENDING_PAYMENT' AND o."createdAt" < ${cutoff}`;
     const abandoned: Prisma.OrderWhereInput = {
       status: 'PENDING_PAYMENT',
       createdAt: { lt: cutoff },
       payments: {
-        none: { OR: [{ gateway: 'MANUAL', status: 'AUTHORIZED' }, { updatedAt: { gte: cutoff } }] },
+        none: {
+          OR: [
+            { gateway: 'MANUAL', status: 'AUTHORIZED' },
+            { updatedAt: { gte: cutoff } },
+            ...(withProof.length ? [{ id: { in: withProof.map((p) => p.id) } }] : []),
+          ],
+        },
       },
     };
     const stale = await this.prisma.order.findMany({

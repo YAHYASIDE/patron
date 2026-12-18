@@ -55,6 +55,8 @@ export class UploadsService {
     const mime = this.check(file);
     const row = await this.prisma.$transaction(async (tx) => {
       await tx.upload.deleteMany({ where: { paymentId, kind: 'payment_proof' } });
+      // إرفاق الإيصال نشاط على الدفعة: يمنح الزبون مهلة كاملة قبل أن يُعدّ طلبه متروكًا
+      await tx.payment.updateMany({ where: { id: paymentId }, data: { updatedAt: new Date() } });
       return tx.upload.create({
         data: { kind: 'payment_proof', mime, size: file!.size, data: new Uint8Array(file!.buffer), isPublic: false, userId, paymentId },
         select: { id: true },

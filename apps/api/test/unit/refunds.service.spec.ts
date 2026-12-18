@@ -20,6 +20,7 @@ describe('RefundsService', () => {
     fxRate: new Prisma.Decimal('2'),
     payments: [{ id: 'pay1', gateway: 'STRIPE', gatewayRef: 'pi_1' }],
     refunds: [],
+    items: [{ status: 'DELIVERED' }],
   };
 
   beforeEach(() => {
@@ -34,7 +35,11 @@ describe('RefundsService', () => {
         update: jest.fn().mockResolvedValue({}),
         findUniqueOrThrow: jest.fn().mockResolvedValue({ amount: new Prisma.Decimal('100'), refundedAmount: new Prisma.Decimal('0') }),
       },
-      order: { update: jest.fn().mockResolvedValue({}) },
+      order: {
+        update: jest.fn().mockResolvedValue({}),
+        // حالة الطلب تحت القفل عند التنفيذ
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ status: 'COMPLETED', items: [{ status: 'DELIVERED' }] }),
+      },
       orderItem: { updateMany: jest.fn().mockResolvedValue({}) },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
@@ -45,7 +50,10 @@ describe('RefundsService', () => {
         findUnique: jest.fn(),
         update: jest.fn().mockResolvedValue({ id: 'ref1', status: 'REJECTED' }),
         findMany: jest.fn().mockResolvedValue([]),
+        // ما نُفّذ قبل هذا الاسترجاع (الفحص المبكر قبل البوابة)
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }),
       },
+      orderItem: { findMany: jest.fn().mockResolvedValue([{ status: 'DELIVERED' }]) },
       $transaction: jest.fn((fn: any) => fn(tx)),
     };
     // طلب الاسترجاع يقرأ الطلب وينشئ الاسترجاع داخل معاملة بعد قفل الطلب
@@ -122,6 +130,15 @@ describe('RefundsService', () => {
     it('looks for a payment that is captured or already partly refunded', async () => {
       await service.request('ord1', 10, 'part', 'admin');
       expect(prisma.order.findUnique.mock.calls[0][0].include.payments).toEqual({ where: { status: { in: ['CAPTURED', 'PARTIALLY_REFUNDED'] } } });
+    });
+
+    it('refuses a full refund while an item is with the supplier, but allows a partial one', async () => {
+      prisma.order.findUnique.mockResolvedValue({ ...order, items: [{ status: 'DELIVERED' }, { status: 'PROCESSING' }] });
+      await expect(service.request('ord1', undefined, 'all', 'admin')).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'ITEM_IN_FLIGHT' }),
+      });
+      expect(prisma.refund.create).not.toHaveBeenCalled();
+      await expect(service.request('ord1', 30, 'part', 'admin')).resolves.toBeDefined();
     });
 
     it('rejects a refund that would exceed the order total', async () => {
@@ -266,6 +283,31 @@ describe('RefundsService', () => {
       });
     });
 
+    it('refuses to complete a refund while an item is with the supplier, before calling the gateway', async () => {
+      prisma.refund.findUnique.mockResolvedValue(cardRefund);
+      prisma.orderItem.findMany.mockResolvedValue([{ status: 'PROCESSING' }]);
+
+      await expect(service.process('ref1', 'admin')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'ITEM_IN_FLIGHT' }) });
+      expect(gateway.refund).not.toHaveBeenCalled();
+      expect(tx.refund.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('re-checks under the order lock: an item that left for the supplier meanwhile rolls the refund back', async () => {
+      prisma.refund.findUnique.mockResolvedValue({ ...cardRefund, toWallet: true });
+      tx.order.findUniqueOrThrow.mockResolvedValue({ status: 'PROCESSING', items: [{ status: 'PROCESSING' }] });
+
+      await expect(service.process('ref1', 'admin')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'ITEM_IN_FLIGHT' }) });
+      expect(tx.order.update).not.toHaveBeenCalled();
+    });
+
+    it('moves the order to REFUNDED only through the state machine', async () => {
+      prisma.refund.findUnique.mockResolvedValue({ ...cardRefund, toWallet: true });
+      tx.order.findUniqueOrThrow.mockResolvedValue({ status: 'CANCELLED', items: [] });
+
+      await expect(service.process('ref1', 'admin')).rejects.toThrow('Illegal order transition CANCELLED → REFUNDED');
+      expect(tx.order.update).not.toHaveBeenCalled();
+    });
+
     it('rejects a concurrent claim when the conditional update matches nothing', async () => {
       prisma.refund.findUnique.mockResolvedValue(cardRefund);
       tx.refund.updateMany.mockResolvedValue({ count: 0 });
@@ -282,13 +324,33 @@ describe('RefundsService', () => {
   });
 
   describe('reject', () => {
+    beforeEach(() => {
+      prisma.refund.findUnique.mockResolvedValue({ orderId: 'ord1' });
+      tx.refund.findUniqueOrThrow.mockResolvedValue({ id: 'ref1', status: 'REJECTED' });
+    });
+
     it('marks the refund rejected and truncates the reason to 500 chars', async () => {
       const longReason = 'x'.repeat(600);
       await service.reject('ref1', 'admin', longReason);
-      const data = prisma.refund.update.mock.calls[0][0].data;
-      expect(data.status).toBe(RefundStatus.REJECTED);
-      expect(data.processedById).toBe('admin');
-      expect(data.reason).toHaveLength(500);
+      const call = tx.refund.updateMany.mock.calls[0][0];
+      // شرطي: لا يُرفض إلا ما لم يُنفّذ بعد، وتحت قفل الطلب
+      expect(call.where).toEqual({ id: 'ref1', status: { in: [RefundStatus.REQUESTED, RefundStatus.APPROVED] } });
+      expect(call.data.status).toBe(RefundStatus.REJECTED);
+      expect(call.data.processedById).toBe('admin');
+      expect(call.data.reason).toHaveLength(500);
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('FROM "orders"'), 'ord1');
+    });
+
+    it('refuses to reject a refund already processed (the money already went out)', async () => {
+      tx.refund.updateMany.mockResolvedValue({ count: 0 });
+      await expect(service.reject('ref1', 'admin', 'no')).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'REFUND_ALREADY_CLOSED' }),
+      });
+    });
+
+    it('throws NotFound for a missing refund', async () => {
+      prisma.refund.findUnique.mockResolvedValue(null);
+      await expect(service.reject('ref1', 'admin', 'no')).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 
@@ -300,6 +362,8 @@ describe('RefundsService', () => {
       await expect(withStaff.request('ord1', 30, 'partial', 'admin')).resolves.toMatchObject({ id: 'ref9' });
       expect(staffEvents.refundRequested).toHaveBeenCalledWith({ refundId: 'ref9', orderId: 'ord1', orderNumber: 'ORD-1000', amount: '30', currency: 'USD' });
 
+      prisma.refund.findUnique.mockResolvedValue({ orderId: 'ord1' });
+      tx.refund.findUniqueOrThrow.mockResolvedValue({ id: 'ref9', status: 'REJECTED' });
       await expect(withStaff.reject('ref9', 'admin', 'no')).resolves.toMatchObject({ status: 'REJECTED' });
       expect(staffEvents.refundClosed).toHaveBeenCalledWith('ref9');
     });

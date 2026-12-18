@@ -29,7 +29,7 @@ describe('ProviderEngine', () => {
       orderItem: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findUniqueOrThrow: jest.fn().mockResolvedValue({
-          id: 'item-1', productId: 'p1', quantity: 1, attemptCount: 1, inputs: [],
+          id: 'item-1', orderId: 'o-1', productId: 'p1', quantity: 1, attemptCount: 1, inputs: [],
         }),
         update: jest.fn().mockResolvedValue({}),
         findFirst: jest.fn().mockResolvedValue({ orderId: 'o-1' }),
@@ -39,6 +39,9 @@ describe('ProviderEngine', () => {
       provider: { update: jest.fn().mockResolvedValue({}) },
       productProvider: { findMany: jest.fn() },
       orderResult: { createMany: jest.fn().mockResolvedValue({}) },
+      // التسليم يقفل الطلب ويعيد قراءة حالته
+      order: { findUniqueOrThrow: jest.fn().mockResolvedValue({ status: 'PROCESSING' }) },
+      $queryRawUnsafe: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(prisma)),
     };
 
@@ -197,6 +200,21 @@ describe('ProviderEngine', () => {
     await engine.fulfilItem('item-1');
     expect(prisma.orderResult.createMany).not.toHaveBeenCalled();
     expect(prisma.orderItem.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { id: 'item-1', status: 'PROCESSING' } }));
+  });
+
+  it('attaches no code when the order was refunded while the supplier was working', async () => {
+    primary.fulfil.mockResolvedValue(delivered());
+    prisma.order.findUniqueOrThrow.mockResolvedValue({ status: 'REFUNDED' });
+
+    await engine.fulfilItem('item-1');
+
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'o-1');
+    expect(prisma.orderResult.createMany).not.toHaveBeenCalled();
+    // البند لا يُعلَّم «مسلَّمًا»، بل فاشلًا مع السبب
+    expect(prisma.orderItem.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { id: 'item-1', status: 'PROCESSING' },
+      data: expect.objectContaining({ status: 'FAILED', lastError: expect.stringContaining('order_refunded') }),
+    }));
   });
 
   describe('owner limits', () => {

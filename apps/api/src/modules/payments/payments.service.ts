@@ -5,7 +5,7 @@ import { PaymentGateway as GatewayEnum, PaymentStatus, Prisma, WalletTxnType } f
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { OutboxService } from '../../common/outbox/outbox.service';
 import { GatewayRegistry } from './gateways/gateway.registry';
-import { assertTransition, canTransition } from '../orders/order-state.machine';
+import { assertTransition } from '../orders/order-state.machine';
 import { MetricsService } from '../../common/metrics/metrics.service';
 import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { AuditService } from '../../common/audit/audit.service';
@@ -162,6 +162,14 @@ export class PaymentsService {
 
       const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
       if (order.status !== 'PENDING_PAYMENT') throw new BadRequestException('This order is not awaiting payment');
+      // تحويل يدوي قيد المراجعة: الدفع من المحفظة الآن يعني أن يُدفع الطلب مرتين إن صحّ التحويل
+      const underReview = await tx.payment.count({ where: { orderId, gateway: 'MANUAL', status: PaymentStatus.AUTHORIZED } });
+      if (underReview > 0) {
+        throw new BadRequestException({
+          message: 'تحويلك لهذا الطلب قيد المراجعة؛ انتظر نتيجتها قبل الدفع من المحفظة',
+          error: 'PAYMENT_UNDER_REVIEW',
+        });
+      }
 
       const payment = await tx.payment.create({
         data: {
@@ -245,6 +253,38 @@ export class PaymentsService {
       { rank: LockRank.PAYMENT, id: paymentId },
     ]);
 
+    // حالة الطلب تُقرأ تحت قفله قبل لمس الدفعة: دفعة ثانية لطلب دُفع (أو أُلغي) لا تمرّ
+    // بحالة CAPTURED أبدًا، وإلا اصطدمت بالفهرس payments_one_settled_per_order وبقي
+    // التحويل اليدوي AUTHORIZED إلى الأبد. تُنحّى فاشلةً بسبب duplicate_payment فتظهر
+    // في قائمة الدفعات المكررة ليُعاد المال إلى الزبون.
+    const order = await tx.order.findUniqueOrThrow({
+      where: { id: target.orderId },
+      select: { status: true, orderNumber: true },
+    });
+    if (order.status !== 'PENDING_PAYMENT') {
+      const setAside = await tx.payment.updateMany({
+        where: { id: paymentId, status: { in: [PaymentStatus.INITIATED, PaymentStatus.AUTHORIZED] } },
+        data: {
+          status: PaymentStatus.FAILED,
+          gatewayRef,
+          rawResponse: (raw ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+          failureCode: 'duplicate_payment',
+          failureReason: order.status === 'CANCELLED' ? 'The order was cancelled before this payment' : 'The order was already paid',
+          version: { increment: 1 },
+        },
+      });
+      // A replayed webhook lands here and is a no-op, by design.
+      if (setAside.count === 0) return { alreadyCaptured: true };
+      reportServerError({
+        message: `Duplicate payment ${paymentId} for order ${order.orderNumber}: refund it to the customer`,
+        method: 'CAPTURE',
+        path: `/orders/${target.orderId}`,
+        status: 409,
+        correlationId: `payment:${paymentId}`,
+      });
+      return { alreadyCaptured: true, duplicate: true };
+    }
+
     const claimed = await tx.payment.updateMany({
       where: { id: paymentId, status: { in: [PaymentStatus.INITIATED, PaymentStatus.AUTHORIZED] } },
       data: {
@@ -262,24 +302,6 @@ export class PaymentsService {
       where: { id: paymentId },
       include: { order: true },
     });
-
-    // A second payment for an order that is already paid (a card page paid
-    // in another tab, a transfer approved twice) must not pay it again: the
-    // payment is set aside and the owner is told, so the money goes back.
-    if (payment.order.status !== 'PENDING_PAYMENT' && canTransition(payment.order.status, 'REFUNDED')) {
-      await tx.payment.update({
-        where: { id: paymentId },
-        data: { status: PaymentStatus.FAILED, failureCode: 'duplicate_payment', failureReason: 'The order was already paid', version: { increment: 1 } },
-      });
-      reportServerError({
-        message: `Duplicate payment ${paymentId} for order ${payment.order.orderNumber}: refund it to the customer`,
-        method: 'CAPTURE',
-        path: `/orders/${payment.orderId}`,
-        status: 409,
-        correlationId: `payment:${paymentId}`,
-      });
-      return { alreadyCaptured: true, duplicate: true };
-    }
 
     assertTransition(payment.order.status, 'PAID');
     await tx.order.update({
@@ -505,10 +527,19 @@ export class PaymentsService {
     }
 
     const raw = { ...((payment.rawResponse as Record<string, unknown> | null) ?? {}), review: { decision: 'approved', by: actorId, at: new Date().toISOString() } };
-    await this.markCaptured(payment.id, payment.gatewayRef ?? `manual_${payment.id}`, raw);
+    const result = await this.markCaptured(payment.id, payment.gatewayRef ?? `manual_${payment.id}`, raw);
+    // الطلب دُفع بطريق آخر أثناء المراجعة: نُحّي التحويل في قائمة الدفعات المكررة ليُعاد للزبون
+    const duplicate = 'duplicate' in result && result.duplicate === true;
     await this.prisma.$transaction((tx) =>
-      this.audit.record(tx, { actorId, action: 'payments.manual.approve', entityType: 'Payment', entityId: payment.id }),
+      this.audit.record(tx, {
+        actorId, action: 'payments.manual.approve', entityType: 'Payment', entityId: payment.id,
+        ...(duplicate && { after: { duplicate: true } }),
+      }),
     );
+    if (duplicate) {
+      await this.staffEvents?.transferReviewed(paymentId);
+      return { status: 'FAILED' as const, error: 'DUPLICATE_PAYMENT' };
+    }
     return { status: 'CAPTURED' as const };
   }
 

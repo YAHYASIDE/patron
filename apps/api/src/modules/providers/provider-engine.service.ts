@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { OrderItemStatus, Prisma } from '@prisma/client';
+import { OrderItemStatus, OrderStatus, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
@@ -7,11 +7,13 @@ import { ProviderRegistry } from './provider-registry.service';
 import { MetricsService } from '../../common/metrics/metrics.service';
 import { TracingService } from '../../common/tracing/tracing.service';
 import { FulfilOutcome } from './adapters/provider-adapter.interface';
+import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
+const OPEN_PAID_STATUSES: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
 const PAID_ORDER: Prisma.OrderWhereInput = {
   paidAt: { not: null },
-  status: { in: ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'] },
+  status: { in: OPEN_PAID_STATUSES },
 };
 
 export interface FulfilmentResult {
@@ -267,6 +269,19 @@ export class ProviderEngine {
 
   private async deliver(itemId: string, providerId: string, outcome: Extract<FulfilOutcome, { status: 'DELIVERED' }>) {
     await this.prisma.$transaction(async (tx) => {
+      // قفل الطلب وإعادة قراءة حالته: طلب استُرجع أو أُلغي أثناء انتظار المورّد لا يُسلَّم له
+      // الكود، وإلا نال الزبون الكود والمال معًا. تبقى نتيجة المورّد في سجل الاستدعاءات.
+      const { orderId } = await tx.orderItem.findUniqueOrThrow({ where: { id: itemId }, select: { orderId: true } });
+      await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
+      const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
+      if (!OPEN_PAID_STATUSES.includes(order.status)) {
+        await tx.orderItem.updateMany({
+          where: { id: itemId, status: 'PROCESSING' },
+          data: { status: 'FAILED', lastError: `order_${order.status.toLowerCase()}: supplier delivered ${outcome.providerRef} after the order closed` },
+        });
+        this.logger.error(`Order ${orderId} is ${order.status}; results of ${outcome.providerRef} for item ${itemId} not attached`);
+        return;
+      }
       // شرطي: إن سلّم موظف البند يدويًا أثناء انتظار المورّد، لا يحصل الزبون على مجموعة أكواد ثانية
       const { count } = await tx.orderItem.updateMany({
         where: { id: itemId, status: 'PROCESSING' },

@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
-import { Prisma, RefundStatus, WalletTxnType } from '@prisma/client';
+import { OrderItemStatus, Prisma, RefundStatus, WalletTxnType } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { OutboxService } from '../../common/outbox/outbox.service';
@@ -9,6 +9,17 @@ import { D } from '../../common/money/money';
 import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { toAuditJson } from '../../common/audit/audit.service';
 import { StaffEventsService } from '../staff-notifications/staff-events.service';
+import { assertTransition } from '../orders/order-state.machine';
+
+/** بند عند المورّد الآن: الاسترجاع الكامل ينتظر نتيجته. */
+function assertNothingInFlight(items: Array<{ status: OrderItemStatus }>) {
+  if (items.some((i) => i.status === 'PROCESSING')) {
+    throw new BadRequestException({
+      message: 'بند من هذا الطلب قيد التسليم عند المورّد؛ انتظر نتيجته قبل الاسترجاع الكامل',
+      error: 'ITEM_IN_FLIGHT',
+    });
+  }
+}
 
 @Injectable()
 export class RefundsService {
@@ -41,6 +52,7 @@ export class RefundsService {
         include: {
           payments: { where: { status: { in: ['CAPTURED', 'PARTIALLY_REFUNDED'] } } },
           refunds: true,
+          items: { select: { status: true } },
         },
       });
       if (!order) throw new NotFoundException('Order not found');
@@ -61,6 +73,8 @@ export class RefundsService {
           `Refund exceeds order total. Already refunded: ${alreadyRefunded} ${order.currency}`,
         );
       }
+      // استرجاع كامل وبند عند المورّد: لو سلّم المورّد بعده لنال الزبون الكود والمال معًا
+      if (alreadyRefunded.plus(requested).gte(order.total)) assertNothingInFlight(order.items);
       // wallet money can only go back to the wallet
       if (payment.gateway === 'WALLET') toWallet = true;
 
@@ -105,6 +119,10 @@ export class RefundsService {
     if (!refund) throw new NotFoundException('Refund not found');
     if (refund.status === RefundStatus.PROCESSED) return refund;
     if (refund.status === RefundStatus.REJECTED) throw new BadRequestException('This refund was rejected');
+    // فحص مبكر قبل أي نداء للبوابة (المال لا يُستعاد بعد خروجه)، ويُعاد الفحص تحت القفل أدناه
+    if (await this.completesRefund(this.prisma, refund.orderId, refund.amount, refund.order.total)) {
+      assertNothingInFlight(await this.prisma.orderItem.findMany({ where: { orderId: refund.orderId }, select: { status: true } }));
+    }
 
     let gatewayRef: string | undefined;
     const byHand = !refund.toWallet && refund.payment?.gateway === 'MANUAL';
@@ -153,11 +171,24 @@ export class RefundsService {
 
       await acquireLocks(tx, resources);
 
+      // تحت قفل الطلب: حالته الآن، لا كما قُرئت قبل القفل
+      const current = await tx.order.findUniqueOrThrow({
+        where: { id: refund.orderId },
+        select: { status: true, items: { select: { status: true } } },
+      });
+
       const claimed = await tx.refund.updateMany({
         where: { id: refundId, status: { in: [RefundStatus.REQUESTED, RefundStatus.APPROVED] } },
         data: { status: RefundStatus.PROCESSED, processedById, processedAt: new Date(), gatewayRef },
       });
       if (claimed.count === 0) throw new BadRequestException('This refund is already being processed');
+
+      // أي رفض هنا يُرجع المعاملة كلها، ومعها تعليم الاسترجاع «منفّذًا»
+      const completes = await this.completesRefund(tx, refund.orderId, new Prisma.Decimal(0), refund.order.total);
+      if (completes) {
+        assertNothingInFlight(current.items);
+        assertTransition(current.status, 'REFUNDED');
+      }
 
       if (refund.toWallet) {
         await this.wallet.credit(
@@ -192,11 +223,7 @@ export class RefundsService {
         });
       }
 
-      const totalRefunded = await tx.refund.aggregate({
-        where: { orderId: refund.orderId, status: RefundStatus.PROCESSED },
-        _sum: { amount: true },
-      });
-      if ((totalRefunded._sum.amount ?? new Prisma.Decimal(0)).gte(refund.order.total)) {
+      if (completes) {
         await tx.order.update({
           where: { id: refund.orderId },
           data: { status: 'REFUNDED', version: { increment: 1 } },
@@ -240,17 +267,45 @@ export class RefundsService {
   }
 
   async reject(refundId: string, processedById: string, reason: string) {
-    const rejected = await this.prisma.refund.update({
-      where: { id: refundId },
-      data: {
-        status: RefundStatus.REJECTED,
-        processedById,
-        processedAt: new Date(),
-        reason: reason.slice(0, 500),
-      },
+    const head = await this.prisma.refund.findUnique({ where: { id: refundId }, select: { orderId: true } });
+    if (!head) throw new NotFoundException('Refund not found');
+    const rejected = await this.prisma.$transaction(async (tx) => {
+      // القفل نفسه الذي يأخذه process(): رفض واسترجاع متزامنان لا ينجحان معًا
+      await acquireLocks(tx, [
+        { rank: LockRank.ORDER, id: head.orderId },
+        { rank: LockRank.REFUND, id: refundId },
+      ]);
+      // شرطي: استرجاع نُفّذ (والمال خرج) لا يُقلب إلى «مرفوض»
+      const { count } = await tx.refund.updateMany({
+        where: { id: refundId, status: { in: [RefundStatus.REQUESTED, RefundStatus.APPROVED] } },
+        data: {
+          status: RefundStatus.REJECTED,
+          processedById,
+          processedAt: new Date(),
+          reason: reason.slice(0, 500),
+        },
+      });
+      if (count === 0) {
+        throw new BadRequestException({ message: 'هذا الاسترجاع نُفّذ أو رُفض من قبل', error: 'REFUND_ALREADY_CLOSED' });
+      }
+      return tx.refund.findUniqueOrThrow({ where: { id: refundId } });
     });
     await this.staffEvents?.refundClosed(refundId);
     return rejected;
+  }
+
+  /** هل يبلغ هذا الاسترجاع مع ما نُفّذ قبله إجماليَّ الطلب؟ */
+  private async completesRefund(
+    db: Prisma.TransactionClient | PrismaService,
+    orderId: string,
+    amount: Prisma.Decimal,
+    total: Prisma.Decimal,
+  ) {
+    const done = await db.refund.aggregate({
+      where: { orderId, status: RefundStatus.PROCESSED },
+      _sum: { amount: true },
+    });
+    return (done._sum.amount ?? new Prisma.Decimal(0)).plus(amount).gte(total);
   }
 
   findAll(status?: RefundStatus) {
