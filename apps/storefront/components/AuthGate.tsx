@@ -3,29 +3,24 @@
 import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { isAuthed } from '@/lib/api';
-import { isGuest } from '@/lib/guest';
-
-// Pages a visitor can open before signing in.
-// (forgot password and support recovery are for people who cannot sign in)
-const OPEN = ['/login', '/register', '/help', '/terms', '/reset-password', '/recover'];
+import { isPrivatePath, loginHref } from '@/lib/private-paths';
 
 /**
- * The owner wants every visitor to meet the sign-in page first (WhatsApp
- * number + name, no password), so any other page sends them to /login and back
- * afterwards, unless they chose "skip for now" there and browse as a guest.
+ * الزائر يتصفّح المتجر ويملأ سلّته دون حساب (قرار المالك: «ابدأ بتصفح المتجر»).
+ * الصفحات الشخصية وحدها (الدفع، الطلبات، الحساب، المحفظة…) ترسله إلى /login ثم
+ * تعيده إلى الصفحة نفسها بعد الدخول.
  */
 export default function AuthGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const open = OPEN.includes(pathname);
-  const [allowed, setAllowed] = useState(open);
+  const gated = isPrivatePath(pathname);
+  const [allowed, setAllowed] = useState(!gated);
 
   useEffect(() => {
-    if (open || isAuthed() || isGuest()) return setAllowed(true);
+    if (!gated || isAuthed()) return setAllowed(true);
     setAllowed(false);
-    const next = window.location.pathname + window.location.search;
-    router.replace(next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`);
-  }, [open, pathname, router]);
+    router.replace(loginHref(window.location.pathname + window.location.search));
+  }, [gated, pathname, router]);
 
   return allowed ? <>{children}</> : null;
 }

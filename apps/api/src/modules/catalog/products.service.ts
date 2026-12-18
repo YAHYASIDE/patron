@@ -16,13 +16,27 @@ import { availabilityMap } from './availability';
  * well but leaves an unused binding — and, more importantly, hid the intent.
  * Naming it makes the rule explicit: provider cost is never exposed publicly,
  * and how the owner delivers (`selfDelivery`) only reaches customers as `inStock`.
+ * يُقصّ عدد المخزون عند `maxPerOrder`، ويُحذف حدّ تنبيه نقصه.
  */
-function withoutCost<T extends { costPrice?: unknown; selfDelivery?: unknown; metadata?: unknown }>(
-  product: T,
-): Omit<T, 'costPrice' | 'selfDelivery'> {
+function withoutCost<
+  T extends {
+    costPrice?: unknown;
+    selfDelivery?: unknown;
+    lowStockAlert?: unknown;
+    stockQty?: number | null;
+    maxPerOrder?: number | null;
+    metadata?: unknown;
+  },
+>(product: T): Omit<T, 'costPrice' | 'selfDelivery' | 'lowStockAlert'> {
   const rest = { ...product };
   delete rest.costPrice;
   delete rest.selfDelivery;
+  // حدّ تنبيه نقص المخزون شأن المالك وحده
+  delete rest.lowStockAlert;
+  // المتجر يحتاج «كم قطعة يمكن اختيارها» فقط: لا يرى الزائر عدد ما يملكه المالك فوق حدّ الطلب الواحد
+  if (typeof rest.stockQty === 'number' && typeof rest.maxPerOrder === 'number') {
+    rest.stockQty = Math.min(rest.stockQty, rest.maxPerOrder);
+  }
   if ('metadata' in rest) (rest as { metadata?: unknown }).metadata = publicMetadata(rest.metadata);
   return rest;
 }

@@ -17,6 +17,10 @@ const dict: Dict = {
     // login: screens
     'تخطَّ الآن وتصفّح المتجر': "Passer pour l'instant et parcourir la boutique",
     'تخطَّ الآن': "Passer pour l'instant",
+    // التصفّح دون حساب
+    'سجّل الدخول لإتمام طلبك. سلّتك محفوظة كما هي.': 'Connectez-vous pour finaliser votre commande. Votre panier est conservé tel quel.',
+    'ستدخل برقم واتساب قبل الدفع، وتبقى سلّتك كما هي.': 'Vous vous connecterez avec votre numéro WhatsApp avant de payer ; votre panier reste intact.',
+    'سجّل الدخول أولًا.': "Connectez-vous d'abord.",
     'أهلًا بك في patron': 'Bienvenue sur patron',
     'ادخل برقم واتساب واسمك، بلا كلمة مرور.':
       'Connectez-vous avec votre numéro WhatsApp et votre nom, sans mot de passe.',
@@ -99,6 +103,10 @@ const dict: Dict = {
     // login: screens
     'تخطَّ الآن وتصفّح المتجر': 'Skip for now and browse the shop',
     'تخطَّ الآن': 'Skip for now',
+    // التصفّح دون حساب
+    'سجّل الدخول لإتمام طلبك. سلّتك محفوظة كما هي.': 'Sign in to complete your order. Your cart is kept as it is.',
+    'ستدخل برقم واتساب قبل الدفع، وتبقى سلّتك كما هي.': "You'll sign in with your WhatsApp number before paying; your cart stays as it is.",
+    'سجّل الدخول أولًا.': 'Please sign in first.',
     'أهلًا بك في patron': 'Welcome to patron',
     'ادخل برقم واتساب واسمك، بلا كلمة مرور.':
       'Sign in with your WhatsApp number and name, no password needed.',

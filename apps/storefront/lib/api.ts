@@ -180,6 +180,11 @@ export async function request<T>(path: string, opts: Opts = {}): Promise<T> {
   if (idempotent) headers['Idempotency-Key'] = idempotencyKey();
   const sentToken = auth ? getAccess() : null;
   if (sentToken) headers['Authorization'] = `Bearer ${sentToken}`;
+  // زائر بلا جلسة: طلب يخصّ الحساب يُرفض هنا دون الخادم (لا 401 في السجلات ولا تحويل إلى الدخول)،
+  // والصفحات الشخصية نفسها ترسله إلى /login عبر AuthGate
+  if (auth && !sentToken && !getRefresh()) {
+    throw new ApiError(401, tNow('سجّل الدخول أولًا.'), 'SIGN_IN_REQUIRED');
+  }
 
   const res = await fetchWaking(
     `${BASE}${path}`,
