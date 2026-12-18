@@ -1,5 +1,5 @@
 /**
- * الأقسام الكبيرة: آلاف المنتجات من المورّد (مفاتيح الألعاب، بطاقات الدول الأخرى).
+ * الأقسام الكبيرة: آلاف المنتجات من المورّد (مفاتيح الألعاب، بطاقات الدول الأخرى، رصيد الهاتف للدول).
  * لا تدخل الكتالوج المحمَّل في الذاكرة (lib/brands.ts)، ولكل منها صفحة ببحث في الخادم
  * (components/BulkSection.tsx). النصوص عربية، وتُترجم بـ t() عند العرض.
  */
@@ -7,7 +7,7 @@
 type PluralForm = 'one' | 'two' | 'few' | 'many' | 'other';
 
 export type BulkSection = {
-  id: 'keys' | 'cards';
+  id: 'keys' | 'cards' | 'airtime';
   /** رابط القسم (slug) في الكتالوج. */
   category: string;
   /** صفحة القسم في المتجر. */
@@ -89,6 +89,30 @@ export const BULK_SECTIONS: BulkSection[] = [
     groupPlaceholder: 'ابحث بالمنصة أو المنطقة: ستيم، أوروبا…',
     counts: { one: 'مفتاح واحد', two: 'مفتاحان', few: '{n} مفاتيح', many: '{n} مفتاحًا', other: '{n} مفتاح' },
     groupsCount: 'الألعاب: {n}',
+  },
+  {
+    // رصيد الهاتف للدول من Reloadly: صفحته الخاصة /airtime (الدولة ← الشبكة ← الرقم والقيمة)،
+    // components/AirtimeSection.tsx؛ موريتانيا ليست هنا (منتجاتها في قسم «رصيد الهاتف»)
+    id: 'airtime',
+    category: 'intl-airtime',
+    path: '/airtime',
+    title: 'رصيد الهاتف للدول',
+    intro: 'اشحن رصيد هاتف أو باقة إنترنت لأي رقم في أكثر من مئة دولة. اختر الدولة ثم الشبكة، واكتب الرقم: يُشحن تلقائيًا بعد تأكيد الدفع.',
+    teaser: 'رصيد وباقات إنترنت لأرقام في أكثر من مئة دولة، يُشحن تلقائيًا.',
+    placeholder: 'ابحث عن دولة: السنغال، تركيا، فرنسا…',
+    searchIn: 'ابحث في رصيد الهاتف للدول',
+    loadError: 'تعذّر تحميل عروض الرصيد. حاول مرة أخرى.',
+    noneFor: 'لا توجد عروض رصيد لـ «{search}»',
+    noneAtAll: 'لا توجد عروض رصيد متاحة الآن. عد قريبًا.',
+    emptyHint: 'جرّب اسم الدولة بالعربية أو الإنجليزية.',
+    tileImage: '/art/brand/intl-airtime.svg',
+    fallbackImage: '/art/brand/intl-airtime.svg',
+    imageFit: 'cover',
+    grouped: true,
+    groupIntro: 'اختر شبكة الرقم الذي تريد شحنه. الشحن لا يُسترجع بعد وصوله، فتأكّد من الشبكة والرقم.',
+    groupPlaceholder: 'ابحث بالشبكة أو القيمة…',
+    counts: { one: 'عرض واحد', two: 'عرضان', few: '{n} عروض', many: '{n} عرضًا', other: '{n} عرض' },
+    groupsCount: 'الدول: {n}',
   },
 ];
 
