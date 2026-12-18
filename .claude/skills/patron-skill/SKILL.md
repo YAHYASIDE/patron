@@ -274,7 +274,7 @@ second purchase. Test offer 999 proves the token without real stock.
     in `lib/bulk.ts`. Backups skip these products unless referenced.
 - Trial mode «وضع التجربة: إظهار كل منتجات الموردين» (owner, 18 Dec 2026: the shop is still in trial; show
   everything the suppliers have). Setting `store.trial_show_all` `{enabled, at, by}` (migration
-  `20261218200000_store_trial_show_all` turned it ON; a missing row = OFF), admin switch `TrialModeCard` on
+  `20261218210000_store_trial_show_all` turned it ON; a missing row = OFF), admin switch `TrialModeCard` on
   /settings, `GET|PUT /admin/store/trial-mode` (catalog.read / catalog.write, audited `store.trial_on|off`).
   - READ-ONLY at the catalog: `catalog/trial-mode.ts` `visibleWhere`/`visibleSql` show `isActive` OR (inactive
     with a system flag in `TRIAL_FLAGS` — airtimeHeld/Stopped/Gone, keyPaused, keyPruned, autoFrozen, lockedStop,
