@@ -84,7 +84,7 @@ export type UsdtOrderBody = {
  * retry after a dropped connection returns the same order instead of a second
  * one. The shared `request` helper makes a new key per call, hence this POST.
  */
-async function postWithKey<T>(path: string, body: unknown, key: string, again = true): Promise<T> {
+export async function postWithKey<T>(path: string, body: unknown, key: string, again = true): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json', 'Content-Type': 'application/json', 'Idempotency-Key': key };
   const token = getAccess();
   if (token) headers.Authorization = `Bearer ${token}`;
