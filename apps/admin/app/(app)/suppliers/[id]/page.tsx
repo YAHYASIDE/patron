@@ -197,6 +197,14 @@ function CatalogTab({ data, active }: { data: SupplierOverview; active: boolean 
       </Empty>
     );
   }
+  if (data.provider.code === 'fazercards') {
+    return (
+      <Empty>
+        كتالوج FazerCards لا يُحفظ هنا، بل يُقرأ منهم مباشرة عند الطلب. لرؤية منتجاته وأسعاره: «ما نبيعه منه» ← «ربط منتج» ثم اكتب اسم
+        اللعبة أو البطاقة (مثلًا PUBG) واختر النوع، أو صدّر كل أسعاره من صفحة المورّدين («تصدير أسعار الشراء» ← «ابدأ التصدير»).
+      </Empty>
+    );
+  }
   return <Empty>لا يوجد إحصاء لكتالوج هذا المورّد.</Empty>;
 }
 
