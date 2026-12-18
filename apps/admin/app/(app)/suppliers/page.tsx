@@ -169,12 +169,13 @@ const WATCH_ACTION: Record<PriceWatchChange['action'], string> = {
   resumed: 'سعره مجمّد ونزل سعر الشراء: عاد البيع',
   thin: 'سعره مجمّد وربحه تحت الحد (البيع مستمر)',
   locked_rose: 'ارتفع سعر المورّد (سعره مجمّد فلم يتغيّر)',
+  jump_stopped: 'قفز سعر المورّد أكثر من 3 أضعاف: توقف البيع وينتظرك',
   limit_raised: 'رُفعت أقصى تكلفة للشراء التلقائي',
   // من فحوص القاعدة القديمة
   rose: 'ارتفع سعره (القاعدة القديمة)',
   frozen: 'أُخفي لضعف ربحه (القاعدة القديمة)',
 };
-const WATCH_BAD: ReadonlyArray<PriceWatchChange['action']> = ['stopped', 'frozen'];
+const WATCH_BAD: ReadonlyArray<PriceWatchChange['action']> = ['stopped', 'jump_stopped', 'frozen'];
 
 /**
  * «الفحص اليومي لأسعار المورّد» (قاعدة المالك، 18 ديسمبر 2026): كل صباح يُسأل المورّد عن سعر كل منتج
@@ -233,8 +234,9 @@ function PriceWatch() {
         <h2 className="text-lg font-extrabold">الفحص اليومي لأسعار المورّد</h2>
         <p className="text-sm text-muted">
           كل صباح نسأل المورّد عن سعر كل منتج يُباع بالشراء التلقائي، دون شراء. إن ارتفع السعر يُرفع سعر بيعك (بالدولار وبالأوقية) بالنسبة
-          نفسها فيبقى ربحك كما كان، ويصلك تنبيه لتعدّله إن أردت. لا يُخفى أي منتج بسبب السعر. إن كان ربحه السابق أقل من الحد أدناه يُرفع
-          إلى 10% على الأقل. وإن انخفض السعر يصلك تنبيه فقط ولا يُخفَّض سعر بيعك.
+          نفسها فيبقى ربحك كما كان، ويصلك تنبيه لتعدّله إن أردت. إن كان ربحه السابق أقل من الحد أدناه يُرفع إلى 10% على الأقل، وإن صار سعر
+          بيع بعملة ما تحت التكلفة بسبب سعر الصرف يُرفع ذلك السعر. وإن انخفض سعر المورّد يصلك تنبيه فقط ولا يُخفَّض سعر بيعك. لا يُخفى منتج
+          بسبب السعر، إلا إن قفز سعر مورّده أكثر من 3 أضعاف (غالبًا تغيّر العرض): يتوقف بيعه ويصلك تنبيه عاجل لتراجعه.
         </p>
         <p className="text-sm text-muted">
           لتثبيت سعر منتج استعمل «تجميد سعر البيع» في صفحته: لا يتغيّر سعره أبدًا، وإن بلغ سعر الشراء سعر البيع يتوقف بيعه ويصلك تنبيه
@@ -275,6 +277,8 @@ function PriceWatch() {
                 {(last.restored ?? 0) > 0 && <Chip label={`أُعيد للبيع: ${last.restored}`} cls="bg-ok/12 text-ok" />}
                 {(last.stopped ?? 0) > 0 && <Chip label={`توقف (سعر مجمّد): ${last.stopped}`} cls="bg-bad/12 text-bad" />}
                 {(last.resumed ?? 0) > 0 && <Chip label={`عاد (سعر مجمّد): ${last.resumed}`} cls="bg-ok/12 text-ok" />}
+                {(last.jumped ?? 0) > 0 && <Chip label={`قفزة سعر كبيرة، متوقف: ${last.jumped}`} cls="bg-bad/12 text-bad" />}
+                {(last.stale ?? 0) > 0 && <Chip label={`تغيّر أثناء الفحص فتُرك: ${last.stale}`} cls="bg-line/40" />}
                 {(last.frozen ?? 0) > 0 && <Chip label={`أُخفي (القاعدة القديمة): ${last.frozen}`} cls="bg-bad/12 text-bad" />}
                 <Chip label={`رُفعت أقصى تكلفته: ${last.limitRaised}`} cls="bg-line/40" />
                 <Chip label={`غير متوفّر: ${last.unavailable}`} cls="bg-line/40" />

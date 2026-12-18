@@ -560,6 +560,12 @@ export const setPriceLock = (id: string, locked: boolean) =>
 export const isPriceLocked = (metadata: unknown): boolean =>
   !!metadata && typeof metadata === 'object' && (metadata as Record<string, unknown>).priceLocked != null;
 
+/** توقف بيعه لأن سعر المورّد قفز أكثر من 3 أضعاف (لم يُرفع سعره آليًا). */
+export const priceJumpStopOf = (metadata: unknown): { at?: string; cost?: number; lastCost?: number | null } | null => {
+  const v = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).priceJumpStop : null;
+  return v && typeof v === 'object' ? (v as { at?: string; cost?: number; lastCost?: number | null }) : null;
+};
+
 /** توقف بيعه لأن سعر الشراء بلغ سعر البيع المجمّد. */
 export const lockedStopOf = (metadata: unknown): { at?: string; cost?: number; sellUsd?: number } | null => {
   const v = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).lockedStop : null;

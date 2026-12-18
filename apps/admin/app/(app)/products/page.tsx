@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useFetch } from '@/lib/hooks';
 import { num, money, moneyIn } from '@/lib/format';
-import { isPriceLocked, lockedStopOf, type AdminProduct } from '@/lib/api';
+import { isPriceLocked, lockedStopOf, priceJumpStopOf, type AdminProduct } from '@/lib/api';
 import BulkPrice from '@/components/BulkPrice';
 import QuickEdit from '@/components/QuickEdit';
 import { localListPrice, usePriceSetup } from '@/components/PriceFields';
@@ -370,6 +370,14 @@ function StatusChips({ p, out }: { p: Product; out: boolean }) {
       {!p.isActive && lockedStopOf(p.metadata) && (
         <span className="whitespace-nowrap rounded-full bg-bad/12 px-2.5 py-1 text-xs font-bold text-bad">
           توقف: سعر الشراء بلغ سعر البيع
+        </span>
+      )}
+      {!p.isActive && priceJumpStopOf(p.metadata) && (
+        <span
+          title="قفز سعر المورّد أكثر من 3 أضعاف فلم يُرفع سعرك آليًا. راجع العرض، عدّل السعر ثم فعّل المنتج"
+          className="whitespace-nowrap rounded-full bg-bad/12 px-2.5 py-1 text-xs font-bold text-bad"
+        >
+          توقف: قفزة في سعر المورّد
         </span>
       )}
     </div>

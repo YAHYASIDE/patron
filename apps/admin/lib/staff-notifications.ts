@@ -63,6 +63,7 @@ export const NOTICE_TYPES: Record<string, string> = {
   'supplier.locked_stop': 'توقف بيع منتج سعره مجمّد',
   'supplier.locked_resume': 'عاد بيع منتج سعره مجمّد',
   'supplier.locked_thin': 'ربح ضعيف لمنتج سعره مجمّد',
+  'supplier.price_jump': 'قفزة كبيرة في سعر المورّد: توقف البيع',
   'supplier.price_rule_migrated': 'إعادة منتجات بالقاعدة الجديدة للأسعار',
   'supplier.product_frozen': 'منتج جُمِّد لضعف ربحه (القاعدة القديمة)',
   'supplier.catalog_import': 'منتجات جديدة من المورّد',

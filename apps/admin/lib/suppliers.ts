@@ -92,7 +92,7 @@ export type ActivationPlan = {
 /** ما حدث لمنتج في الفحص. rose وfrozen من فحوص القاعدة القديمة (قبل 18 ديسمبر 2026) وقد تبقى في آخر نتيجة. */
 export type PriceWatchChange = {
   sku: string; name: string; productId: string;
-  action: 'raised' | 'restored' | 'dropped' | 'stopped' | 'resumed' | 'thin' | 'locked_rose' | 'limit_raised' | 'rose' | 'frozen';
+  action: 'raised' | 'restored' | 'dropped' | 'stopped' | 'resumed' | 'thin' | 'locked_rose' | 'jump_stopped' | 'limit_raised' | 'rose' | 'frozen';
   from: number | null; to: number; sellUsd: number; sellUsdBefore?: number; marginPercent: number; locked?: boolean;
 };
 export type PriceWatchState = {
@@ -102,7 +102,7 @@ export type PriceWatchState = {
   lastRun: null | {
     at: string; finishedAt: string; trigger: 'schedule' | 'manual'; minMarginPercent: number;
     checked: number; ok: number; rose: number; limitRaised: number; unavailable: number; errors: number;
-    raised?: number; dropped?: number; restored?: number; stopped?: number; resumed?: number; thin?: number;
+    raised?: number; dropped?: number; restored?: number; stopped?: number; resumed?: number; thin?: number; jumped?: number; stale?: number;
     /** القاعدة القديمة فقط. */
     frozen?: number;
     changes: PriceWatchChange[];
