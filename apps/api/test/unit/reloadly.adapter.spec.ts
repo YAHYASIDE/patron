@@ -195,12 +195,12 @@ describe('ReloadlyAdapter', () => {
       it('رمز PIN نجح بلا رمز في الرد: لا تسليم بإيصال وحده، بل «قيد الانتظار» بمرجع pin: ولا شراء ثانٍ', async () => {
         const fn = mockApi(pinRoutes([resp({ transactionId: 9002, status: 'SUCCESSFUL', pinDetail: null })]));
         await expect(adapter.fulfil(pinReq(), creds())).resolves.toMatchObject({
-          status: 'PENDING', providerRef: 'pin:9002', raw: expect.objectContaining({ note: 'pin_without_code' }),
+          status: 'PENDING', providerRef: 'pin:9002', raw: expect.objectContaining({ note: 'pin_without_code', order_id: 'pin:9002' }),
         });
         expect(callsTo(fn, `${API}/topups`)).toHaveLength(1);
         // قيد المعالجة: المرجع معلَّم كذلك
         mockApi(pinRoutes([resp({ transactionId: 9003, status: 'PROCESSING' })]));
-        await expect(adapter.fulfil(pinReq(), creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'pin:9003' });
+        await expect(adapter.fulfil(pinReq(), creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'pin:9003', raw: expect.objectContaining({ order_id: 'pin:9003' }) });
       });
 
       it('السؤال عن عملية pin: يسلّم فقط حين يظهر الرمز', async () => {

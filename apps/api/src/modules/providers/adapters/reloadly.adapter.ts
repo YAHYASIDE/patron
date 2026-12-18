@@ -274,13 +274,13 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
   private guardPin(outcome: FulfilOutcome, isPin: boolean): FulfilOutcome {
     if (!isPin) return outcome;
     if (outcome.status === 'DELIVERED' && !outcome.results.some((r) => r.resultType === 'code')) {
-      return {
-        status: 'PENDING', providerRef: `${PIN_REF_PREFIX}${outcome.providerRef}`,
-        raw: { ...(outcome.raw as object), note: 'pin_without_code' },
-      };
+      // المرجع يُحفظ في raw.order_id أيضًا: منه يقرأ المحرّك ما يسأل عنه لاحقًا، فيبقى شرط الرمز قائمًا
+      const ref = `${PIN_REF_PREFIX}${outcome.providerRef}`;
+      return { status: 'PENDING', providerRef: ref, raw: { ...(outcome.raw as object), order_id: ref, note: 'pin_without_code' } };
     }
     if (outcome.status === 'PENDING' && /^\d+$/.test(outcome.providerRef)) {
-      return { ...outcome, providerRef: `${PIN_REF_PREFIX}${outcome.providerRef}` };
+      const ref = `${PIN_REF_PREFIX}${outcome.providerRef}`;
+      return { ...outcome, providerRef: ref, raw: { ...(outcome.raw as object), order_id: ref } };
     }
     return outcome;
   }
