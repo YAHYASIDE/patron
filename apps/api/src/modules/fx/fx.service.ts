@@ -135,7 +135,8 @@ export class FxService {
       select: { code: true },
     });
 
-    const res = await fetch(`${endpoint}?base=${this.baseCurrency}`);
+    // مهلة: مصدر أسعار معلّق لا يحجز عامل الصيانة
+    const res = await fetch(`${endpoint}?base=${this.baseCurrency}`, { signal: AbortSignal.timeout(15_000) });
     if (!res.ok) throw new Error(`FX feed returned ${res.status}`);
     const payload = (await res.json()) as { rates: Record<string, number> };
 

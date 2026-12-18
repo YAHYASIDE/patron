@@ -117,16 +117,21 @@ describe('CatalogImportService: الإضافة التلقائية بعد الن�
         upsert: jest.fn(),
       },
     };
-    const service = new CatalogImportService(prisma, {} as any, {} as any);
+    const read = { provider: { id: 'prov-1' }, creds: {}, reported: {}, unique: [] };
+    const census = { readCatalog: jest.fn().mockResolvedValue(read) };
+    const service = new CatalogImportService(prisma, census as any, {} as any);
     const run = jest.spyOn(service, 'run');
-    return { prisma, service, run };
+    return { prisma, service, run, census, read };
   };
 
   it('second batch: runs again until nothing is left (at most a few batches), then never again', async () => {
-    const { prisma, service, run } = setup(['supplier.catalog_import']);
+    const { prisma, service, run, census, read } = setup(['supplier.catalog_import']);
     run.mockResolvedValueOnce({ created: 100, remaining: 35 } as any).mockResolvedValueOnce({ created: 35, remaining: 0 } as any);
     await service.autoOnce();
     expect(run).toHaveBeenCalledTimes(2);
+    // الكتالوج يُقرأ مرة واحدة ويُمرَّر لكل دفعة، لا قراءة كاملة جديدة لكل دفعة
+    expect(census.readCatalog).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls.every((c) => (c[2] as unknown) === read)).toBe(true);
     expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(3); // v1 وv2 وv3
   });
 
@@ -139,9 +144,33 @@ describe('CatalogImportService: الإضافة التلقائية بعد الن�
   });
 
   it('already done: nothing runs', async () => {
-    const { service, run } = setup(['supplier.catalog_import', 'supplier.catalog_import.auto.v1', 'supplier.catalog_import.auto.v2', 'supplier.catalog_import.auto.v3']);
+    const { service, run, census } = setup(['supplier.catalog_import', 'supplier.catalog_import.auto.v1', 'supplier.catalog_import.auto.v2', 'supplier.catalog_import.auto.v3']);
     expect(await service.autoOnce()).toBeNull();
     expect(run).not.toHaveBeenCalled();
+    expect(census.readCatalog).not.toHaveBeenCalled();
+  });
+
+  it('no supplier connected: no batch runs, the markers are still written', async () => {
+    const { prisma, service, run, census } = setup([]);
+    census.readCatalog.mockResolvedValue(null);
+    expect(await service.autoOnce()).toEqual({ skipped: 'no_provider' });
+    expect(run).not.toHaveBeenCalled();
+    expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(3);
+  });
+
+  it('a batch given the catalog does not read it again', async () => {
+    const prisma: any = {
+      productProvider: { findMany: jest.fn().mockResolvedValue([]) },
+      product: { findMany: jest.fn().mockResolvedValue([]) },
+      category: { findMany: jest.fn().mockResolvedValue([]) },
+      systemSetting: { upsert: jest.fn() },
+      auditLog: { create: jest.fn() },
+    };
+    const census = { readCatalog: jest.fn() };
+    const service = new CatalogImportService(prisma, census as any, { notify: jest.fn() } as any);
+    const res = await service.run(null, 10, { provider: { id: 'prov-1' }, creds: {} as any, reported: {}, unique: [] });
+    expect(res).toMatchObject({ created: 0 });
+    expect(census.readCatalog).not.toHaveBeenCalled();
   });
 
   it('stops when a batch adds nothing', async () => {

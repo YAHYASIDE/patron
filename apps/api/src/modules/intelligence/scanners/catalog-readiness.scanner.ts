@@ -49,23 +49,34 @@ export function skuRegion(sku: string): string | null {
 /** The storefront's brand key for a product without a game: the SKU without its last segment. */
 export const brandKeyOf = (sku: string) => sku.toLowerCase().split('-').slice(0, -1).join('-') || sku.toLowerCase();
 
-/** AUTO_PROVIDER products with no active route to an active, healthy provider: a paid order would fail. */
+/**
+ * AUTO_PROVIDER products with no active route to an active, healthy provider: a paid order would fail.
+ * اكتشاف واحد لكل قسم مع قائمة رموزه (كالأسعار): تعطّل المورّد لحظة كان يصنع اكتشافًا لكل منتج
+ * من آلاف المنتجات المضافة منه.
+ */
 export function noProviderFindings(products: CatalogProduct[]): DiscoveryInput[] {
-  return products
-    .filter((p) => p.delivery === 'AUTO_PROVIDER')
-    .filter((p) => !p.providers.some((r) => r.isActive && r.provider.isActive && r.provider.isHealthy))
-    .map((p): DiscoveryInput => ({
-      fingerprint: `catalog.no-provider:${p.sku}`,
+  const groups = new Map<string, CatalogProduct[]>();
+  for (const p of products) {
+    if (p.delivery !== 'AUTO_PROVIDER') continue;
+    if (p.providers.some((r) => r.isActive && r.provider.isActive && r.provider.isHealthy)) continue;
+    groups.set(p.category.slug, [...(groups.get(p.category.slug) ?? []), p]);
+  }
+  return [...groups].map(([slug, items]): DiscoveryInput => {
+    const skus = items.map((p) => p.sku);
+    const one = items.length === 1;
+    return {
+      fingerprint: `catalog.no-provider:${slug}`,
       kind: 'catalog',
-      title: `منتج آلي بلا مزوّد جاهز: ${p.nameAr}`,
-      description: `المنتج ${p.sku} معروض ويُسلَّم عبر مزوّد آلي، لكن لا يوجد له مسار مفعّل إلى مزوّد مفعّل وسليم.`,
-      evidence: [{ type: 'db', ref: `products:${p.sku}`, detail: `${p.providers.length} مسار(ات) مزوّد، لا شيء جاهز` }],
+      title: one ? `منتج آلي بلا مزوّد جاهز: ${items[0].nameAr}` : `${items.length} منتج آلي بلا مزوّد جاهز في قسم ${slug}`,
+      description: `هذه المنتجات معروضة وتُسلَّم عبر مزوّد آلي، لكن لا يوجد لها مسار مفعّل إلى مزوّد مفعّل وسليم: ${list(skus)}.`,
+      evidence: [{ type: 'db', ref: `categories:${slug}`, detail: list(skus) }],
       confidence: 90,
       verified: true,
       severity: 'HIGH',
       impact: 'الزبون يدفع ثم يفشل التسليم الآلي، فيحتاج الطلب إلى تدخل يدوي أو استرجاع.',
-      proposal: 'فعّل مزوّدًا سليمًا لهذا المنتج، أو حوّل طريقة التسليم إلى يدوي، أو أخفِ المنتج مؤقتًا.',
-    }));
+      proposal: 'فعّل مزوّدًا سليمًا لهذه المنتجات، أو حوّل طريقة التسليم إلى يدوي، أو أخفها مؤقتًا. إن كان المورّد متعطّلًا لحظة الفحص فقط فسيختفي هذا في الفحص التالي.',
+    };
+  });
 }
 
 /**

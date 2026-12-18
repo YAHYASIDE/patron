@@ -93,6 +93,36 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-12' } })).isActive).toBe(false);
   });
 
+  it('an attempt that never finished (the process died, e.g. out of memory) is not retried for 6 hours: no crash loop', async () => {
+    const { svc, census } = service();
+    // محاولة بدأت قبل ساعة ولم تُحذف علامتها: العملية ماتت في الوسط
+    await prisma.systemSetting.create({
+      data: { key: 'supplier.bulk_catalog.attempt', group: 'providers', value: { at: new Date(Date.now() - 3600_000).toISOString(), source: 'boot' } },
+    });
+    expect(await svc.run('schedule')).toEqual({ skipped: 'recent_attempt' });
+    expect(census.readCatalog).not.toHaveBeenCalled();
+
+    // بعد ست ساعات يُحاوَل من جديد، وتُحذف العلامة عند الانتهاء
+    await prisma.systemSetting.update({
+      where: { key: 'supplier.bulk_catalog.attempt' }, data: { value: { at: new Date(Date.now() - 7 * 3600_000).toISOString() } },
+    });
+    expect(await svc.run('schedule')).toMatchObject({ keys: { created: 3 } });
+    expect(census.readCatalog).toHaveBeenCalledTimes(1);
+    expect(await prisma.systemSetting.findUnique({ where: { key: 'supplier.bulk_catalog.attempt' } })).toBeNull();
+  });
+
+  it('writes the attempt marker before reading the catalog, and clears it even when the run fails', async () => {
+    const { svc, census } = service();
+    let markedDuringRead: unknown = null;
+    census.readCatalog.mockImplementationOnce(async () => {
+      markedDuringRead = await prisma.systemSetting.findUnique({ where: { key: 'supplier.bulk_catalog.attempt' } });
+      throw new Error('supplier down');
+    });
+    await expect(svc.run('boot')).rejects.toThrow('supplier down');
+    expect(markedDuringRead).toMatchObject({ value: expect.objectContaining({ source: 'boot' }) });
+    expect(await prisma.systemSetting.findUnique({ where: { key: 'supplier.bulk_catalog.attempt' } })).toBeNull();
+  });
+
   it('groups other-country cards under their brand, also for cards added before grouping', async () => {
     rows = [
       key('21', 'Google Play USD 10 US', { productName: 'Google Play US', category: 'Gift Cards', platform: undefined, region: 'US' }),

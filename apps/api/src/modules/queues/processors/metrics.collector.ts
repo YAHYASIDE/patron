@@ -5,6 +5,7 @@ import { Queue } from 'bullmq';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { MetricsService } from '../../../common/metrics/metrics.service';
 import { QUEUES } from '../queue.constants';
+import { SUPPLIER_QUEUE } from './supplier-catalog.processor';
 
 /**
  * Periodically samples state that has no natural event to hook into: queue
@@ -24,6 +25,7 @@ export class MetricsCollector implements OnModuleInit, OnModuleDestroy {
     @InjectQueue(QUEUES.FULFILMENT) private fulfilment: Queue,
     @InjectQueue(QUEUES.NOTIFICATIONS) private notifications: Queue,
     @InjectQueue(QUEUES.MAINTENANCE) private maintenance: Queue,
+    @InjectQueue(SUPPLIER_QUEUE) private supplier: Queue,
   ) {}
 
   onModuleInit() {
@@ -51,6 +53,8 @@ export class MetricsCollector implements OnModuleInit, OnModuleDestroy {
       [QUEUES.FULFILMENT, this.fulfilment],
       [QUEUES.NOTIFICATIONS, this.notifications],
       [QUEUES.MAINTENANCE, this.maintenance],
+      // مهام المورّد الطويلة: عمق متراكم هنا يعني أن الفحص اليومي لم ينتهِ
+      [SUPPLIER_QUEUE, this.supplier],
     ] as const;
 
     for (const [name, queue] of queues) {

@@ -19,6 +19,13 @@ const ALL_PAGES = 150;
 const CHUNK = 500;
 /** لا يعمل مرتين في أقل من هذا (إعادة تشغيل الخدمة + المهمة اليومية). */
 const MIN_GAP_MS = 20 * 3600_000;
+/**
+ * علامة محاولة تُكتب قبل قراءة الكتالوج وتُحذف بعد انتهائها، نجحت أو فشلت. بقاؤها يعني أن العملية
+ * ماتت أثناء التشغيل (نفاد الذاكرة غالبًا): لا يُعاد خلال ATTEMPT_GAP_MS، وإلا أعادتها المهمة
+ * المعلّقة في BullMQ ومؤقّت الإقلاع بعد كل إعادة تشغيل فتدور الخدمة في حلقة انهيار.
+ */
+export const BULK_ATTEMPT_KEY = 'supplier.bulk_catalog.attempt';
+const ATTEMPT_GAP_MS = 6 * 3600_000;
 /** أول فحص لجودة المفاتيح (يُخفي ما أُضيف قبله دون انتظار التشغيل اليومي). */
 const QUALITY_KEY = 'supplier.keys_quality.v1';
 /** أول تجميع للبطاقات تحت علاماتها وللمفاتيح تحت ألعابها (metadata.cardBrand) لما أُضيف قبله. */
@@ -67,18 +74,46 @@ export class BulkCatalogService implements OnApplicationBootstrap {
         const quality = !(await this.prisma.systemSetting.findUnique({ where: { key: QUALITY_KEY } }));
         const brands = !(await this.prisma.systemSetting.findUnique({ where: { key: CARD_BRANDS_KEY } }));
         if (quality || brands || (await this.census.hasPendingChecks())) {
-          const read = await this.census.readCatalog([...CATEGORIES, null], ALL_PAGES);
-          if (read) {
-            await this.census.brandChecks(read.provider.id, read.unique);
-            if (quality) await this.pruneKeys(read.provider.id, read.unique);
-            if (brands) await this.brandCards(read.provider.id, read.unique);
-          }
+          if (await this.recentAttempt()) return { skipped: 'recent_attempt' as const };
+          await this.attempt(source, async () => {
+            const read = await this.census.readCatalog([...CATEGORIES, null], ALL_PAGES);
+            if (read) {
+              await this.census.brandChecks(read.provider.id, read.unique);
+              if (quality) await this.pruneKeys(read.provider.id, read.unique);
+              if (brands) await this.brandCards(read.provider.id, read.unique);
+            }
+          });
         }
         return { skipped: 'recent' as const };
       }
-      return await this.runOnce(source, limits);
+      if (await this.recentAttempt()) return { skipped: 'recent_attempt' as const };
+      return await this.attempt(source, () => this.runOnce(source, limits));
     } finally {
       this.running = false;
+    }
+  }
+
+  /** محاولة سابقة لم تنتهِ (لم تُحذف علامتها) وبدأت قبل أقل من ست ساعات. */
+  private async recentAttempt() {
+    const row = await this.prisma.systemSetting.findUnique({ where: { key: BULK_ATTEMPT_KEY } });
+    const at = (row?.value as { at?: string } | null)?.at;
+    if (!at || Date.now() - Date.parse(at) >= ATTEMPT_GAP_MS) return false;
+    this.log.warn(`bulk catalog skipped: an attempt started at ${at} did not finish (the process probably died)`);
+    return true;
+  }
+
+  /** يكتب علامة المحاولة، يشغّل العمل، ثم يحذفها. موت العملية في الوسط يُبقيها. */
+  private async attempt<T>(source: string, work: () => Promise<T>): Promise<T> {
+    const value = { at: new Date().toISOString(), source } as Prisma.InputJsonValue;
+    await this.prisma.systemSetting.upsert({
+      where: { key: BULK_ATTEMPT_KEY },
+      create: { key: BULK_ATTEMPT_KEY, group: 'providers', value, description: 'محاولة جارية لأقسام المورّد الكبيرة' },
+      update: { value },
+    });
+    try {
+      return await work();
+    } finally {
+      await this.prisma.systemSetting.deleteMany({ where: { key: BULK_ATTEMPT_KEY } });
     }
   }
 

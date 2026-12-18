@@ -20,6 +20,8 @@ export class PushChannel implements NotificationChannel {
     try {
       const res = await fetch('https://fcm.googleapis.com/fcm/send', {
         method: 'POST',
+        // مهلة: مزوّد معلّق لا يحجز عامل الإشعارات؛ انتهاؤها يعود sent:false كأي خطأ شبكة
+        signal: AbortSignal.timeout(15_000),
         headers: {
           authorization: `key=${this.config.get('notifications.fcmServerKey')}`,
           'content-type': 'application/json',

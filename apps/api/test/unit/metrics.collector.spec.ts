@@ -6,6 +6,7 @@ describe('MetricsCollector', () => {
   let fulfilment: any;
   let notifications: any;
   let maintenance: any;
+  let supplier: any;
   let collector: MetricsCollector;
 
   const gauge = () => ({ set: jest.fn() });
@@ -29,7 +30,8 @@ describe('MetricsCollector', () => {
     fulfilment = { getJobCounts: jest.fn().mockResolvedValue(counts) };
     notifications = { getJobCounts: jest.fn().mockResolvedValue(counts) };
     maintenance = { getJobCounts: jest.fn().mockResolvedValue(counts) };
-    collector = new MetricsCollector(prisma, metrics, fulfilment, notifications, maintenance);
+    supplier = { getJobCounts: jest.fn().mockResolvedValue(counts) };
+    collector = new MetricsCollector(prisma, metrics, fulfilment, notifications, maintenance, supplier);
   });
 
   const collect = () => (collector as any).collect();
@@ -72,15 +74,16 @@ describe('MetricsCollector', () => {
   });
 
   describe('collect', () => {
-    it('records queue depth per state plus a worker heartbeat for all three queues', async () => {
+    it('records queue depth per state plus a worker heartbeat for all four queues', async () => {
       await collect();
 
       expect(fulfilment.getJobCounts).toHaveBeenCalledWith('waiting', 'active', 'completed', 'failed', 'delayed');
-      // 3 queues x 5 states.
-      expect(metrics.queueDepth.set).toHaveBeenCalledTimes(15);
+      // 4 queues x 5 states.
+      expect(metrics.queueDepth.set).toHaveBeenCalledTimes(20);
       expect(metrics.queueDepth.set).toHaveBeenCalledWith({ queue: 'fulfilment', state: 'waiting' }, 1);
       expect(metrics.queueDepth.set).toHaveBeenCalledWith({ queue: 'maintenance', state: 'delayed' }, 5);
-      expect(metrics.workerHeartbeat.set).toHaveBeenCalledTimes(3);
+      expect(metrics.queueDepth.set).toHaveBeenCalledWith({ queue: 'supplier-catalog', state: 'active' }, 2);
+      expect(metrics.workerHeartbeat.set).toHaveBeenCalledTimes(4);
       expect(metrics.workerHeartbeat.set).toHaveBeenCalledWith(
         { queue: 'notifications' },
         expect.any(Number),
