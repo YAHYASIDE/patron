@@ -119,9 +119,12 @@ async function raw<T>(path: string, opts: Opts = {}): Promise<T> {
     method === 'GET',
   );
 
-  if (res.status === 401 && auth && retry && getRefresh()) {
-    const refreshed = await tryRefresh();
-    if (refreshed) return raw<T>(path, { ...opts, retry: false });
+  if (res.status === 401 && auth && retry) {
+    // طلب آخر جدّد الجلسة بينما كان هذا في الطريق: نعيده بالرمز الجديد مباشرة
+    const now = getAccess();
+    const refreshed = now && now !== token ? 'ok' : await tryRefresh();
+    if (refreshed === 'ok') return raw<T>(path, { ...opts, retry: false });
+    if (refreshed === 'ended') sessionEnded();
   }
 
   const text = await res.text();
@@ -143,9 +146,38 @@ async function raw<T>(path: string, opts: Opts = {}): Promise<T> {
   return data as T;
 }
 
-async function tryRefresh(): Promise<boolean> {
+/**
+ * تجديد الجلسة مرة واحدة مهما تزامنت الطلبات: لوحة التحكم تستطلع عدة مسارات معًا، وكلها تنتهي
+ * صلاحية رمزها في اللحظة نفسها. بين التبويبات يمنع قفل المتصفح (navigator.locks) التجديد المزدوج.
+ * لا تُمسح الجلسة إلا إذا رفض الخادم رمز التجديد (401/403)، لا عند انقطاع الشبكة.
+ */
+type Refresh = 'ok' | 'ended' | 'offline';
+let refreshing: Promise<Refresh> | null = null;
+
+function tryRefresh(): Promise<Refresh> {
+  if (refreshing) return refreshing;
+  const before = getRefresh();
+  const run = () => refreshOnce(before);
+  let locks: LockManager | undefined;
+  try {
+    locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  } catch {
+    locks = undefined;
+  }
+  const lockManager = locks;
+  const p: Promise<Refresh> = lockManager ? (async () => await lockManager.request('patron-admin-refresh', run))() : run();
+  const shared = p.finally(() => {
+    refreshing = null;
+  });
+  refreshing = shared;
+  return shared;
+}
+
+async function refreshOnce(before: string | null): Promise<Refresh> {
   const refreshToken = getRefresh();
-  if (!refreshToken) return false;
+  if (!refreshToken) return 'ended';
+  // تبويب آخر جدّد قبلنا: رموزه الجديدة في التخزين المشترك
+  if (before && refreshToken !== before) return 'ok';
   try {
     const t = await raw<Tokens>('/auth/refresh', {
       method: 'POST',
@@ -154,11 +186,20 @@ async function tryRefresh(): Promise<boolean> {
       retry: false,
     });
     storeTokens(t);
-    return true;
-  } catch {
-    clearTokens();
-    return false;
+    return 'ok';
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      clearTokens();
+      return 'ended';
+    }
+    return 'offline';
   }
+}
+
+/** انتهت الجلسة فعلًا: نعود إلى صفحة الدخول بدل أن تستمر الصفحات في الطلب بلا جلسة. */
+function sessionEnded() {
+  clearTokens();
+  if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) window.location.replace('/login');
 }
 
 export const api = {
@@ -217,8 +258,11 @@ export const api = {
 async function fetchAuthed(path: string): Promise<Response> {
   const token = getAccess();
   let res = await fetch(`${BASE}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-  if (res.status === 401 && getRefresh() && (await tryRefresh())) {
-    res = await fetch(`${BASE}${path}`, { headers: { Authorization: `Bearer ${getAccess()}` } });
+  if (res.status === 401) {
+    const now = getAccess();
+    const refreshed = now && now !== token ? 'ok' : await tryRefresh();
+    if (refreshed === 'ok') res = await fetch(`${BASE}${path}`, { headers: { Authorization: `Bearer ${getAccess()}` } });
+    else if (refreshed === 'ended') sessionEnded();
   }
   return res;
 }
