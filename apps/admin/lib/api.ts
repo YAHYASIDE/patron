@@ -568,7 +568,9 @@ export const priceJumpStopOf = (metadata: unknown): { at?: string; cost?: number
 
 /** توقف بيعه لأن سعر الشراء بلغ سعر البيع المجمّد. */
 export const lockedStopOf = (metadata: unknown): { at?: string; cost?: number; sellUsd?: number } | null => {
-  const v = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).lockedStop : null;
+  // airtimeStopped: الاسم نفسه لقسم «رصيد الهاتف للدول»
+  const m = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>) : null;
+  const v = m ? (m.lockedStop ?? m.airtimeStopped) : null;
   return v && typeof v === 'object' ? (v as { at?: string; cost?: number; sellUsd?: number }) : null;
 };
 
