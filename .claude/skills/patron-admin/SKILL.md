@@ -12,7 +12,9 @@ description: >-
 
 ## Structure
 - Pages: `apps/admin/app/(app)/<section>/page.tsx`; menu in `app/(app)/layout.tsx` (NAV array,
-  icons by name); header holds `StaffBell` (notification center) and `AlertsButton` (sounds).
+  icons by name); header holds `StaffBell` (notification center, sound switches, «تفعيل إشعارات المتصفح») and
+  `SoundButton` (mute all). Sounds: `lib/sounds.ts` (Web Audio tap/success/notify/urgent), alert rules:
+  `lib/alerts.ts` (arrivals, urgent repeat 60 s ×5, tab-title count, favicon dot).
 - Data: `lib/api.ts` (`api.get/post/put/patch/del/download`, tokens in localStorage
   `patron.access`/`patron.refresh`), `lib/hooks.ts` (`useFetch(path)` → {data, loading, error, reload}),
   formatting and status chips in `lib/format.ts`. Feature clients may live in their own files.
