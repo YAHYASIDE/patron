@@ -16,6 +16,7 @@ import StoreStats from '@/components/StoreStats';
 import { HistoryIcon, TrendIcon } from '@/components/discovery-icons';
 import Banners from '@/components/Banners';
 import BulkLinks from '@/components/BulkEntry';
+import CardsFront from '@/components/CardsFront';
 
 /** Tiles a section column shows before "عرض الكل". */
 const PER_SECTION = 8;
@@ -65,6 +66,9 @@ export default function HomePage() {
         </div>
       </section>
 
+      {/* بطاقات الدول الأخرى في الواجهة (طلب المالك): الأشهر أولًا، وزر الأقسام */}
+      <CardsFront />
+
       <Banners />
 
       {error && (
@@ -86,8 +90,8 @@ export default function HomePage() {
             ? Array.from({ length: 14 }).map((_, i) => <BrandTileSkeleton key={i} />)
             : top.map((b) => <BrandTile key={b.key} brand={b} size="sm" />)}
         </div>
-        {/* مفاتيح الألعاب وبطاقات الدول الأخرى في صفحاتها الخاصة (آلاف المنتجات لا تدخل شبكة العلامات) */}
-        <BulkLinks className="mt-6" />
+        {/* مفاتيح الألعاب في صفحتها الخاصة (آلاف المنتجات لا تدخل شبكة العلامات)؛ بطاقات الدول الأخرى في أعلى الصفحة */}
+        <BulkLinks ids={['keys']} className="mt-6" />
       </section>
 
       {/* where the visitor left off, then what sells: below the owner's list, so

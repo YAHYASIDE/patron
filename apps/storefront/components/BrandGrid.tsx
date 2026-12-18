@@ -41,10 +41,13 @@ export function SectionTabs({
   brands,
   value,
   onChange,
+  lead,
 }: {
   brands: Brand[];
   value: string | null;
   onChange: (id: string | null) => void;
+  /** ما يسبق التبويبات في الصف نفسه (زر الأقسام ومدخل بطاقات الدول الأخرى). */
+  lead?: React.ReactNode;
 }) {
   const t = useT();
   const present = new Set(brands.map((b) => sectionOf(b).id));
@@ -53,7 +56,8 @@ export function SectionTabs({
   );
 
   return (
-    <div className="no-scrollbar -mx-4 overflow-x-auto px-4">
+    <div className="no-scrollbar -mx-4 flex items-center gap-2 overflow-x-auto px-4">
+      {lead}
       <div role="tablist" aria-label={t('الأقسام')} className="flex w-max gap-2">
         {tabs.map((tab) => (
           <button

@@ -41,7 +41,31 @@ export type BulkSection = {
   groupsCount: string;
 };
 
+// بطاقات الدول الأخرى أولًا (طلب المالك: «اجعلها الأمام»)
 export const BULK_SECTIONS: BulkSection[] = [
+  {
+    id: 'cards',
+    category: 'intl-cards',
+    path: '/cards',
+    title: 'بطاقات الدول الأخرى',
+    intro:
+      'بطاقات وهدايا واشتراكات من دول أخرى (جوجل بلاي، نتفلكس، أمازون، بلايستيشن، إكس بوكس…). كل بطاقة تعمل بحساب من دولتها؛ تحقّق قبل الشراء.',
+    teaser: 'بطاقات وهدايا واشتراكات من دول أخرى. ابحث باسم البطاقة أو الدولة.',
+    placeholder: 'ابحث: جوجل بلاي، نتفلكس، أمازون…',
+    searchIn: 'ابحث في بطاقات الدول الأخرى',
+    loadError: 'تعذّر تحميل البطاقات. حاول مرة أخرى.',
+    noneFor: 'لا توجد بطاقات لـ «{search}»',
+    noneAtAll: 'لا توجد بطاقات متاحة الآن.',
+    emptyHint: 'جرّب اسم البطاقة أو اسم الدولة، بالعربية أو الإنجليزية.',
+    tileImage: '/art/brand/intl-cards.svg',
+    fallbackImage: '/art/intl-card.svg',
+    imageFit: 'contain',
+    grouped: true,
+    groupIntro: 'كل فئات هذه البطاقة ودولها. كل بطاقة تعمل بحساب من دولتها؛ تحقّق قبل الشراء.',
+    groupPlaceholder: 'ابحث بالدولة أو القيمة: تركيا، 50…',
+    counts: { one: 'بطاقة واحدة', two: 'بطاقتان', few: '{n} بطاقات', many: '{n} بطاقة', other: '{n} بطاقة' },
+    groupsCount: 'العلامات: {n}',
+  },
   {
     id: 'keys',
     category: 'pc-keys',
@@ -65,29 +89,6 @@ export const BULK_SECTIONS: BulkSection[] = [
     groupPlaceholder: 'ابحث بالمنصة أو المنطقة: ستيم، أوروبا…',
     counts: { one: 'مفتاح واحد', two: 'مفتاحان', few: '{n} مفاتيح', many: '{n} مفتاحًا', other: '{n} مفتاح' },
     groupsCount: 'الألعاب: {n}',
-  },
-  {
-    id: 'cards',
-    category: 'intl-cards',
-    path: '/cards',
-    title: 'بطاقات الدول الأخرى',
-    intro:
-      'بطاقات وهدايا واشتراكات من دول أخرى (جوجل بلاي، نتفلكس، أمازون، بلايستيشن، إكس بوكس…). كل بطاقة تعمل بحساب من دولتها؛ تحقّق قبل الشراء.',
-    teaser: 'بطاقات وهدايا واشتراكات من دول أخرى. ابحث باسم البطاقة أو الدولة.',
-    placeholder: 'ابحث: جوجل بلاي، نتفلكس، أمازون…',
-    searchIn: 'ابحث في بطاقات الدول الأخرى',
-    loadError: 'تعذّر تحميل البطاقات. حاول مرة أخرى.',
-    noneFor: 'لا توجد بطاقات لـ «{search}»',
-    noneAtAll: 'لا توجد بطاقات متاحة الآن.',
-    emptyHint: 'جرّب اسم البطاقة أو اسم الدولة، بالعربية أو الإنجليزية.',
-    tileImage: '/art/brand/intl-cards.svg',
-    fallbackImage: '/art/intl-card.svg',
-    imageFit: 'contain',
-    grouped: true,
-    groupIntro: 'كل فئات هذه البطاقة ودولها. كل بطاقة تعمل بحساب من دولتها؛ تحقّق قبل الشراء.',
-    groupPlaceholder: 'ابحث بالدولة أو القيمة: تركيا، 50…',
-    counts: { one: 'بطاقة واحدة', two: 'بطاقتان', few: '{n} بطاقات', many: '{n} بطاقة', other: '{n} بطاقة' },
-    groupsCount: 'العلامات: {n}',
   },
 ];
 

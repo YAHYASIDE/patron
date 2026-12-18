@@ -1,15 +1,17 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { catalog, type Area, type BrandAreas, type CardBrand } from '@/lib/api';
 import { bulkSection, countText, type BulkSection } from '@/lib/bulk';
+import { cardUseOf, cardsHref, inCardUse, loadCardBrands, type CardUse } from '@/lib/card-uses';
 import { useCurrency } from '@/lib/currency';
 import { money } from '@/lib/format';
 import { useLang, useT } from '@/lib/i18n';
 import type { Product } from '@/lib/types';
 import { CloseIcon, SearchIcon } from './icons';
+import CardUsesButton, { useCardUses } from './CardUsesDrawer';
 
 /**
  * صفحة قسم كبير (مفاتيح الألعاب في /keys، بطاقات الدول الأخرى في /cards):
@@ -124,11 +126,12 @@ function ItemCard({ p, section }: { p: Product; section: BulkSection }) {
   );
 }
 
-/** بطاقة علامة: تفتح كل بطاقاتها (كل الفئات والدول) بدل تكرارها في القائمة. */
-function BrandCard({ b, section }: { b: CardBrand; section: BulkSection }) {
+/** بطاقة علامة: تفتح كل بطاقاتها (كل الفئات والدول) بدل تكرارها في القائمة. use: القسم المختار يبقى للرجوع. */
+export function BrandCard({ b, section, use }: { b: CardBrand; section: BulkSection; use?: CardUse }) {
   const t = useT();
+  const href = `${section.path}?brand=${encodeURIComponent(b.key)}${use ? `&use=${use.id}` : ''}`;
   return (
-    <Link href={`${section.path}?brand=${encodeURIComponent(b.key)}`} className="group flex min-w-0 flex-col gap-2">
+    <Link href={href} className="group flex min-w-0 flex-col gap-2">
       <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-[rgb(var(--surface-2))] shadow-card transition group-hover:shadow-float">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
@@ -148,7 +151,7 @@ function BrandCard({ b, section }: { b: CardBrand; section: BulkSection }) {
   );
 }
 
-function ItemCardSkeleton() {
+export function ItemCardSkeleton() {
   return (
     // شكل البطاقة نفسه: الصورة، سطرا الاسم، السعر
     <div aria-hidden className="flex flex-col gap-2">
@@ -171,6 +174,9 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
   const params = useSearchParams();
   // قسم مجمَّع بلا علامة مختارة: تُعرض العلامات، والبحث فيها
   const brandsView = section.grouped && !brand;
+  // بطاقات الدول الأخرى: العلامات كلها مرتبة بالأهمية (lib/card-uses.ts) وتُصفّى بقسم الاستخدام (?use=)
+  const ranked = brandsView && section.id === 'cards';
+  const use = section.id === 'cards' ? cardUseOf(params.get('use')) : undefined;
   const currency = useCurrency();
   const [search, setSearch] = useState(params.get('q') ?? '');
   const [query, setQuery] = useState(() => {
@@ -202,7 +208,12 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
 
   const fetchPage = useCallback(
     (page: number): Promise<{ data: Row[]; meta: { page: number; pages: number; total: number } }> =>
-      brandsView
+      ranked
+        ? loadCardBrands(section.category, query || undefined).then((data) => ({
+            data,
+            meta: { page: 1, pages: 1, total: data.length },
+          }))
+        : brandsView
         ? catalog.cardBrands({ category: section.category, search: query || undefined, page, limit: PER_PAGE })
         : catalog.products({
             category: section.category,
@@ -213,7 +224,7 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
             page,
             limit: PER_PAGE,
           }),
-    [brandsView, brand, area, section.category, query, currency],
+    [ranked, brandsView, brand, area, section.category, query, currency],
   );
 
   // مناطق العلامة المختارة (العالمي وأوروبا ثم الدول بأعلامها)، محفوظة لكل علامة كي لا تقفز
@@ -284,6 +295,14 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
       });
   };
 
+  // القسم المختار يصفّي العلامات المحمَّلة كلها في المتصفح
+  const items = useMemo(
+    () => (ranked && use ? list.items.filter((x) => isBrand(x) && inCardUse(use, x.key)) : list.items),
+    [ranked, use, list.items],
+  );
+  const total = ranked && use ? items.length : list.total;
+  const { uses } = useCardUses(ranked);
+
   const loading = list.status === 'loading';
   const failed = list.status === 'error';
   const typed = search.trim();
@@ -298,13 +317,29 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
   const busy = loading || areasPending;
   const chosen = area ? areas?.areas.find((a) => a.code === area) : undefined;
   const brandHref = brand ? `${section.path}?brand=${encodeURIComponent(brand)}` : section.path;
+  // الرجوع من علامة إلى القائمة يعيد القسم المختار
+  const backHref = use ? cardsHref(use.id) : section.path;
 
-  return (
-    <div className="mx-auto max-w-page px-4 py-8">
+  // اختيار قسم: الرابط نفسه مع البحث المكتوب
+  const chipFor = (id: CardUse['id'] | null, label: string) => (
+    <Link
+      key={id ?? 'all'}
+      href={cardsHref(id, query)}
+      replace
+      scroll={false}
+      aria-current={(use?.id ?? null) === id ? 'page' : undefined}
+      className="chip"
+    >
+      {label}
+    </Link>
+  );
+
+  const body = (
+    <div className="min-w-0">
       {brand ? (
         <>
           <Link
-            href={area ? brandHref : section.path}
+            href={area ? brandHref : backHref}
             className="inline-flex min-h-10 items-center text-sm font-bold text-teal hover:underline"
           >
             {area ? t('كل المناطق') : t('كل {section}', { section: t(section.title) })}
@@ -325,7 +360,15 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
         </>
       ) : (
         <>
-          <h1 className="text-2xl font-extrabold">{t(section.title)}</h1>
+          <h1 className="text-2xl font-extrabold">
+            {t(section.title)}
+            {use && (
+              <>
+                <span className="text-muted"> · </span>
+                <span className="text-teal">{t(use.label)}</span>
+              </>
+            )}
+          </h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">{t(section.intro)}</p>
         </>
       )}
@@ -361,13 +404,27 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
         )}
       </form>
 
+      {ranked && (
+        // زر الأقسام الجانبي ثم الأقسام نفسها في صف يمرَّر أفقيًا؛ على الشاشات العريضة عمود جانبي بدلها
+        <div className="no-scrollbar -mx-4 mt-3 flex items-center gap-2 overflow-x-auto px-4 pb-1 lg:hidden">
+          <CardUsesButton
+            current={use?.id ?? null}
+            q={query || undefined}
+            className="inline-flex min-h-10 flex-none items-center gap-1.5 rounded-full bg-teal px-4 text-sm font-bold text-white"
+          />
+          <span aria-hidden className="mx-0.5 h-5 w-px flex-none bg-[rgb(var(--line))]" />
+          {chipFor(null, t('الكل'))}
+          {uses.map((u) => chipFor(u.use.id, t(u.use.label)))}
+        </div>
+      )}
+
       {/* عدد النتائج، حتى لا تُظن قائمة مضيّقة أنها كل القسم */}
       <p className="mt-4 min-h-5 text-xs font-semibold text-muted" aria-live="polite">
         {showAreas && areas
           ? t('المناطق: {n}', { n: areas.areas.length })
-          : !busy && !failed && list.total > 0
+          : !busy && !failed && total > 0
           ? brandsView
-            ? t(section.groupsCount, { n: list.total })
+            ? t(section.groupsCount, { n: total })
             : t('النتائج: {n}', { n: list.total })
           : null}
       </p>
@@ -405,21 +462,34 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
         <div className={`mt-2 ${GRID}`}>
           {busy
             ? Array.from({ length: 10 }).map((_, i) => <ItemCardSkeleton key={i} />)
-            : list.items.map((x) =>
-                isBrand(x) ? <BrandCard key={x.key} b={x} section={section} /> : <ItemCard key={x.id} p={x} section={section} />,
+            : items.map((x) =>
+                isBrand(x) ? (
+                  <BrandCard key={x.key} b={x} section={section} use={use} />
+                ) : (
+                  <ItemCard key={x.id} p={x} section={section} />
+                ),
               )}
           {list.status === 'more' && Array.from({ length: 5 }).map((_, i) => <ItemCardSkeleton key={`more-${i}`} />)}
         </div>
       )}
 
-      {!busy && !showAreas && !failed && list.items.length === 0 && (
+      {!busy && !showAreas && !failed && items.length === 0 && (
         <div className="surface mt-2 rounded-2xl p-6 text-center shadow-card sm:p-10">
           <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-teal/10 text-teal">
             <SearchIcon size={26} />
           </div>
           <p className="mt-4 font-extrabold">
-            {query ? t(section.noneFor, { search: isolate(query) }) : t(section.noneAtAll)}
+            {query
+              ? t(section.noneFor, { search: isolate(query) })
+              : use
+                ? t('لا توجد بطاقات في هذا القسم الآن.')
+                : t(section.noneAtAll)}
           </p>
+          {use && (
+            <Link href={cardsHref(null, query)} replace scroll={false} className="btn-quiet mt-5">
+              {t('كل الأقسام')}
+            </Link>
+          )}
           {query && (
             <>
               <p className="mt-1 text-sm text-muted">{t(section.emptyHint)}</p>
@@ -432,7 +502,7 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
       )}
 
       {/* المزيد: ثلاثون في كل مرة */}
-      {!busy && !showAreas && !failed && list.items.length > 0 && (
+      {!busy && !showAreas && !failed && items.length > 0 && (
         <div className="mt-8 flex flex-col items-center gap-2">
           {list.status === 'more-error' && (
             <p role="alert" className="text-sm text-bad">
@@ -453,8 +523,52 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
                   : t('عرض المزيد')}
             </button>
           )}
-          <p className="text-xs text-muted">{t('يُعرض {shown} من {total}', { shown: list.items.length, total: list.total })}</p>
+          <p className="text-xs text-muted">{t('يُعرض {shown} من {total}', { shown: items.length, total })}</p>
         </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="mx-auto max-w-page px-4 py-8">
+      {ranked ? (
+        // الشاشات العريضة: عمود الأقسام ثابت في جهة البداية، والعلامات بجانبه
+        <div className="lg:grid lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start lg:gap-8">
+          <aside className="hidden lg:sticky lg:top-24 lg:block">
+            <nav aria-label={t('الأقسام')} className="surface rounded-2xl p-2 shadow-card">
+              <p className="px-2.5 pb-1 pt-1.5 text-sm font-extrabold">{t('الأقسام')}</p>
+              <ul className="grid gap-0.5">
+                {[{ id: null as CardUse['id'] | null, label: t('كل البطاقات'), emoji: '🌍', count: null as number | null }]
+                  .concat(uses.map((u) => ({ id: u.use.id, label: t(u.use.label), emoji: u.use.emoji, count: u.count })))
+                  .map((x) => {
+                    const here = (use?.id ?? null) === x.id;
+                    return (
+                      <li key={x.id ?? 'all'}>
+                        <Link
+                          href={cardsHref(x.id, query)}
+                          replace
+                          scroll={false}
+                          aria-current={here ? 'page' : undefined}
+                          className={`flex min-h-10 items-center gap-2.5 rounded-xl px-2.5 text-sm font-bold transition hover:bg-[rgb(var(--surface-2))] ${
+                            here ? 'bg-teal/10 text-teal' : 'text-muted hover:text-[rgb(var(--text))]'
+                          }`}
+                        >
+                          <span aria-hidden className="text-base">
+                            {x.emoji}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">{x.label}</span>
+                          {x.count != null && <span className="tnum text-xs font-semibold opacity-70">{x.count}</span>}
+                        </Link>
+                      </li>
+                    );
+                  })}
+              </ul>
+            </nav>
+          </aside>
+          {body}
+        </div>
+      ) : (
+        body
       )}
     </div>
   );

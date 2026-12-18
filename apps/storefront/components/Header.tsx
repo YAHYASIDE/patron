@@ -13,6 +13,7 @@ import CurrencySwitch from './CurrencySwitch';
 import NotificationBell from './NotificationBell';
 import BrandMark from './BrandMark';
 import UsdtNavLink from './usdt/UsdtNavLink';
+import CardUsesButton from './CardUsesDrawer';
 
 type Entry = { href: string; label: string; icon: (p: { size?: number; className?: string }) => React.ReactNode };
 
@@ -130,6 +131,8 @@ export default function Header() {
         </Link>
 
         <nav className="ms-4 hidden items-center gap-1 lg:flex">
+          {/* زر الأقسام الجانبي أولًا (طلب المالك): أقسام الاستخدام لبطاقات الدول الأخرى */}
+          <CardUsesButton className="inline-flex items-center gap-1.5 rounded-lg bg-teal/10 px-3 py-2 text-[15px] font-bold text-teal transition hover:bg-teal/15" />
           {NAV.map((n) => (
             <Link
               key={n.label}
@@ -151,6 +154,8 @@ export default function Header() {
           <div className="hidden sm:block">
             <ThemeToggle />
           </div>
+          {/* الشاشات المتوسطة: زر الأقسام أيقونة؛ الهاتف: في القائمة، والعريضة: في الشريط */}
+          <CardUsesButton compact className={`${ICON} hidden sm:grid lg:hidden`} />
           <NotificationBell className="h-9 w-9 min-[360px]:h-10 min-[360px]:w-10" />
           <div className="hidden sm:block">
             <AccountMenu authed={authed} />
@@ -177,6 +182,7 @@ export default function Header() {
       {open && (
         <nav className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-[rgb(var(--line))] bg-[rgb(var(--surface))] px-4 pb-3 pt-2 shadow-float lg:hidden">
           <div className="grid gap-0.5">
+            <CardUsesButton className={`${ITEM} w-full !text-teal [&>svg]:box-content [&>svg]:rounded-lg [&>svg]:bg-teal/10 [&>svg]:p-1.5`} />
             {NAV.map((n) => (
               <MenuLink key={n.label} entry={n} here={isHere(pathname, n.href)} />
             ))}
