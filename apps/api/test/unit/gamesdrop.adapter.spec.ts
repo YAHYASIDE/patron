@@ -234,3 +234,45 @@ describe('GamesDropAdapter', () => {
     });
   });
 });
+
+describe('GamesDropAdapter.quote (مقارنة المورّدين، قراءة فقط)', () => {
+  const adapter = new GamesDropAdapter();
+  afterEach(() => {
+    // @ts-expect-error test cleanup
+    delete global.fetch;
+  });
+
+  it('يعيد سعر القطعة بالدولار من find-one ولا يُنشئ طلبًا', async () => {
+    const fn = mockApi({ '/api/v1/offers/find-one': [resp(quote({ price: 1.37 }))] });
+    await expect(adapter.quote('101', creds)).resolves.toEqual({ ok: true, cost: 1.37, currency: 'USD' });
+    expect(bodyOf(fn, '/api/v1/offers/find-one')[0]).toEqual({ offerId: 101, quantity: 1, countryCode: 'MR' });
+    expect(fn.mock.calls.every(([u]) => !String(u).includes('create-order'))).toBe(true);
+  });
+
+  it('أجوبة نهائية: العرض غير موجود، نفد، محظور في البلد، رمز غير رقمي (ربط غير صالح)', async () => {
+    mockApi({ '/api/v1/offers/find-one': [resp({ error: 'OFFER_NOT_FOUND' })] });
+    await expect(adapter.quote('101', creds)).resolves.toEqual({ ok: false, reason: 'not_found' });
+    mockApi({ '/api/v1/offers/find-one': [resp(quote({ canFulfillQuantity: false }))] });
+    await expect(adapter.quote('101', creds)).resolves.toEqual({ ok: false, reason: 'out_of_stock' });
+    mockApi({ '/api/v1/offers/find-one': [resp(quote({ countryCompatibility: 'blocked' }))] });
+    await expect(adapter.quote('101', creds)).resolves.toEqual({ ok: false, reason: 'blocked' });
+    await expect(adapter.quote('abc', creds)).resolves.toEqual({ ok: false, reason: 'mapping' });
+  });
+
+  it('يسأل بالكمية المطلوبة: مخزون لا يكفيها جواب نهائي out_of_stock', async () => {
+    const fn = mockApi({ '/api/v1/offers/find-one': [resp(quote({ canFulfillQuantity: false }))] });
+    await expect(adapter.quote('101', creds, 3)).resolves.toEqual({ ok: false, reason: 'out_of_stock' });
+    expect(bodyOf(fn, '/api/v1/offers/find-one')[0]).toEqual({ offerId: 101, quantity: 3, countryCode: 'MR' });
+  });
+
+  it('خطأ لا يثبت شيئًا (رمز مجهول، 5xx، مهلة، عملة أخرى) يعود error/timeout ولا يُرمى', async () => {
+    mockApi({ '/api/v1/offers/find-one': [resp({ error: 'UNAUTHORIZED' })] });
+    await expect(adapter.quote('101', creds)).resolves.toEqual({ ok: false, reason: 'error' });
+    mockApi({ '/api/v1/offers/find-one': [resp({}, 503)] });
+    await expect(adapter.quote('101', creds)).resolves.toEqual({ ok: false, reason: 'error' });
+    mockApi({ '/api/v1/offers/find-one': [Object.assign(new Error('aborted'), { name: 'AbortError' })] });
+    await expect(adapter.quote('101', creds)).resolves.toEqual({ ok: false, reason: 'timeout' });
+    mockApi({ '/api/v1/offers/find-one': [resp(quote({ currency: 'EUR' }))] });
+    await expect(adapter.quote('101', creds)).resolves.toEqual({ ok: false, reason: 'error' });
+  });
+});

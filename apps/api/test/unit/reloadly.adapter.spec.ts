@@ -404,3 +404,48 @@ describe('ReloadlyAdapter', () => {
     });
   });
 });
+
+describe('ReloadlyAdapter.quote (مقارنة المورّدين، قراءة فقط)', () => {
+  let adapter: ReloadlyAdapter;
+  beforeEach(() => {
+    adapter = new ReloadlyAdapter();
+  });
+  afterEach(() => {
+    // @ts-expect-error test cleanup
+    delete global.fetch;
+  });
+
+  it('القيمة المحلية ÷ سعر الصرف مع الرسوم، بالحساب نفسه الذي يسبق الشراء، ولا يشتري', async () => {
+    const fn = mockApi({ [AUTH]: [token()], [`${API}/operators/651`]: [resp(operator({ fees: { international: 0.1, internationalPercentage: 0 } }))] });
+    // 100 / 39.8 = 2.51256… + 0.1 → 2.6126
+    await expect(adapter.quote('651:100', creds())).resolves.toEqual({ ok: true, cost: 2.6126, currency: 'USD' });
+    expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
+  });
+
+  it('فئة بالدولار: القيمة نفسها', async () => {
+    mockApi({ [AUTH]: [token()], [`${API}/operators/700`]: [resp(operator({ operatorId: 700, senderCurrencyCode: 'USD', denominationType: 'RANGE', minAmount: 1, maxAmount: 50 }))] });
+    await expect(adapter.quote('700:usd:5', creds())).resolves.toEqual({ ok: true, cost: 5, currency: 'USD' });
+  });
+
+  it('فئة لا يقدّمها المشغّل أو مشغّل غير موجود: جواب نهائي not_found', async () => {
+    mockApi({ [AUTH]: [token()], [`${API}/operators/651`]: [resp(operator({ localMaxAmount: 50 }))] });
+    await expect(adapter.quote('651:100', creds())).resolves.toEqual({ ok: false, reason: 'not_found' });
+    mockApi({ [AUTH]: [token()], [`${API}/operators/651`]: [resp({ errorCode: 'OPERATOR_NOT_FOUND' }, 404)] });
+    await expect(adapter.quote('651:100', creds())).resolves.toEqual({ ok: false, reason: 'not_found' });
+  });
+
+  it('ربط لا يصلح للشراء (رمز غير مفهوم، عملة الحساب ليست الدولار، لا قيم محلية): mapping', async () => {
+    await expect(adapter.quote('bad', creds())).resolves.toEqual({ ok: false, reason: 'mapping' });
+    mockApi({ [AUTH]: [token()], [`${API}/operators/700`]: [resp(operator({ operatorId: 700, senderCurrencyCode: 'EUR' }))] });
+    await expect(adapter.quote('700:usd:5', creds())).resolves.toEqual({ ok: false, reason: 'mapping' });
+    mockApi({ [AUTH]: [token()], [`${API}/operators/651`]: [resp(operator({ supportsLocalAmounts: false }))] });
+    await expect(adapter.quote('651:100', creds())).resolves.toEqual({ ok: false, reason: 'mapping' });
+  });
+
+  it('خطأ الشبكة أو سعر صرف غير صالح: error لا يمنع شيئًا', async () => {
+    mockApi({ [AUTH]: [token()], [`${API}/operators/651`]: [resp({}, 502)] });
+    await expect(adapter.quote('651:100', creds())).resolves.toEqual({ ok: false, reason: 'error' });
+    mockApi({ [AUTH]: [token()], [`${API}/operators/651`]: [resp(operator({ fx: { rate: 0 } }))] });
+    await expect(adapter.quote('651:100', creds())).resolves.toEqual({ ok: false, reason: 'error' });
+  });
+});

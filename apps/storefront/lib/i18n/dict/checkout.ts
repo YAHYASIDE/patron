@@ -2,6 +2,8 @@ import type { Dict } from '.';
 
 const dict: Dict = {
   fr: {
+    '{name}: هذا المنتج غير متوفر الآن بهذا السعر، جرّب لاحقًا. أزلناه من سلّتك.':
+      '{name} : ce produit n’est pas disponible à ce prix pour le moment, réessayez plus tard. Nous l’avons retiré de votre panier.',
     '«{name}» لم يعد متوفرًا، فأزلناه من سلّتك.':
       '«{name}» n’est plus disponible, nous l’avons retiré de votre panier.',
     'هذه المنتجات لم تعد متوفرة، فأزلناها من سلّتك: {names}':
@@ -153,6 +155,8 @@ const dict: Dict = {
     'أعدنا لك قيمة هذا الطلب.': 'Nous vous avons remboursé le montant de cette commande.',
   },
   en: {
+    '{name}: هذا المنتج غير متوفر الآن بهذا السعر، جرّب لاحقًا. أزلناه من سلّتك.':
+      '{name}: this product is not available at this price right now, try again later. We removed it from your cart.',
     '«{name}» لم يعد متوفرًا، فأزلناه من سلّتك.':
       '«{name}» is no longer available, so we removed it from your cart.',
     'هذه المنتجات لم تعد متوفرة، فأزلناها من سلّتك: {names}':

@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { OrderItemStatus, OrderStatus, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -10,6 +10,7 @@ import {
   FulfilOutcome, FulfilRequest, ProviderAdapter, ProviderCredentials, STAFF_CLOSED_CODE, UNCONFIRMED_REF_PREFIX,
 } from './adapters/provider-adapter.interface';
 import { LockRank, acquireLocks } from '../../common/locking/lock-order';
+import { ComparedQuote, LiveQuoteService } from './live-quote.service';
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
 const OPEN_PAID_STATUSES: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
@@ -24,6 +25,8 @@ const SALE_MARGIN = new Prisma.Decimal('0.01');
 type EngineItem = Prisma.OrderItemGetPayload<{ include: { inputs: true; order: { select: { fxRate: true } } } }>;
 type SupplierLink = { providerId: string; providerSku: string; providerCost: Prisma.Decimal.Value };
 type Supplier = { adapter: ProviderAdapter; creds: ProviderCredentials; code: string };
+/** مقارنة الأسعار اللحظية قبل الشراء: تُحفظ مع كل طلب شراء في provider_calls.requestBody.liveQuotes. */
+type LiveComparison = { ranked: boolean; quotes: ComparedQuote[] };
 
 export interface FulfilmentResult {
   status: OrderItemStatus;
@@ -56,6 +59,7 @@ export class ProviderEngine {
     private crypto: CryptoService,
     private metrics: MetricsService,
     private tracing: TracingService,
+    @Optional() private liveQuotes?: LiveQuoteService,
   ) {}
 
   /**
@@ -98,7 +102,7 @@ export class ProviderEngine {
     // طلب سابق قَبِله مورّد ولم يُحسم: يُسأل المورّد نفسه بالمفتاح نفسه، ولا يُشترى من غيره
     const open = await this.openSupplierOrder(item.id);
     const onlyProviderId = open?.providerId ?? forceProviderId;
-    const candidates = onlyProviderId
+    let candidates = onlyProviderId
       ? await this.prisma.productProvider.findMany({
           where: { productId: item.productId, providerId: onlyProviderId },
           include: { provider: true },
@@ -107,6 +111,20 @@ export class ProviderEngine {
 
     if (candidates.length === 0) {
       return this.fail(item.id, 'no_provider', 'No healthy provider is configured for this product');
+    }
+
+    // قاعدة المالك: يُشترى من الأرخص الآن. مع مورّدَين فأكثر تُسأل أسعارهم لحظيًا (قراءة فقط، بالتوازي
+    // وبذاكرة دقيقة) ويُرتَّبون بها. مورّد واحد لا يُسأل مرتين (المحوّل يفحص السعر عند الشراء)، ولا
+    // مقارنة لطلب مفتوح عند مورّد أو مورّد فرضه الموظف: هناك مورّد واحد فقط مسموح.
+    let compared: LiveComparison | undefined;
+    if (!onlyProviderId && candidates.length >= 2 && this.liveQuotes) {
+      const ranking = await this.liveQuotes.rank(candidates, (c) => purchaseCap(item, c.providerCost), item.quantity);
+      candidates = ranking.ordered;
+      compared = { ranked: ranking.ranked, quotes: ranking.compared };
+      this.logger.log(
+        `live quotes for item ${item.id}: ${ranking.compared.map((q) => `${q.code}=${q.cost ?? q.reason}(${q.verdict})`).join(', ')}` +
+          (ranking.ranked ? '' : ' — no fitting quote, priority order kept'),
+      );
     }
 
     const inputs = this.decryptInputs(item.inputs);
@@ -145,7 +163,7 @@ export class ProviderEngine {
       }
 
       const key = open?.key ?? (await this.supplierKey(item.id, candidate.providerId));
-      const outcome = await this.submit(item, candidate, supplier, inputs, key);
+      const outcome = await this.submit(item, candidate, supplier, inputs, key, true, compared);
 
       if (outcome.status !== 'FAILED') return this.apply(item.id, candidate.providerId, outcome);
 
@@ -258,6 +276,7 @@ export class ProviderEngine {
     inputs: Record<string, string>,
     idempotencyKey: string,
     record = true,
+    compared?: LiveComparison,
   ): Promise<FulfilOutcome> {
     const cap = purchaseCap(item, link.providerCost);
     const stopTimer = this.metrics.providerDuration.startTimer({ provider: code, operation: 'fulfil' });
@@ -302,11 +321,19 @@ export class ProviderEngine {
 
     stopTimer();
     this.metrics.providerCalls.inc({ provider: code, operation: 'fulfil', result: outcome.status.toLowerCase() });
-    if (record) await this.recordSubmit(item, link.providerId, idempotencyKey, link, outcome, Date.now() - startedAt);
+    if (record) await this.recordSubmit(item, link.providerId, idempotencyKey, link, outcome, Date.now() - startedAt, compared);
     return outcome;
   }
 
-  private recordSubmit(item: EngineItem, providerId: string, idempotencyKey: string, link: SupplierLink, outcome: FulfilOutcome, durationMs = 0) {
+  private recordSubmit(
+    item: EngineItem,
+    providerId: string,
+    idempotencyKey: string,
+    link: SupplierLink,
+    outcome: FulfilOutcome,
+    durationMs = 0,
+    compared?: LiveComparison,
+  ) {
     return this.recordCall(item.id, providerId, idempotencyKey, {
       sku: link.providerSku,
       quantity: item.quantity,
@@ -315,6 +342,8 @@ export class ProviderEngine {
       maxUnitCost: purchaseCap(item, link.providerCost).maxUnitCost,
       idempotencyKey,
       inputKeys: item.inputs.map((i) => i.fieldKey), // values may be personal data — keys only
+      // مقارنة الأسعار التي سبقت هذا الشراء (للوحة): كل مورّد وسعره الآن أو سببه، ومن اختير
+      ...(compared && { liveQuotes: { ...compared, chosen: providerId } }),
     }, outcome, durationMs, item.attemptCount);
   }
 
