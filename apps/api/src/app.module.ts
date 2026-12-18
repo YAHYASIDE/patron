@@ -125,6 +125,7 @@ export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     // First in the chain: everything downstream, including the logger, reads
     // the correlation id from the request context it establishes.
-    consumer.apply(CorrelationIdMiddleware).forRoutes('*');
+    // صيغة Nest 11 لكل المسارات: '*' القديمة تطبع تحذير LegacyRouteConverter عشرات المرات عند كل إقلاع
+    consumer.apply(CorrelationIdMiddleware).forRoutes('{*splat}');
   }
 }
