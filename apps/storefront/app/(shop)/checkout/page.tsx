@@ -158,6 +158,13 @@ export default function CheckoutPage() {
           setFixes((f) => [...f, tNow('{name} لم يعد متوفرًا، فأزلناه من سلّتك.', { name })]);
           return buildQuote(couponCode, attempt + 1);
         }
+        // لا مورّد يبيعه الآن بأقل مما سيدفعه الزبون: يُزال من السلّة مع السبب، ويكمل الزبون الباقي
+        if (line.code === 'NO_SUPPLIER_AT_PRICE') {
+          removeProduct(line.productId, line.name);
+          takeRemovedNotice();
+          setFixes((f) => [...f, tNow('{name}: هذا المنتج غير متوفر الآن بهذا السعر، جرّب لاحقًا. أزلناه من سلّتك.', { name })]);
+          return buildQuote(couponCode, attempt + 1);
+        }
         if (line.code === 'OUT_OF_STOCK' && line.available) {
           capProduct(line.productId, line.available);
           setFixes((f) => [...f, tNow('بقي {n} فقط من {name}، فعدّلنا الكمية.', { n: line.available!, name })]);
