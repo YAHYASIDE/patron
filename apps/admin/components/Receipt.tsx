@@ -3,8 +3,11 @@
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 
-/** The customer's screenshot of their transfer; tap to see it full size. */
-export default function Receipt({ paymentId }: { paymentId: string }) {
+/**
+ * The customer's screenshot of their transfer; tap to see it full size.
+ * دون `proofId` يُعرض الإيصال الحالي (الأحدث)، ومعه إيصال سابق بعينه لهذه الدفعة.
+ */
+export default function Receipt({ paymentId, proofId }: { paymentId: string; proofId?: string }) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [big, setBig] = useState(false);
@@ -12,7 +15,7 @@ export default function Receipt({ paymentId }: { paymentId: string }) {
   useEffect(() => {
     let made: string | null = null;
     api
-      .imageUrl(`/admin/payments/${paymentId}/proof`)
+      .imageUrl(`/admin/payments/${paymentId}/proof${proofId ? `?proofId=${encodeURIComponent(proofId)}` : ''}`)
       .then((u) => {
         made = u;
         setUrl(u);
@@ -21,7 +24,7 @@ export default function Receipt({ paymentId }: { paymentId: string }) {
     return () => {
       if (made) URL.revokeObjectURL(made);
     };
-  }, [paymentId]);
+  }, [paymentId, proofId]);
 
   if (error) return <p className="text-xs text-muted">صورة التحويل: {error}</p>;
   if (!url) return <p className="text-xs text-muted">جارٍ تحميل صورة التحويل…</p>;
