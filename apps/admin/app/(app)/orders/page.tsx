@@ -29,6 +29,8 @@ type PendingTransfer = {
   currency: string;
   updatedAt: string;
   rawResponse: { transfer?: { method: string; reference?: string; payerPhone?: string } } | null;
+  /** أرفق الزبون الإيصال ولم يُرسل المرجع بعد (غائب في واجهة أقدم). */
+  awaitingReference?: boolean;
   order: { id: string; orderNumber: string; user: { fullName: string; email: string } };
 };
 
@@ -211,13 +213,17 @@ export default function OrdersPage() {
                   <span className="font-semibold">
                     {t.order.user.fullName} · <span dir="ltr">{t.order.orderNumber}</span>
                   </span>
-                  <span className="text-xs text-muted">
-                    {t.rawResponse?.transfer?.method} · من{' '}
-                    <span className="font-mono" dir="ltr">
-                      {t.rawResponse?.transfer?.payerPhone ?? t.rawResponse?.transfer?.reference}
-                    </span>{' '}
-                    · {dateTime(t.updatedAt)}
-                  </span>
+                  {t.awaitingReference ? (
+                    <span className="text-xs text-warn">إيصال مرفوع دون مرجع · {dateTime(t.updatedAt)}</span>
+                  ) : (
+                    <span className="text-xs text-muted">
+                      {t.rawResponse?.transfer?.method} · من{' '}
+                      <span className="font-mono" dir="ltr">
+                        {t.rawResponse?.transfer?.payerPhone ?? t.rawResponse?.transfer?.reference}
+                      </span>{' '}
+                      · {dateTime(t.updatedAt)}
+                    </span>
+                  )}
                 </div>
                 <span className="tnum font-bold">{moneyIn(t.amount, t.currency)}</span>
               </Link>

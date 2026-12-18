@@ -18,7 +18,15 @@ type Attention = {
   lateDelivery: { count: number; items: (OrderRef & { minutes: number | null })[] };
   waitingTransfers: {
     count: number;
-    items: { paymentId: string; amount: string | number; currency: string; minutes: number | null; order: OrderRef }[];
+    items: {
+      paymentId: string;
+      amount: string | number;
+      currency: string;
+      minutes: number | null;
+      order: OrderRef;
+      /** أرفق الزبون الإيصال ولم يُرسل المرجع بعد (غائب في واجهة أقدم). */
+      awaitingReference?: boolean;
+    }[];
   };
   duplicatePayments: {
     count: number;
@@ -172,7 +180,14 @@ export default function AttentionPanel() {
           count={d?.waitingTransfers.count ?? 0}
         >
           {d?.waitingTransfers.items.slice(0, 5).map((p) => (
-            <Row key={p.paymentId} href={`/orders/${p.order.id}`} number={p.order.orderNumber} who={who(p.order)} right={ago(p.minutes)} note={moneyIn(p.amount, p.currency)} />
+            <Row
+              key={p.paymentId}
+              href={`/orders/${p.order.id}`}
+              number={p.order.orderNumber}
+              who={who(p.order)}
+              right={ago(p.minutes)}
+              note={[moneyIn(p.amount, p.currency), p.awaitingReference ? 'إيصال مرفوع دون مرجع' : null].filter(Boolean).join(' · ')}
+            />
           ))}
         </Group>
         <Group

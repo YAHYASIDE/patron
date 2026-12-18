@@ -29,6 +29,8 @@ type Payment = {
   createdAt: string;
   transfer: Transfer | null;
   review: Review | null;
+  /** أُرفق إيصال لهذا التحويل (غائب في واجهة أقدم). */
+  hasProof?: boolean;
 };
 type Item = {
   id: string;
@@ -36,6 +38,8 @@ type Item = {
   quantity: number;
   lineTotal: string;
   status: string;
+  /** آخر تغيير للبند: تقريبُ وقت إرساله إلى المورّد. */
+  updatedAt?: string;
   product?: { sku: string; delivery: string; _count?: { codes: number } };
   inputs: { fieldKey: string; fieldLabel: string; value: string }[];
   results: { id: string; resultType: string; revealed: boolean; deliveredAt: string }[];
@@ -119,6 +123,13 @@ function deliveryMessage(order: Order, item: Item, codes: string[]): string | nu
 
 const DELIVERABLE_ORDER = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
 const DELIVERABLE_ITEM = ['PENDING', 'PROCESSING', 'FAILED'];
+/** لا يُغلق الشراء المعلّق قبل هذه المدة من إرساله إلى المورّد (الخادم يرفض أيضًا: ITEM_TOO_RECENT). */
+const CLOSE_SUPPLIER_MIN_MINUTES = 10;
+
+/** تحويل يدوي ينتظر قرار المالك: أبلغ عنه الزبون، أو أرفق إيصاله ولم يُرسل المرجع بعد. */
+function underReview(p: Payment): boolean {
+  return p.gateway === 'MANUAL' && (p.status === 'AUTHORIZED' || (p.status === 'INITIATED' && !!p.hasProof));
+}
 
 function waLink(phone: string) {
   return `https://wa.me/${phone.replace(/[^\d]/g, '')}`;
@@ -170,7 +181,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   const chip = statusChip(order.status);
   const canDeliver = DELIVERABLE_ORDER.includes(order.status);
   // a transfer waiting for the owner's decision comes first, above everything on a phone
-  const awaitingReview = order.payments.some((p) => p.status === 'AUTHORIZED' && p.gateway === 'MANUAL');
+  const awaitingReview = order.payments.some(underReview);
 
   return (
     <div className="flex flex-col gap-5">
@@ -297,13 +308,20 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                         <Line k="أُرسل" v={dateTime(p.transfer.submittedAt)} />
                       </dl>
                     )}
-                    {p.transfer?.hasProof && <Receipt paymentId={p.id} />}
-                    {p.status === 'AUTHORIZED' && p.gateway === 'MANUAL' && (
+                    {(p.transfer?.hasProof || p.hasProof) && <Receipt paymentId={p.id} />}
+                    {underReview(p) && (
                       <>
-                        <p className="text-xs text-muted">
-                          تحقّق من وصول <b className="tnum">{moneyIn(p.amount, p.currency)}</b> إلى حسابك من الرقم
-                          أعلاه ومن صورة التحويل، ثم أكّد.
-                        </p>
+                        {p.status === 'INITIATED' ? (
+                          <p className="rounded-xl border border-warn/30 bg-warn/10 px-3 py-2 text-xs text-warn">
+                            <b>إيصال مرفوع دون مرجع:</b> أرفق الزبون صورة التحويل ولم يُرسل رقمه بعد. تحقّق من وصول{' '}
+                            <b className="tnum">{moneyIn(p.amount, p.currency)}</b> إلى حسابك من الصورة، ثم أكّد أو ارفض.
+                          </p>
+                        ) : (
+                          <p className="text-xs text-muted">
+                            تحقّق من وصول <b className="tnum">{moneyIn(p.amount, p.currency)}</b> إلى حسابك من الرقم
+                            أعلاه ومن صورة التحويل، ثم أكّد.
+                          </p>
+                        )}
                         <ReviewButtons
                           busy={busy}
                           paymentId={p.id}
@@ -730,6 +748,9 @@ function ItemCard({
   // بند تلقائي قيد الشراء: لا يُعرض التسليم اليدوي إلا إن طلبه المالك صراحة
   const supplierBusy = orderPaid && item.product?.delivery === 'AUTO_PROVIDER' && ['PENDING', 'PROCESSING'].includes(item.status);
   const [manualAnyway, setManualAnyway] = useState(false);
+  // بند أُرسل إلى المورّد للتو: ربما ما زال يجيب، فلا يُغلق شراؤه بعد
+  const sentMinutes = item.updatedAt ? (Date.now() - new Date(item.updatedAt).getTime()) / 60_000 : Infinity;
+  const tooRecent = sentMinutes < CLOSE_SUPPLIER_MIN_MINUTES;
 
   return (
     <section className="surface rounded-2xl p-5 shadow-card">
@@ -769,14 +790,22 @@ function ItemCard({
 
       {/* شراء بقي معلّقًا عند المورّد (مهلة لم تُحسم أو توقف): يُغلقه المالك بعد تأكيد المورّد */}
       {orderPaid && item.status === 'PROCESSING' && (
-        <button
-          type="button"
-          onClick={() => setAskClose(true)}
-          disabled={busy}
-          className="mt-3 w-full rounded-xl border border-bad/40 py-2.5 text-sm font-bold text-bad transition hover:bg-bad/10 disabled:opacity-60"
-        >
-          {busy ? 'جارٍ…' : 'المورّد أكّد عدم التنفيذ: أغلق الشراء المعلّق'}
-        </button>
+        <>
+          <button
+            type="button"
+            onClick={() => setAskClose(true)}
+            disabled={busy || tooRecent}
+            className="mt-3 w-full rounded-xl border border-bad/40 py-2.5 text-sm font-bold text-bad transition hover:bg-bad/10 disabled:opacity-60"
+          >
+            {busy ? 'جارٍ…' : 'المورّد أكّد عدم التنفيذ: أغلق الشراء المعلّق'}
+          </button>
+          {tooRecent && (
+            <p className="mt-1.5 text-xs text-muted">
+              أُرسل إلى المورّد منذ أقل من {CLOSE_SUPPLIER_MIN_MINUTES} دقائق وربما ما زال يجيب. يُتاح الإغلاق بعد مرور{' '}
+              {CLOSE_SUPPLIER_MIN_MINUTES} دقائق على إرساله.
+            </p>
+          )}
+        </>
       )}
       {askClose && (
         <ConfirmDialog
