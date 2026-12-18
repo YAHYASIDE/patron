@@ -39,8 +39,11 @@ RUN apk add --no-cache openssl dumb-init curl \
  # earlier stages and are unaffected.
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
+# حدّ الكومة أقل من ذاكرة الحاوية (512MB في الإنتاج) مع هامش لما خارج الكومة (~90MB قيس
+# وقت الخمول: مخازن، Prisma، TLS): عند الاقتراب منه يجمع V8 القمامة بقوة أو يرمي خطأ ذاكرة
+# واضحًا، بدل أن تقتل النواة العملية بصمت (SIGKILL) حين تتجاوز الحاوية حدّها.
 ENV NODE_ENV=production \
-    NODE_OPTIONS="--max-old-space-size=768" \
+    NODE_OPTIONS="--max-old-space-size=320" \
     PORT=3000
 
 COPY --from=prod-deps --chown=patron:nodejs /app/node_modules ./node_modules
