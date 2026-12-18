@@ -250,6 +250,11 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
     return this.checkStatus(`${TX_PREFIX}${transactionId}`, creds);
   }
 
+  /** يُسأل order-status بمفتاحنا (transactionId) فقط: لا find-one ولا فحص سعر ولا create-order. */
+  lookupByKey(idempotencyKey: string, creds: ProviderCredentials): Promise<FulfilOutcome> {
+    return this.byTransaction(creds, idempotencyKey);
+  }
+
   async checkStatus(providerRef: string, creds: ProviderCredentials): Promise<FulfilOutcome> {
     const body = providerRef.startsWith(TX_PREFIX)
       ? { transactionId: providerRef.slice(TX_PREFIX.length) }

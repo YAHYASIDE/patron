@@ -21,6 +21,12 @@ export interface ProviderCredentials {
  */
 export const UNCONFIRMED_REF_PREFIX = 'unconfirmed:';
 
+/**
+ * رمز سطر «status» يسجّله الموظف حين يؤكد المورّد أنه لم ينفّذ طلبًا معلّقًا: يُغلق الطلب
+ * المفتوح عند المورّد، ويُجدّد مفتاح عدم التكرار للشراء التالي كما بعد رفض صريح.
+ */
+export const STAFF_CLOSED_CODE = 'supplier_closed_by_staff';
+
 export interface FulfilRequest {
   /**
    * ثابت لكل بند ومورّد عبر إعادة المحاولات (لا يتغيّر إلا بعد رفض صريح من المورّد).
@@ -70,6 +76,12 @@ export interface ProviderAdapter {
 
   /** Poll a previously accepted request. */
   checkStatus(providerRef: string, creds: ProviderCredentials): Promise<FulfilOutcome>;
+
+  /**
+   * سؤال المورّد عن طلب أُرسل بمفتاحنا ولم يُعرف مصيره، بلا أي شراء: لا تسعير ولا إنشاء طلب.
+   * المورّد الذي يدعمه يُسأل به بدل إعادة الإرسال عند حلّ طلب «غير مؤكد».
+   */
+  lookupByKey?(idempotencyKey: string, creds: ProviderCredentials): Promise<FulfilOutcome>;
 
   /** Remaining credit with the provider, in the provider's own currency. */
   getBalance(creds: ProviderCredentials): Promise<{ balance: number; currency: string }>;

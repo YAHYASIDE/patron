@@ -30,6 +30,8 @@ export interface RefundRequest {
   amount: Prisma.Decimal;
   currency: string;
   reason: string;
+  /** معرّف الاسترجاع عندنا: البوابة التي تدعمه لا تعيد المال مرتين لنداء أُعيد بعد انقطاع. */
+  idempotencyKey?: string;
 }
 
 export interface PaymentGateway {

@@ -367,4 +367,162 @@ describe('Money states: payments, refunds, cancels and coupons on a real databas
       expect((await prisma.order.findUniqueOrThrow({ where: { id: dropped.id } })).status).toBe('CANCELLED');
     });
   });
+
+  // ───────────── 7) شراء معلّق عند المورّد ─────────────
+  describe('a supplier purchase left unconfirmed', () => {
+    function engineWith(adapter: Record<string, unknown>, providerId: string) {
+      const registry = {
+        candidatesFor: jest.fn().mockResolvedValue([{ providerId, providerSku: 'SKU', providerCost: '0.8' }]),
+        credentialsFor: jest.fn().mockResolvedValue({ adapter, creds: {}, code: 'p' }),
+      };
+      const metrics = {
+        providerCalls: { inc: jest.fn() }, providerDuration: { startTimer: jest.fn(() => jest.fn()) },
+        providerFailovers: { inc: jest.fn() }, fulfilmentAttempts: { inc: jest.fn() },
+      };
+      const tracing = { withSpan: (_n: string, _a: unknown, fn: (s: any) => Promise<unknown>) => fn({ setAttribute: jest.fn() }) };
+      return new ProviderEngine(prisma, registry as any, crypto, metrics as any, tracing as any);
+    }
+
+    async function stuckOrder() {
+      const provider = await prisma.provider.create({ data: { code: `p-${seq++}`, name: 'P', baseUrl: 'https://provider.test', apiKeyEnc: 'x' } });
+      const order = await newOrder('PROCESSING', 'PROCESSING');
+      const itemId = order.items[0].id;
+      await newPayment(order.id, 'WALLET', 'CAPTURED');
+      await prisma.orderItem.update({ where: { id: itemId }, data: { fulfilledByProviderId: provider.id } });
+      // مهلة عند المورّد: طلب أُرسل ولم يُعرف مصيره
+      const key = `K-${Date.now()}-${seq++}`;
+      await prisma.providerCall.create({
+        data: {
+          providerId: provider.id, orderItemId: itemId, endpoint: 'fulfil', idempotencyKey: key,
+          requestBody: { sku: 'SKU', quantity: 1, idempotencyKey: key }, responseBody: { order_id: `unconfirmed:${key}` }, success: true,
+        },
+      });
+      // منذ ساعتين، وتوقف عنه الاستعلام الدوري
+      await prisma.$executeRaw`UPDATE "order_items" SET "updatedAt" = NOW() - INTERVAL '2 hours' WHERE "id" = ${itemId}::uuid`;
+      return { order, itemId, provider };
+    }
+
+    it('shows in the attention list, refuses a silent retry, and after the staff close a full refund goes through', async () => {
+      const { order, itemId, provider } = await stuckOrder();
+      const adapter = { fulfil: jest.fn() };
+      const engine = engineWith(adapter, provider.id);
+
+      // 1) يظهر للمالك
+      const attention = await orders.attention();
+      expect(attention.stuckSupplier.items.map((i) => i.itemId)).toContain(itemId);
+      expect(attention.stuckSupplier.items.find((i) => i.itemId === itemId)).toMatchObject({ unconfirmed: true, order: { id: order.id } });
+
+      // 2) «إعادة المحاولة» لا تعود بصمت «قيد المعالجة»
+      await expect(engine.retry(itemId)).rejects.toMatchObject({ status: 409, response: expect.objectContaining({ error: 'ITEM_IN_FLIGHT' }) });
+      expect(adapter.fulfil).not.toHaveBeenCalled();
+
+      // 3) الاسترجاع الكامل مرفوض ما دام البند معلّقًا
+      await expect(refunds.request(order.id, undefined, 'all', adminId)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'ITEM_IN_FLIGHT' }),
+      });
+
+      // 4) الموظف يغلق الشراء بعد تأكيد المورّد
+      await orders.closeSupplierOrder(order.id, itemId, adminId, 'المورّد أكّد عدم التنفيذ');
+      const item = await prisma.orderItem.findUniqueOrThrow({ where: { id: itemId } });
+      expect(item.status).toBe('FAILED');
+      expect(item.lastError).toMatch(/^supplier_closed_by_staff/);
+      const last = await prisma.providerCall.findFirstOrThrow({ where: { orderItemId: itemId }, orderBy: { createdAt: 'desc' } });
+      expect(last).toMatchObject({ endpoint: 'status', success: false, errorCode: 'supplier_closed_by_staff', providerId: provider.id });
+      expect(await prisma.auditLog.count({ where: { action: 'orders.close_supplier_order', entityId: itemId } })).toBe(1);
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('FAILED');
+      expect((await orders.attention()).stuckSupplier.items.map((i) => i.itemId)).not.toContain(itemId);
+      // لا يُغلق مرتين
+      await expect(orders.closeSupplierOrder(order.id, itemId, adminId)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'ITEM_NOT_IN_FLIGHT' }),
+      });
+
+      // 5) الاسترجاع الكامل ينجح
+      const refund = await refunds.request(order.id, undefined, 'supplier never delivered', adminId);
+      await refunds.process(refund.id, adminId);
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('REFUNDED');
+      expect(await prisma.walletTransaction.count({ where: { referenceId: refund.id, type: 'REFUND' } })).toBe(1);
+      expect(await wallet.findDrift()).toHaveLength(0);
+    });
+
+    it('after the staff close a new purchase is allowed, with a fresh key at the same supplier', async () => {
+      const { order, itemId, provider } = await stuckOrder();
+      await orders.closeSupplierOrder(order.id, itemId, adminId);
+      const adapter = {
+        fulfil: jest.fn(() => Promise.resolve({ status: 'DELIVERED' as const, providerRef: 'ext-2', results: [{ resultType: 'code' as const, value: 'C-2' }], raw: {} })),
+      };
+      const engine = engineWith(adapter, provider.id);
+
+      await expect(engine.retry(itemId)).resolves.toMatchObject({ status: 'DELIVERED' });
+      const first = await prisma.providerCall.findFirstOrThrow({ where: { orderItemId: itemId, endpoint: 'fulfil' }, orderBy: { createdAt: 'asc' } });
+      expect((adapter.fulfil.mock.calls[0] as any[])[0].idempotencyKey).not.toBe(first.idempotencyKey);
+    });
+
+    it('a worker that crashed between the claim and the supplier call leaves an item staff can close', async () => {
+      const order = await newOrder('PROCESSING', 'PROCESSING');
+      const itemId = order.items[0].id;
+      await prisma.$executeRaw`UPDATE "order_items" SET "updatedAt" = NOW() - INTERVAL '2 hours' WHERE "id" = ${itemId}::uuid`;
+
+      expect((await orders.attention()).stuckSupplier.items.find((i) => i.itemId === itemId)).toMatchObject({ unconfirmed: false });
+      await orders.closeSupplierOrder(order.id, itemId, adminId);
+      expect((await prisma.orderItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe('FAILED');
+      expect(await prisma.providerCall.count({ where: { orderItemId: itemId } })).toBe(0);
+    });
+
+    it('a full refund racing a supplier purchase never leaves a refunded order with a purchase made after it', async () => {
+      const provider = await prisma.provider.create({ data: { code: `p-${seq++}`, name: 'P', baseUrl: 'https://provider.test', apiKeyEnc: 'x' } });
+      for (let i = 0; i < 4; i++) {
+        const order = await newOrder('PAID', 'PENDING');
+        await newPayment(order.id, 'WALLET', 'CAPTURED');
+        const refund = await refunds.request(order.id, undefined, 'race', adminId);
+        const adapter = { fulfil: jest.fn(() => Promise.resolve({ status: 'PENDING' as const, providerRef: 'ext-r', raw: { order_id: 'ext-r' } })) };
+        const engine = engineWith(adapter, provider.id);
+
+        await Promise.allSettled([refunds.process(refund.id, adminId), engine.fulfilItem(order.items[0].id)]);
+
+        const final = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } });
+        if (final.status === 'REFUNDED') {
+          expect(adapter.fulfil).not.toHaveBeenCalled();
+          expect(final.items[0].status).not.toBe('PROCESSING');
+        } else {
+          expect(final.items[0].status).toBe('PROCESSING');
+          expect((await prisma.refund.findUniqueOrThrow({ where: { id: refund.id } })).status).toBe('REQUESTED');
+        }
+      }
+      expect(await wallet.findDrift()).toHaveLength(0);
+    });
+  });
+
+  // ───────────── 8) تحويل يدوي بإيصال لم يُرسل مرجعه ─────────────
+  describe('a manual transfer still INITIATED but with its receipt uploaded', () => {
+    async function withProof() {
+      const order = await newOrder();
+      const payment = await newPayment(order.id, 'MANUAL', 'INITIATED');
+      await prisma.upload.create({
+        data: { kind: 'payment_proof', mime: 'image/jpeg', size: 3, data: new Uint8Array([0xff, 0xd8, 0xff]), userId, paymentId: payment.id },
+      });
+      return order;
+    }
+
+    it('blocks a wallet payment for the same order', async () => {
+      const order = await withProof();
+      await expect(payments.initiate(order.id, userId, 'WALLET' as any)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'PAYMENT_UNDER_REVIEW' }),
+      });
+      expect(await prisma.walletTransaction.count({ where: { userId, type: 'ORDER_PAYMENT' } })).toBe(0);
+    });
+
+    it('blocks a staff cancel', async () => {
+      const order = await withProof();
+      await expect(orders.cancelUnpaid(order.id, 'x', adminId)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'PAYMENT_UNDER_REVIEW' }),
+      });
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PENDING_PAYMENT');
+    });
+
+    it('an INITIATED transfer without a receipt does not block either', async () => {
+      const order = await newOrder();
+      await newPayment(order.id, 'MANUAL', 'INITIATED');
+      await expect(payments.initiate(order.id, userId, 'WALLET' as any)).resolves.toMatchObject({ status: 'CAPTURED' });
+    });
+  });
 });

@@ -13,9 +13,14 @@ import { assertTransition, deriveOrderStatus } from './order-state.machine';
 import { createdAtRange, ManualFulfilDto, QueryOrdersDto } from './dto/order.dto';
 import { agentForOrder } from '../agents/referrals';
 import { LockRank, acquireLocks } from '../../common/locking/lock-order';
+import { TRANSFER_UNDER_REVIEW_SQL, transferUnderReview } from '../payments/transfer-review';
+import { STAFF_CLOSED_CODE, UNCONFIRMED_REF_PREFIX } from '../providers/adapters/provider-adapter.interface';
 
 /** حالات طلب مدفوع ما زال ينتظر التسليم. */
 const DELIVERABLE: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
+
+/** بند «قيد المعالجة» عند المورّد أطول من هذا يظهر للمالك ليحسمه. */
+const STUCK_SUPPLIER_MINUTES = 30;
 
 /**
  * The shape `present()` reads. Declared structurally rather than pulled from a
@@ -376,6 +381,71 @@ export class OrdersService {
   }
 
   /**
+   * «المورّد أكّد عدم التنفيذ»: بند بقي «قيد المعالجة» عند المورّد (مهلة لم تُحسم، أو عامل توقف بين
+   * الحجز والإرسال، أو استعلام يفشل دائمًا) يُغلقه الموظف بعد أن يتأكد من المورّد نفسه. تحت قفل
+   * الطلب: يُسجَّل سطر «status» فلا يُعدّ طلب المورّد مفتوحًا بعده، ويصير البند «فاشلًا» بالسبب
+   * supplier_closed_by_staff، ويُكتب في سجل التدقيق. بعدها يعمل الاسترجاع أو الشراء من جديد كالمعتاد.
+   */
+  async closeSupplierOrder(orderId: string, orderItemId: string, actorId: string, note?: string) {
+    const reason = note?.trim().slice(0, 300) || null;
+    await this.prisma.$transaction(async (tx) => {
+      await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
+      const order = await tx.order.findUnique({ where: { id: orderId }, include: { items: true } });
+      if (!order) throw new NotFoundException('Order not found');
+      const item = order.items.find((i) => i.id === orderItemId);
+      if (!item) throw new NotFoundException('This item is not part of the order');
+      if (item.status !== 'PROCESSING') {
+        throw new BadRequestException({
+          message: 'هذا البند ليس عند المورّد الآن، فلا شراء معلّقًا لإغلاقه',
+          error: 'ITEM_NOT_IN_FLIGHT',
+        });
+      }
+
+      // المورّد صاحب آخر طلب لهذا البند؛ بلا أي طلب مسجّل (توقف العامل قبل الإرسال) لا شيء يُغلق عنده
+      const last = await tx.providerCall.findFirst({
+        where: { orderItemId },
+        orderBy: { createdAt: 'desc' },
+        select: { providerId: true },
+      });
+      const providerId = last?.providerId ?? item.fulfilledByProviderId;
+      if (providerId) {
+        await tx.providerCall.create({
+          data: {
+            providerId,
+            orderItemId,
+            endpoint: 'status',
+            httpMethod: 'NONE',
+            requestBody: { closedBy: actorId, note: reason } as Prisma.InputJsonValue,
+            success: false,
+            errorCode: STAFF_CLOSED_CODE,
+            errorMessage: 'المورّد أكّد للموظف أنه لم ينفّذ الطلب',
+            attemptNo: item.attemptCount,
+            durationMs: 0,
+          },
+        });
+      }
+
+      const { count } = await tx.orderItem.updateMany({
+        where: { id: orderItemId, status: 'PROCESSING' },
+        data: { status: 'FAILED', lastError: reason ? `${STAFF_CLOSED_CODE}: ${reason}` : STAFF_CLOSED_CODE },
+      });
+      if (count === 0) throw new BadRequestException({ message: 'تغيّرت حالة البند للتو؛ حدّث الصفحة', error: 'ITEM_NOT_IN_FLIGHT' });
+
+      await this.audit.record(tx, {
+        actorId,
+        action: 'orders.close_supplier_order',
+        entityType: 'OrderItem',
+        entityId: orderItemId,
+        before: { status: 'PROCESSING' },
+        after: { orderId, status: 'FAILED', providerId: providerId ?? null, note: reason },
+      });
+    });
+
+    await this.syncStatus(orderId);
+    return this.findOneAdmin(orderId);
+  }
+
+  /**
    * Hand out codes from the owner's stock to each paid item that has enough of
    * them. An item without enough stock is left as it is: for staff (MANUAL) or
    * the provider engine. Codes are claimed with SKIP LOCKED, so two orders paid
@@ -480,10 +550,13 @@ export class OrdersService {
    */
   syncStatus(orderId: string) {
     return this.prisma.$transaction(async (tx) => {
+      // قفل الطلب ثم إعادة قراءته: استرجاع أو إلغاء متزامن إمّا يسبق فيُحترم، وإمّا ينتظر
+      await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
       const order = await tx.order.findUniqueOrThrow({
         where: { id: orderId },
         include: { items: { select: { status: true } } },
       });
+      // لا يخرج طلب من «مسترجع» أو «ملغى» أبدًا، مهما قالت بنوده
       if (['PENDING_PAYMENT', 'REFUNDED', 'CANCELLED'].includes(order.status)) return order;
 
       const derived = deriveOrderStatus(order.items.map((i) => i.status));
@@ -526,8 +599,8 @@ export class OrdersService {
           error: 'ORDER_NOT_CANCELLABLE',
         });
       }
-      const underReview = await tx.payment.count({ where: { orderId, status: PaymentStatus.AUTHORIZED } });
-      if (underReview > 0) {
+      // تحويل أُبلغ عنه أو أُرفق إيصاله: ربما خرج المال، فيُراجَع أولًا
+      if (await transferUnderReview(tx, orderId)) {
         throw new BadRequestException({
           message: 'لهذا الطلب دفعة قيد المراجعة؛ اقبلها أو ارفضها قبل الإلغاء',
           error: 'PAYMENT_UNDER_REVIEW',
@@ -583,8 +656,7 @@ export class OrdersService {
     const withProof = await this.prisma.$queryRaw<{ id: string }[]>`
       SELECT DISTINCT p."id" FROM "payments" p
       JOIN "orders" o ON o."id" = p."orderId"
-      JOIN "uploads" u ON u."paymentId" = p."id" AND u."kind" = 'payment_proof'
-      WHERE p."gateway" = 'MANUAL' AND p."status" IN ('INITIATED', 'AUTHORIZED')
+      WHERE ${TRANSFER_UNDER_REVIEW_SQL}
         AND o."status" = 'PENDING_PAYMENT' AND o."createdAt" < ${cutoff}`;
     const abandoned: Prisma.OrderWhereInput = {
       status: 'PENDING_PAYMENT',
@@ -663,10 +735,18 @@ export class OrdersService {
         { status: { in: ['PAID', 'PROCESSING'] }, items: { some: { status: 'FAILED' } } },
       ],
     };
+    // بند بقي عند المورّد طويلًا (مرجع غير مؤكد، أو عامل توقف، أو استعلام يفشل دائمًا):
+    // لا يحسمه الاستعلام الدوري، فيحسمه المالك مع المورّد
+    const stuckWhere: Prisma.OrderItemWhereInput = {
+      status: 'PROCESSING',
+      updatedAt: { lt: new Date(Date.now() - STUCK_SUPPLIER_MINUTES * 60_000) },
+      order: { is: { status: { in: DELIVERABLE } } },
+    };
     const lateWhere: Prisma.OrderWhereInput = {
       status: { in: ['PAID', 'PROCESSING'] },
       paidAt: { lt: late },
-      items: { none: { status: 'FAILED' } },
+      // طلب فيه بند فاشل أو معلّق عند المورّد له قائمته، فلا يُعدّ هنا مرتين
+      items: { none: { OR: [{ status: 'FAILED' }, { status: 'PROCESSING', updatedAt: stuckWhere.updatedAt }] } },
     };
     const transferWhere: Prisma.PaymentWhereInput = { gateway: 'MANUAL', status: 'AUTHORIZED', updatedAt: { lt: late } };
     // Payments taken twice: the ones the payment service turned away, and any order that
@@ -695,7 +775,7 @@ export class OrdersService {
       OR: [{ failureCode: 'duplicate_payment', status: 'FAILED' }, ...(extra.length ? [{ id: { in: extra } }] : [])],
     };
 
-    const [failed, failedCount, lateOrders, lateCount, transfers, transferCount, duplicates, duplicateCount] = await Promise.all([
+    const [failed, failedCount, lateOrders, lateCount, transfers, transferCount, duplicates, duplicateCount, stuck, stuckCount] = await Promise.all([
       this.prisma.order.findMany({ where: failedWhere, select: { ...orderSelect, items: { where: { status: 'FAILED' }, select: { lastError: true }, take: 1 } }, orderBy: { paidAt: 'asc' }, take: 20 }),
       this.prisma.order.count({ where: failedWhere }),
       this.prisma.order.findMany({ where: lateWhere, select: orderSelect, orderBy: { paidAt: 'asc' }, take: 20 }),
@@ -714,11 +794,22 @@ export class OrdersService {
         take: 20,
       }),
       this.prisma.payment.count({ where: duplicateWhere }),
+      this.prisma.orderItem.findMany({
+        where: stuckWhere,
+        select: {
+          id: true, productNameAr: true, updatedAt: true,
+          order: { select: orderSelect },
+          providerCalls: { orderBy: { createdAt: 'desc' }, take: 1, select: { responseBody: true, provider: { select: { name: true } } } },
+        },
+        orderBy: { updatedAt: 'asc' },
+        take: 20,
+      }),
+      this.prisma.orderItem.count({ where: stuckWhere }),
     ]);
 
     return {
       lateMinutes,
-      total: failedCount + lateCount + transferCount + duplicateCount,
+      total: failedCount + lateCount + transferCount + duplicateCount + stuckCount,
       failed: {
         count: failedCount,
         items: failed.map(({ items, ...o }) => ({ ...o, minutes: minutesSince(o.paidAt), error: items[0]?.lastError ?? null })),
@@ -731,6 +822,22 @@ export class OrdersService {
       duplicatePayments: {
         count: duplicateCount,
         items: duplicates.map((p) => ({ paymentId: p.id, gateway: p.gateway, amount: p.amount, currency: p.currency, createdAt: p.createdAt, order: p.order })),
+      },
+      stuckSupplier: {
+        count: stuckCount,
+        items: stuck.map((i) => {
+          const call = i.providerCalls[0];
+          const ref = (call?.responseBody as { order_id?: unknown } | null | undefined)?.order_id;
+          return {
+            itemId: i.id,
+            productNameAr: i.productNameAr,
+            minutes: minutesSince(i.updatedAt),
+            // أُرسل الطلب ولم يُعرف هل نفّذه المورّد
+            unconfirmed: typeof ref === 'string' && ref.startsWith(UNCONFIRMED_REF_PREFIX),
+            provider: call?.provider?.name ?? null,
+            order: i.order,
+          };
+        }),
       },
     };
   }

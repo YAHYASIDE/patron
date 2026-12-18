@@ -19,6 +19,7 @@ import { WalletService } from '../wallet/wallet.service';
 import { currencyNotOffered, servedMarkets } from '../markets/served-markets';
 import { reportServerError } from '../../common/filters/server-error-sink';
 import { StaffEventsService } from '../staff-notifications/staff-events.service';
+import { transferUnderReview } from './transfer-review';
 
 /** What the customer reported for a manual transfer, kept on the payment. */
 interface TransferReport {
@@ -162,9 +163,9 @@ export class PaymentsService {
 
       const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
       if (order.status !== 'PENDING_PAYMENT') throw new BadRequestException('This order is not awaiting payment');
-      // تحويل يدوي قيد المراجعة: الدفع من المحفظة الآن يعني أن يُدفع الطلب مرتين إن صحّ التحويل
-      const underReview = await tx.payment.count({ where: { orderId, gateway: 'MANUAL', status: PaymentStatus.AUTHORIZED } });
-      if (underReview > 0) {
+      // تحويل يدوي قيد المراجعة (أُبلغ عنه أو أُرفق إيصاله): الدفع من المحفظة الآن يعني أن يُدفع
+      // الطلب مرتين إن صحّ التحويل
+      if (await transferUnderReview(tx, orderId)) {
         throw new BadRequestException({
           message: 'تحويلك لهذا الطلب قيد المراجعة؛ انتظر نتيجتها قبل الدفع من المحفظة',
           error: 'PAYMENT_UNDER_REVIEW',

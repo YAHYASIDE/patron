@@ -59,6 +59,8 @@ describe('RefundsService', () => {
     // طلب الاسترجاع يقرأ الطلب وينشئ الاسترجاع داخل معاملة بعد قفل الطلب
     tx.order.findUnique = (...a: unknown[]) => prisma.order.findUnique(...a);
     tx.refund.create = (...a: unknown[]) => prisma.refund.create(...a);
+    // الفحص المبكر قبل البوابة يجري تحت قفل الطلب أيضًا
+    tx.orderItem.findMany = (...a: unknown[]) => prisma.orderItem.findMany(...a);
     wallet = {
       lockWallet: jest.fn().mockResolvedValue(undefined),
       credit: jest.fn().mockResolvedValue(undefined),
@@ -188,7 +190,8 @@ describe('RefundsService', () => {
 
       expect(gateways.get).toHaveBeenCalledWith('STRIPE');
       expect(gateway.refund).toHaveBeenCalledWith(
-        expect.objectContaining({ gatewayRef: 'pi_1', amount: cardRefund.amount, currency: 'USD' }),
+        // مفتاح عدم التكرار عند البوابة: إعادة التنفيذ بعد انقطاع لا تُعيد المال مرتين
+        expect.objectContaining({ gatewayRef: 'pi_1', amount: cardRefund.amount, currency: 'USD', idempotencyKey: 'ref1' }),
       );
       // wallet lock is taken unconditionally even for a card refund
       expect(wallet.lockWallet).toHaveBeenCalledWith('usr1', 'USD', tx);
@@ -290,6 +293,15 @@ describe('RefundsService', () => {
       await expect(service.process('ref1', 'admin')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'ITEM_IN_FLIGHT' }) });
       expect(gateway.refund).not.toHaveBeenCalled();
       expect(tx.refund.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('checks for an item with the supplier under the order lock before calling the gateway', async () => {
+      prisma.refund.findUnique.mockResolvedValue(cardRefund);
+      await service.process('ref1', 'admin');
+      const lock = tx.$queryRawUnsafe.mock.invocationCallOrder[0];
+      expect(tx.$queryRawUnsafe.mock.calls[0]).toEqual([expect.stringContaining('"orders"'), 'ord1']);
+      expect(lock).toBeLessThan(prisma.orderItem.findMany.mock.invocationCallOrder[0]);
+      expect(prisma.orderItem.findMany.mock.invocationCallOrder[0]).toBeLessThan(gateway.refund.mock.invocationCallOrder[0]);
     });
 
     it('re-checks under the order lock: an item that left for the supplier meanwhile rolls the refund back', async () => {

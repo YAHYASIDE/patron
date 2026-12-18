@@ -175,6 +175,15 @@ describe('GamesDropAdapter', () => {
     expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'FAILED', errorCode: 'price_above_cost' });
   });
 
+  it('looks an order up by our key with order-status only: no find-one, no price check, no create-order', async () => {
+    const fn = mockApi({
+      '/api/v1/offers/order-status': [resp({ orderId: 778, transactionId: 'idem-9', status: 'COMPLETED', isReturnDataForCustomer: false })],
+    });
+    expect(await adapter.lookupByKey('idem-9', creds)).toMatchObject({ status: 'DELIVERED', providerRef: '778' });
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(bodyOf(fn, '/api/v1/offers/order-status')[0]).toEqual({ transactionId: 'idem-9' });
+  });
+
   it('maps canceled orders, still-processing orders and a missing key', async () => {
     mockApi({ '/api/v1/offers/order-status': [resp({ orderId: 1, status: 'CANCELED', failureReason: 'supplier out' })] });
     expect(await adapter.checkStatus('1', creds)).toMatchObject({ status: 'FAILED', retryable: false });

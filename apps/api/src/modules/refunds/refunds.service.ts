@@ -15,7 +15,7 @@ import { assertTransition } from '../orders/order-state.machine';
 function assertNothingInFlight(items: Array<{ status: OrderItemStatus }>) {
   if (items.some((i) => i.status === 'PROCESSING')) {
     throw new BadRequestException({
-      message: 'بند من هذا الطلب قيد التسليم عند المورّد؛ انتظر نتيجته قبل الاسترجاع الكامل',
+      message: 'بند من هذا الطلب قيد التسليم عند المورّد؛ انتظر نتيجته قبل الاسترجاع الكامل، أو أغلق الشراء المعلّق إن أكّد لك المورّد أنه لم ينفّذه',
       error: 'ITEM_IN_FLIGHT',
     });
   }
@@ -119,10 +119,14 @@ export class RefundsService {
     if (!refund) throw new NotFoundException('Refund not found');
     if (refund.status === RefundStatus.PROCESSED) return refund;
     if (refund.status === RefundStatus.REJECTED) throw new BadRequestException('This refund was rejected');
-    // فحص مبكر قبل أي نداء للبوابة (المال لا يُستعاد بعد خروجه)، ويُعاد الفحص تحت القفل أدناه
-    if (await this.completesRefund(this.prisma, refund.orderId, refund.amount, refund.order.total)) {
-      assertNothingInFlight(await this.prisma.orderItem.findMany({ where: { orderId: refund.orderId }, select: { status: true } }));
-    }
+    // فحص مبكر تحت قفل الطلب قبل أي نداء للبوابة (المال لا يُستعاد بعد خروجه)؛ حجز الشراء من
+    // المورّد يأخذ القفل نفسه، ويُعاد الفحص تحت القفل عند التسوية أدناه
+    await this.prisma.$transaction(async (tx) => {
+      await acquireLocks(tx, [{ rank: LockRank.ORDER, id: refund.orderId }]);
+      if (await this.completesRefund(tx, refund.orderId, refund.amount, refund.order.total)) {
+        assertNothingInFlight(await tx.orderItem.findMany({ where: { orderId: refund.orderId }, select: { status: true } }));
+      }
+    });
 
     let gatewayRef: string | undefined;
     const byHand = !refund.toWallet && refund.payment?.gateway === 'MANUAL';
@@ -145,6 +149,7 @@ export class RefundsService {
         amount: refund.amount,
         currency: refund.currency,
         reason: refund.reason,
+        idempotencyKey: refund.id,
       });
       gatewayRef = result.gatewayRef;
     }

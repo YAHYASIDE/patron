@@ -31,6 +31,8 @@ describe('PaymentsService', () => {
   beforeEach(() => {
     tx = {
       $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+      // تحويل يدوي قيد المراجعة (transferUnderReview)
+      $queryRaw: jest.fn().mockResolvedValue([]),
       payment: {
         findUniqueOrThrow: jest.fn(),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -254,13 +256,18 @@ describe('PaymentsService', () => {
         expect(tx.payment.create).not.toHaveBeenCalled();
       });
 
-      it('refuses while a manual transfer for the order is under review', async () => {
-        tx.payment.count.mockResolvedValue(1);
+      it('refuses while a manual transfer for the order is under review (reported, or receipt uploaded)', async () => {
+        tx.$queryRaw.mockResolvedValue([{ id: 'pay-manual' }]);
 
         await expect(service.initiate('ord1', 'usr1', 'WALLET' as any)).rejects.toMatchObject({
           response: expect.objectContaining({ error: 'PAYMENT_UNDER_REVIEW' }),
         });
-        expect(tx.payment.count).toHaveBeenCalledWith({ where: { orderId: 'ord1', gateway: 'MANUAL', status: 'AUTHORIZED' } });
+        // قالب SQL الموسوم: يُعاد تركيبه لقراءة النص والقيم
+        const [strings, ...params] = tx.$queryRaw.mock.calls[0];
+        const sql = Prisma.sql(strings, ...params);
+        expect(sql.values).toContain('ord1');
+        expect(sql.sql).toContain("'payment_proof'");
+        expect(sql.sql).toContain("'INITIATED'");
         expect(wallet.debit).not.toHaveBeenCalled();
         expect(tx.payment.create).not.toHaveBeenCalled();
       });
