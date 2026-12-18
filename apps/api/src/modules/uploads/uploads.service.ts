@@ -2,7 +2,10 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 
-export type UploadKind = 'payment_proof' | 'logo' | 'banner';
+export type UploadKind = 'payment_proof' | 'topup_proof' | 'logo' | 'banner';
+
+/** نوع صف الإيصال الذي يرفقه الزبون لطلب شحن محفظته. */
+export const TOPUP_PROOF_KIND = 'topup_proof';
 
 /** An uploaded file as multer hands it over (memory storage). */
 export interface IncomingFile {
@@ -50,7 +53,7 @@ export class UploadsService {
   }
 
   /** A logo or banner picture anyone may load. */
-  async savePublic(kind: Exclude<UploadKind, 'payment_proof'>, file: IncomingFile | undefined, userId: string) {
+  async savePublic(kind: Exclude<UploadKind, 'payment_proof' | 'topup_proof'>, file: IncomingFile | undefined, userId: string) {
     const mime = this.check(file);
     const row = await this.prisma.upload.create({
       data: { kind, mime, size: file!.size, data: new Uint8Array(file!.buffer), isPublic: true, userId },
@@ -77,6 +80,27 @@ export class UploadsService {
       await tx.payment.updateMany({ where: { id: paymentId }, data: { updatedAt: new Date() } });
       return tx.upload.create({
         data: { kind: 'payment_proof', mime, size: file!.size, data: new Uint8Array(file!.buffer), isPublic: false, userId, paymentId },
+        select: { id: true },
+      });
+    });
+    return { proofId: row.id };
+  }
+
+  /**
+   * إيصال تحويل لشحن المحفظة، بالفحص نفسه (نوع من أول البايتات، 4MB على الأكثر). لا يُحذف أبدًا:
+   * الجديد يُضاف والأحدث هو الحالي. `guard` يقفل الطلب ويعيد الفحص داخل معاملة الحفظ نفسها.
+   */
+  async saveTopupProof(
+    walletTopupId: string,
+    file: IncomingFile | undefined,
+    userId: string,
+    guard: (tx: Prisma.TransactionClient) => Promise<void>,
+  ) {
+    const mime = this.check(file);
+    const row = await this.prisma.$transaction(async (tx) => {
+      await guard(tx);
+      return tx.upload.create({
+        data: { kind: TOPUP_PROOF_KIND, mime, size: file!.size, data: new Uint8Array(file!.buffer), isPublic: false, userId, walletTopupId },
         select: { id: true },
       });
     });

@@ -35,6 +35,13 @@ describe('ReferenceService', () => {
     expect(prisma.$queryRawUnsafe).toHaveBeenCalledWith("SELECT nextval('refund_number_seq') AS nextval");
   });
 
+  it('builds a wallet top-up number from its own sequence with the TP prefix', async () => {
+    const ref = await service.topup();
+
+    expect(ref).toBe('TP-20260723-00000123');
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalledWith("SELECT nextval('wallet_topup_number_seq') AS nextval");
+  });
+
   it('zero-pads the sequence value to eight digits', async () => {
     prisma.$queryRawUnsafe.mockResolvedValue([{ nextval: 7n }]);
 

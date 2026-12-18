@@ -29,6 +29,11 @@ export class ReferenceService {
     return this.next('refund_number_seq', 'RF', tx);
   }
 
+  /** طلب شحن المحفظة: TP-20261218-01000000 */
+  topup(tx?: TxClient) {
+    return this.next('wallet_topup_number_seq', 'TP', tx);
+  }
+
   private async next(sequence: string, prefix: string, tx?: TxClient): Promise<string> {
     const client = tx ?? this.prisma;
     // Sequence name comes from this file's own literals, never caller input.

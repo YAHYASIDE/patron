@@ -88,4 +88,36 @@ describe('Profit report on real orders', () => {
     expect(r.today.walletUsed).toEqual({ amount: '10.00', orders: 1 });
     expect(r.topCustomers[0]).toEqual(expect.objectContaining({ spent: '36.00', profit: '4.00' }));
   });
+
+  it('counts approved wallet top-ups as cash by app, at the rate of the approval day, never as sales', async () => {
+    const { user } = await shop();
+    await prisma.currency.upsert({
+      where: { code: 'MRU' }, update: {},
+      create: { code: 'MRU', nameAr: 'أوقية', nameEn: 'Ouguiya', symbol: 'MRU' },
+    });
+    await prisma.fxRate.create({ data: { baseCurrency: 'USD', quoteCurrency: 'MRU', rate: 40, effectiveAt: new Date(now.getTime() - 3_600_000) } });
+    const topup = (n: number, status: 'APPROVED' | 'REJECTED', credited: number, method = 'Bankily') =>
+      prisma.walletTopup.create({
+        data: {
+          number: `TP-R-${Date.now()}-${n}`, userId: user.id, currency: 'MRU', amount: credited, status,
+          creditedAmount: status === 'APPROVED' ? credited : null, accountKey: method.toLowerCase(), accountMethod: method,
+          accountNumber: '00000000', reviewedAt: now,
+        },
+      });
+    const before = await reports.summary(plainToInstance(ReportSummaryQueryDto, { from: today, to: today }), now);
+    await topup(1, 'APPROVED', 2000);
+    await topup(2, 'APPROVED', 400, ' Bankily ');
+    await topup(3, 'REJECTED', 9000);
+
+    const r = await reports.summary(plainToInstance(ReportSummaryQueryDto, { from: today, to: today }), now);
+
+    // الشحن نقد وصل إلى بنكيلي، لكنه ليس مبيعات ولا ربحًا
+    expect(r.totals).toEqual(before.totals);
+    expect(r.today.revenue).toBe(before.today.revenue);
+    const cash = r.today.cashByMethod.filter((m) => 'kind' in m && m.kind === 'topup');
+    expect(cash).toEqual([
+      expect.objectContaining({ method: 'Bankily', amount: '60.00', topups: 2, label: 'شحن محفظة', local: { amount: '2400', currency: 'MRU' } }),
+    ]);
+    expect(r.topups).toMatchObject({ count: 2, amount: '60.00' });
+  });
 });

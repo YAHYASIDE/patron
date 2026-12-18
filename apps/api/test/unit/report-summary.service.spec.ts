@@ -3,7 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { BadRequestException } from '@nestjs/common';
 import { validate } from 'class-validator';
 import {
-  CARD_LABEL, OTHER_LABEL, ReportSummaryService, TRANSFER_LABEL, WALLET_LABEL,
+  CARD_LABEL, OTHER_LABEL, ReportSummaryService, TOPUP_LABEL, TRANSFER_LABEL, WALLET_LABEL,
 } from '../../src/modules/reports/summary.service';
 import { ReportSummaryController } from '../../src/modules/reports/summary.controller';
 import { ReportSummaryQueryDto } from '../../src/modules/reports/dto/summary.dto';
@@ -13,7 +13,7 @@ const NOW = new Date('2026-10-19T13:00:00.000Z');
 const TODAY = new Date('2026-10-19T00:00:00.000Z');
 const query = (plain: object = {}) => plainToInstance(ReportSummaryQueryDto, plain);
 
-type Rows = Partial<Record<'days' | 'today' | 'methods' | 'todayMethods' | 'customers' | 'products' | 'countries' | 'losses', unknown[]>>;
+type Rows = Partial<Record<'days' | 'today' | 'methods' | 'todayMethods' | 'customers' | 'products' | 'countries' | 'losses' | 'topups' | 'todayTopups', unknown[]>>;
 
 /** $queryRaw is a tagged template: route each call by the SQL it carries (and today's calls by their start). */
 const raw = (rows: Rows) =>
@@ -21,6 +21,7 @@ const raw = (rows: Rows) =>
     const sql = strings.join('?');
     const start = values.find((v): v is Date => v instanceof Date);
     const isToday = start?.getTime() === TODAY.getTime();
+    if (sql.includes('"wallet_topups"')) return Promise.resolve((isToday ? rows.todayTopups : rows.topups) ?? []);
     if (sql.includes('"owedValue"')) return Promise.resolve(rows.losses ?? []);
     if (sql.includes('"belowUnits"')) return Promise.resolve(rows.products ?? []);
     if (sql.includes('"payments"')) return Promise.resolve((isToday ? rows.todayMethods : rows.methods) ?? []);
@@ -108,6 +109,49 @@ describe('ReportSummaryService', () => {
     expect(r.today.walletUsed).toEqual({ amount: '9.00', orders: 3 });
   });
 
+  it('adds approved wallet top-ups to the cash per app, labelled, and keeps them out of sales and profit', async () => {
+    prisma.$queryRaw = raw({
+      days: [{ day: TODAY, orders: 1, revenue: '10', cost: '8', delivered: 1 }],
+      today: [{ day: TODAY, orders: 1, revenue: '10', cost: '8', delivered: 1 }],
+      todayMethods: [{ key: 'm:bankily', gateway: 'MANUAL', name: 'Bankily', orders: 1, revenue: '10' }],
+      todayTopups: [
+        { key: 'bankily', name: 'Bankily', currency: 'MRU', count: 2, amount: '1990', base: '50' },
+        { key: 'masrvi', name: 'Masrvi', currency: 'MRU', count: 1, amount: '398', base: null },
+      ],
+      topups: [
+        { key: 'bankily', name: 'Bankily', currency: 'MRU', count: 3, amount: '2388', base: '60' },
+        { key: 'masrvi', name: 'Masrvi', currency: 'MRU', count: 1, amount: '398', base: '10' },
+      ],
+    });
+
+    const r = await service.summary(query(), NOW);
+
+    // المبيعات والربح من الطلبات فقط: الشحن ليس بيعًا
+    expect(r.totals).toMatchObject({ revenue: '10.00', cost: '8.00', profit: '2.00', orders: 1 });
+    expect(r.today).toMatchObject({ revenue: '10.00', profit: '2.00', orders: 1 });
+    expect(r.today.cashByMethod).toEqual([
+      { method: 'Bankily', gateway: 'MANUAL', logo: 'bankily', amount: '10.00', orders: 1 },
+      {
+        method: 'Bankily', gateway: 'MANUAL', logo: 'bankily', amount: '50.00', orders: 0,
+        kind: 'topup', label: TOPUP_LABEL, topups: 2, local: { amount: '1990', currency: 'MRU' },
+      },
+      {
+        method: 'Masrvi', gateway: 'MANUAL', logo: null, amount: '0.00', orders: 0,
+        kind: 'topup', label: TOPUP_LABEL, topups: 1, local: { amount: '398', currency: 'MRU' },
+      },
+    ]);
+    expect(r.byMethod.map((m) => m.method)).toEqual([]);
+    expect(r.topups).toEqual({
+      label: TOPUP_LABEL,
+      count: 4,
+      amount: '70.00',
+      byMethod: [
+        { method: 'Bankily', logo: 'bankily', currency: 'MRU', count: 3, amount: '2388', amountBase: '60.00' },
+        { method: 'Masrvi', logo: null, currency: 'MRU', count: 1, amount: '398', amountBase: '10.00' },
+      ],
+    });
+  });
+
   it('ranks best sellers by units and lists sales below cost, largest loss first', async () => {
     prisma.$queryRaw = raw({
       products: [
@@ -164,13 +208,14 @@ describe('ReportSummaryService', () => {
     expect(r.today).toEqual({ revenue: '0.00', cost: '0.00', profit: '0.00', orders: 0, cashByMethod: [], walletUsed: { amount: '0.00', orders: 0 } });
     expect(r.losses).toMatchObject({ refunds: '0.00', belowCost: [], owed: { count: 0, value: '0.00' }, total: '0.00' });
     expect(r).toMatchObject({ byMethod: [], topCustomers: [], topProducts: [], byCountry: [] });
+    expect(r.topups).toEqual({ label: TOPUP_LABEL, count: 0, amount: '0.00', byMethod: [] });
   });
 
   it('counts paid orders exactly like InsightsService and binds the dates as parameters', async () => {
     await service.summary(query({ from: '2026-10-01T00:00:00Z', to: '2026-10-02T00:00:00Z' }), NOW);
 
     const calls = prisma.$queryRaw.mock.calls as Array<[TemplateStringsArray, ...unknown[]]>;
-    expect(calls).toHaveLength(8);
+    expect(calls).toHaveLength(10);
     const days = calls.find(([s]) => s.join('?').includes('date_trunc'))!;
     const paid = days.slice(1).find((v: any) => v?.strings?.join('').includes('PENDING_PAYMENT')) as any;
     expect(paid.strings.join('')).toContain(`o."status" NOT IN ('PENDING_PAYMENT', 'CANCELLED', 'FAILED', 'REFUNDED')`);

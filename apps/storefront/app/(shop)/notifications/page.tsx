@@ -32,6 +32,8 @@ const TONE: Record<string, string> = {
   'order.paid': 'bg-ok',
   'order.delivered': 'bg-ok',
   'payment.rejected': 'bg-bad',
+  'wallet.topup.approved': 'bg-ok',
+  'wallet.topup.rejected': 'bg-bad',
   'order.failed': 'bg-bad',
   'order.cancelled': 'bg-bad',
   'refund.processed': 'bg-ok',

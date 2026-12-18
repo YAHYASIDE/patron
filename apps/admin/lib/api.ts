@@ -621,7 +621,18 @@ export type ReportSummary = {
     profit: string;
     orders: number;
     /** Money that actually came in today; the wallet is not in it (see walletUsed). */
-    cashByMethod: { method: string; gateway: ReportPayGateway; logo: string | null; amount: string; orders: number }[];
+    cashByMethod: {
+      method: string;
+      gateway: ReportPayGateway;
+      logo: string | null;
+      amount: string;
+      orders: number;
+      /** شحن محفظة: نقد وصل إلى التطبيق نفسه وليس مبيعات (غائب في واجهة أقدم). */
+      kind?: 'topup';
+      label?: string;
+      topups?: number;
+      local?: { amount: string; currency: string };
+    }[];
     /** Paid today from wallet balances received earlier: not new cash. */
     walletUsed: { amount: string; orders: number };
   };

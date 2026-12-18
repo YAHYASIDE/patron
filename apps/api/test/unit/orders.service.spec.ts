@@ -93,6 +93,8 @@ describe('OrdersService', () => {
       $queryRaw: jest.fn().mockResolvedValue([]),
       // إيصالات التحويلات اليدوية (findOneAdmin)
       upload: { findMany: jest.fn().mockResolvedValue([]) },
+      // طلبات شحن المحفظة قيد المراجعة (attention)
+      walletTopup: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
       $transaction: jest.fn((cb: any) => cb(tx)),
     };
     crypto = { decrypt: jest.fn((v: string) => `dec:${v}`) };
@@ -794,6 +796,26 @@ describe('OrdersService', () => {
       // ولا يُعدّ الطلب نفسه مرتين في «تأخّر التسليم»
       const lateWhere = prisma.order.findMany.mock.calls[1][0].where;
       expect(JSON.stringify(lateWhere.items)).toContain('PROCESSING');
+    });
+
+    it('lists wallet top-ups waiting for review past the threshold, with the customer and the amount', async () => {
+      const at = new Date(Date.now() - 33 * 60_000);
+      prisma.order.findMany = jest.fn().mockResolvedValue([]);
+      prisma.order.count = jest.fn().mockResolvedValue(0);
+      prisma.payment = { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0), groupBy: jest.fn().mockResolvedValue([]) };
+      prisma.walletTopup.findMany.mockResolvedValue([
+        { id: 't1', number: 'TP-1', amount: D(500), currency: 'MRU', accountMethod: 'Bankily', submittedAt: at, updatedAt: at, user: { fullName: 'A', phone: '+222' } },
+      ]);
+      prisma.walletTopup.count.mockResolvedValue(1);
+
+      const res = await service.attention(15);
+
+      expect(res.total).toBe(1);
+      expect(res.walletTopups.count).toBe(1);
+      expect(res.walletTopups.items[0]).toEqual(expect.objectContaining({ id: 't1', number: 'TP-1', minutes: 33, method: 'Bankily' }));
+      const where = prisma.walletTopup.findMany.mock.calls[0][0].where;
+      expect(where.status).toBe('UNDER_REVIEW');
+      expect(where.updatedAt.lt.getTime()).toBeLessThanOrEqual(Date.now() - 15 * 60_000 + 1000);
     });
 
     it('also lists an order settled twice before the guard existed, but not its first payment or one already refunded', async () => {

@@ -59,7 +59,7 @@ export class WalletService {
    * of a larger operation (paying for an order), so the debit and the order
    * state change commit together or not at all.
    */
-  async post(entry: LedgerEntry, tx: TxClient): Promise<{ balanceAfter: Prisma.Decimal }> {
+  async post(entry: LedgerEntry, tx: TxClient): Promise<{ balanceAfter: Prisma.Decimal; transactionId: string }> {
     const wallet = await this.getOrCreate(entry.userId, entry.currency, tx);
 
     // Serialise concurrent mutations of this wallet. Wallet is rank 1 in the
@@ -85,7 +85,7 @@ export class WalletService {
       data: { balance: balanceAfter, version: { increment: 1 } },
     });
 
-    await tx.walletTransaction.create({
+    const txn = await tx.walletTransaction.create({
       data: {
         walletId: wallet.id,
         userId: entry.userId,
@@ -99,9 +99,11 @@ export class WalletService {
         description: entry.description,
         createdById: entry.createdById,
       },
+      select: { id: true },
     });
 
-    return { balanceAfter };
+    // رقم الحركة يُحفظ عند من أنشأها (طلب شحن المحفظة) ليُعرف أنها أُضيفت مرة واحدة
+    return { balanceAfter, transactionId: txn?.id };
   }
 
   debit(entry: Omit<LedgerEntry, 'amount'> & { amount: Prisma.Decimal | number }, tx: TxClient) {

@@ -155,6 +155,9 @@ const TABLES: TableSpec[] = [
   { model: 'priceWatch' },
   { model: 'wallet' },
   { model: 'walletTransaction' },
+  // طلبات شحن المحفظة بعد الحركة التي أضافتها (walletTransactionId) والمستخدم وموظف المراجعة؛
+  // إيصالاتها في نسخة الإيصالات (uploads.walletTopupId يشير إليها، فتُستعاد تلك بعد هذه)
+  { model: 'walletTopup' },
   { model: 'coupon' },
   { model: 'order', clear: ['quoteId'] },
   { model: 'orderItem' },

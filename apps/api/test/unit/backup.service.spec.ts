@@ -181,6 +181,13 @@ describe('BackupService', () => {
     ]);
   });
 
+  it('holds wallet top-ups after the users and the ledger line they point at', () => {
+    const order = BACKUP_TABLES;
+    expect(order).toContain('walletTopup');
+    expect(order.indexOf('user')).toBeLessThan(order.indexOf('walletTopup'));
+    expect(order.indexOf('walletTransaction')).toBeLessThan(order.indexOf('walletTopup'));
+  });
+
   it('holds the markets and intelligence tables, each after the one it points at', async () => {
     const order = BACKUP_TABLES;
     const before = (a: string, b: string) => expect(order.indexOf(a)).toBeLessThan(order.indexOf(b));

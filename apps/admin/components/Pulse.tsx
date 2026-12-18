@@ -14,6 +14,8 @@ export type Pulse = {
   pendingTransfers: number;
   pendingVerifications: number;
   openTickets: number;
+  /** طلبات شحن المحفظة قيد المراجعة (الخوادم الأقدم لا ترسله) */
+  pendingTopups?: number;
 };
 /** حدث من النبض: طلب جديد أو تحويل جديد (kind يميّزهما كي لا يُعلَن التحويل مرتين). */
 export type PulseEvent = AlertEvent & { kind?: 'order' | 'transfer' };
@@ -36,6 +38,13 @@ function diff(prev: Pulse, next: Pulse): PulseEvent | null {
       title: 'تحويل بانتظار تأكيدك',
       body: 'أرسل زبون إيصال تحويل، تحقّق منه ثم أكّد الدفع.',
       href: '/orders',
+    };
+  }
+  if ((next.pendingTopups ?? 0) > (prev.pendingTopups ?? 0)) {
+    return {
+      title: 'طلب شحن محفظة بانتظارك',
+      body: 'أرسل زبون إيصال شحن محفظته، تحقّق من وصول المبلغ ثم وافق أو ارفض.',
+      href: '/wallet-topups',
     };
   }
   return null;

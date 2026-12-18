@@ -44,6 +44,19 @@ type Attention = {
       order: OrderRef;
     }[];
   };
+  /** طلبات شحن محفظة قيد المراجعة منذ أكثر من lateMinutes (غائب في واجهة أقدم). */
+  walletTopups?: {
+    count: number;
+    items: {
+      id: string;
+      number: string;
+      amount: string | number;
+      currency: string;
+      method: string;
+      minutes: number | null;
+      user?: { fullName?: string | null; phone?: string | null } | null;
+    }[];
+  };
 };
 
 /** How long ago, the way the owner says it: "منذ 25 د" / "منذ 3 س" / "منذ يومين". */
@@ -187,6 +200,23 @@ export default function AttentionPanel() {
               who={who(p.order)}
               right={ago(p.minutes)}
               note={[moneyIn(p.amount, p.currency), p.awaitingReference ? 'إيصال مرفوع دون مرجع' : null].filter(Boolean).join(' · ')}
+            />
+          ))}
+        </Group>
+        <Group
+          tone="warn"
+          title={`طلبات شحن محفظة تنتظر أكثر من ${num(d?.lateMinutes ?? 15)} دقيقة`}
+          hint="الزبون حوّل المبلغ وأرسل الإيصال: تحقّق من وصوله ثم أضفه إلى محفظته أو ارفض الطلب."
+          count={d?.walletTopups?.count ?? 0}
+        >
+          {d?.walletTopups?.items.slice(0, 5).map((t) => (
+            <Row
+              key={t.id}
+              href={`/wallet-topups/${t.id}`}
+              number={t.number}
+              who={t.user?.fullName || t.user?.phone || null}
+              right={ago(t.minutes)}
+              note={[moneyIn(t.amount, t.currency), t.method].join(' · ')}
             />
           ))}
         </Group>
