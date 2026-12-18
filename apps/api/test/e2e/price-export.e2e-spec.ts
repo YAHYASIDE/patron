@@ -93,7 +93,8 @@ describe('Supplier purchase-price export permissions (e2e)', () => {
       await new Promise((r) => setTimeout(r, 100));
     }
     expect(status?.state).toBe('done');
-    for (const s of Object.values(status!.suppliers)) expect(['failed', 'skipped']).toContain(s.state);
+    // بلا مفاتيح حقيقية: المورّد الحي يفشل أو يُتخطّى، والقديم (سعر محفوظ بلا اتصال) قد يكتمل؛ لا شيء يبقى معلّقًا
+    for (const s of Object.values(status!.suppliers)) expect(['done', 'failed', 'skipped']).toContain(s.state);
 
     const file = await http().get('/admin/providers/price-export/file?plain=1').set('authorization', `Bearer ${owner}`)
       .buffer(true).parse((res, cb) => {
