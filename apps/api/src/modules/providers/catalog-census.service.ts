@@ -102,17 +102,31 @@ export class CatalogCensusService implements OnApplicationBootstrap {
     return results;
   }
 
+  /** آخر قراءة للكتالوج (أو جارية): القراءة التالية تنتظرها. */
+  private catalogLock: Promise<unknown> = Promise.resolve();
+
   /**
    * كتالوج GamesDrop كاملًا لبلد الحساب (قراءة فقط)، كل عرض مرة واحدة مع فئته.
+   * قراءة واحدة في كل وقت: الإحصاء والإضافة والأقسام الكبيرة تبدأ بعد الإقلاع بدقائق متقاربة،
+   * وكل قراءة كاملة تحمل عشرات آلاف العروض في ذاكرة خادم محدودة (512MB).
    * @param maxPages حدّ الصفحات لكل فئة (1000 عرض للصفحة)؛ مفاتيح ستيم تحتاج القائمة كلها.
    */
-  async readCatalog(categories: ReadonlyArray<string | null> = [...CATEGORIES, null], maxPages = MAX_PAGES) {
+  readCatalog(categories: ReadonlyArray<string | null> = [...CATEGORIES, null], maxPages = MAX_PAGES) {
+    const read = this.catalogLock.then(() => this.readCatalogNow(categories, maxPages));
+    // فشل قراءة لا يمنع التالية
+    this.catalogLock = read.catch(() => undefined);
+    return read;
+  }
+
+  private async readCatalogNow(categories: ReadonlyArray<string | null>, maxPages: number) {
     const provider = await this.prisma.provider.findFirst({ where: { code: 'gamesdrop', isActive: true }, select: { id: true } });
     if (!provider) return null;
     const { adapter, creds } = await this.registry.credentialsFor(provider.id);
     if (!(adapter instanceof GamesDropAdapter)) return null;
 
-    const rows: CensusOffer[] = [];
+    // كل عرض مرة واحدة أثناء القراءة: ما ظهر في فئة موثّقة يُحسب بها، لا في «أخرى» (الكل يُقرأ أخيرًا)
+    const unique: CensusOffer[] = [];
+    const seen = new Set<string>();
     const reported: Record<string, number> = {};
     for (const category of categories) {
       const label = category ?? 'all';
@@ -120,15 +134,15 @@ export class CatalogCensusService implements OnApplicationBootstrap {
         const res = await withRetry(() => adapter.searchCatalog(creds, { page, limit: PAGE, strict: true, ...(category && { category }) }));
         if (page === 1) reported[label] = res.total;
         // «الكل» يُقرأ لمعرفة ما ليس في الفئتين فقط
-        rows.push(...res.offers.map((o) => ({ ...o, category: category ?? 'other' })));
+        for (const o of res.offers) {
+          if (seen.has(o.sku)) continue;
+          seen.add(o.sku);
+          unique.push({ ...o, category: category ?? 'other' });
+        }
         // count قد يزيد على ما يُعاد (المورّد يحذف ما لا يجتاز فحص السعر)، فيُقرأ حتى نهاية العدد
         if (res.offers.length === 0 || page * PAGE >= res.total) break;
       }
     }
-    // عرض ظهر في فئة موثّقة يُحسب بها، لا في «أخرى»
-    const firstCategory = new Map<string, string>();
-    for (const r of rows) if (!firstCategory.has(r.sku)) firstCategory.set(r.sku, r.category);
-    const unique = rows.filter((r) => firstCategory.get(r.sku) === r.category);
     return { provider, creds, reported, unique };
   }
 }

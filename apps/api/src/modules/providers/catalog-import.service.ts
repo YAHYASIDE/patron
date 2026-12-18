@@ -21,6 +21,7 @@ const CHUNK = 50;
 
 const CATEGORY_FOR: Record<string, string> = { 'Top Up': 'games', 'Gift Cards': 'gift-cards' };
 const TYPE_FOR: Record<string, ProductType> = { 'Top Up': ProductType.GAME_TOPUP, 'Gift Cards': ProductType.GIFT_CARD };
+type CatalogRead = NonNullable<Awaited<ReturnType<CatalogCensusService['readCatalog']>>>;
 const PLAYER_ID = [{ key: 'player_id', labelAr: 'معرّف اللاعب (ID)', labelEn: 'Player ID', type: 'text', required: true, regex: '^[A-Za-z0-9._@#:-]{3,64}$', sensitive: false }];
 
 /**
@@ -64,8 +65,11 @@ export class CatalogImportService implements OnApplicationBootstrap {
     const firstDone = !!(await this.prisma.systemSetting.findUnique({ where: { key: IMPORT_KEY } }));
     let last: Awaited<ReturnType<CatalogImportService['run']>> | null = null;
     const shouldRun = !firstDone || pending.includes(AUTO_KEYS[AUTO_KEYS.length - 1]);
-    for (let i = 0; shouldRun && i < MAX_AUTO_BATCHES; i++) {
-      last = await this.run(null);
+    // الكتالوج يُقرأ مرة واحدة لكل الدفعات: ما أُضيف في دفعة يصبح مربوطًا فلا تعيده التالية
+    const read = shouldRun ? await this.census.readCatalog(CATEGORIES) : null;
+    if (shouldRun && !read) last = { skipped: 'no_provider' as const };
+    for (let i = 0; read && i < MAX_AUTO_BATCHES; i++) {
+      last = await this.run(null, IMPORT_BATCH, read);
       if (!('created' in last) || !last.created || !last.remaining) break;
     }
     for (const key of pending) {
@@ -90,18 +94,19 @@ export class CatalogImportService implements OnApplicationBootstrap {
     return { started: true, running: true };
   }
 
-  async run(actorId: string | null, max = IMPORT_BATCH) {
+  /** @param read كتالوج مقروء سلفًا (الإضافة التلقائية تمرّره لكل دفعة)؛ بدونه يُقرأ الآن. */
+  async run(actorId: string | null, max = IMPORT_BATCH, read?: CatalogRead) {
     if (this.running) return { skipped: 'running' as const };
     this.running = true;
     try {
-      return await this.importOnce(actorId, max);
+      return await this.importOnce(actorId, max, read);
     } finally {
       this.running = false;
     }
   }
 
-  private async importOnce(actorId: string | null, max: number) {
-    const read = await this.census.readCatalog(CATEGORIES);
+  private async importOnce(actorId: string | null, max: number, given?: CatalogRead) {
+    const read = given ?? await this.census.readCatalog(CATEGORIES);
     if (!read) return { skipped: 'no_provider' as const };
     const { provider, unique } = read;
     const [links, gdSkus, categories] = await Promise.all([
