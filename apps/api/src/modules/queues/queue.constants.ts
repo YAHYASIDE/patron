@@ -29,6 +29,8 @@ export const JOBS = {
   ROLLUP_DAILY: 'rollup-daily',
   RETENTION: 'retention',
   TABLE_SIZES: 'table-sizes',
+  // كل ساعة: يفحص مساحة قاعدة البيانات إن مرّت 6 ساعات على آخر فحص، وينبّه المالك قبل الامتلاء
+  DB_SIZE_CHECK: 'db-size-check',
   // مرة في اليوم: فحص أسعار المورّد، تنبيه عند الغلاء وتجميد ما ضعف ربحه
   PRICE_WATCH: 'price-watch',
   BULK_CATALOG: 'bulk-catalog',

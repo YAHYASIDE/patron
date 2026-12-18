@@ -133,9 +133,10 @@ export class RetentionService {
    * fills at 2am.
    */
   tableSizes() {
-    return this.prisma.$queryRaw<Array<{ table: string; rows: bigint; size: string }>>`
+    return this.prisma.$queryRaw<Array<{ table: string; rows: bigint; bytes: bigint; size: string }>>`
       SELECT c.relname AS table,
              c.reltuples::bigint AS rows,
+             pg_total_relation_size(c.oid)::bigint AS bytes,
              pg_size_pretty(pg_total_relation_size(c.oid)) AS size
       FROM pg_class c
       JOIN pg_namespace n ON n.oid = c.relnamespace
