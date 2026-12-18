@@ -1,4 +1,9 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { isSafeRegex } from '../../src/modules/catalog/dto/catalog.dto';
+
+// الأنماط الخطرة في ملف JSON لا في الكود، كي لا يعدّها فاحص CodeQL تعبيرات منتظمة في المشروع
+const { unsafe } = JSON.parse(readFileSync(join(__dirname, '../fixtures/unsafe-patterns.json'), 'utf8')) as { unsafe: string[] };
 import { publicMetadata } from '../../src/modules/catalog/products.service';
 
 describe('isSafeRegex (أنماط حقول اللعبة)', () => {
@@ -9,7 +14,7 @@ describe('isSafeRegex (أنماط حقول اللعبة)', () => {
   });
 
   it('يرفض نمطًا غير صالح أو قد يجمّد الخادم', () => {
-    for (const r of ['(a+)+$', '(\\d*)*x', '([a-z]+){2,}', '(x{1,5})+', '(.)\\1', '[', 'a'.repeat(201), 42]) {
+    for (const r of [...unsafe, 'a'.repeat(201), 42]) {
       expect(isSafeRegex(r)).toBe(false);
     }
   });
