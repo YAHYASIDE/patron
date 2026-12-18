@@ -61,7 +61,7 @@ export function PriceExport() {
         <div className="min-w-0">
           <h2 className="text-lg font-extrabold">تصدير أسعار الشراء (CSV)</h2>
           <p className="text-sm text-muted">
-            ملف واحد بأسعار الشراء الحالية من كل المورّدين المرتبطين: GamesDrop وReloadly (البطاقات وشحن الهاتف) وFoxReload وFazerCards حسب
+            ملف واحد بأسعار الشراء الحالية من كل المورّدين المرتبطين: GamesDrop وReloadly (البطاقات وشحن الهاتف) وBulk Epin وFoxReload وFazerCards حسب
             الاتصال، مع القيمة والدولة والرسوم والتوفر ونوع التسليم ووقت قراءة السعر، والمنتج المرتبط في متجرك إن وُجد.
           </p>
           <p className="mt-1 text-sm text-muted">

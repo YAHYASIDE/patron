@@ -597,7 +597,7 @@ export function ConnectCard({ onDone, reconnect = false }: { onDone: (s: Supplie
   );
 }
 
-function NumberField({ label, value, onChange, hint }: { label: string; value: string; onChange: (v: string) => void; hint?: string }) {
+export function NumberField({ label, value, onChange, hint }: { label: string; value: string; onChange: (v: string) => void; hint?: string }) {
   return (
     <label className="flex flex-col gap-1 text-sm font-semibold">
       {label}
@@ -890,7 +890,12 @@ export function ReloadlyStatus({ s, onChange }: { s: SupplierStatus; onChange: (
 
 // ─── links ───
 
-export function LinksSection({ providerId, active }: { providerId: string; active: boolean }) {
+/** نوع من كتالوج المورّد يُختار قبل البحث (Bulk Epin: شحن، بطاقات، مفاتيح). */
+export type CatalogKind = { value: string; label: string };
+
+export function LinksSection({ providerId, active, supplier = 'GamesDrop', kinds }: {
+  providerId: string; active: boolean; supplier?: string; kinds?: CatalogKind[];
+}) {
   const [links, setLinks] = useState<SupplierLink[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -948,7 +953,7 @@ export function LinksSection({ providerId, active }: { providerId: string; activ
       </div>
       {error && <Notice text={error} />}
       {!links && !error && <Skeleton rows={2} />}
-      {links && links.length === 0 && <Empty>لم تربط أي منتج بعد. اضغط «ربط منتج» وابحث عن العرض في كتالوج GamesDrop.</Empty>}
+      {links && links.length === 0 && <Empty>لم تربط أي منتج بعد. اضغط «ربط منتج» وابحث عن العرض في كتالوج {supplier}.</Empty>}
 
       <ul className="flex flex-col gap-2">
         {links?.map((l) => (
@@ -959,7 +964,7 @@ export function LinksSection({ providerId, active }: { providerId: string; activ
                 {l.priceLocked && <Chip label="سعر مجمّد" cls="ms-2 bg-teal/12 text-teal" />}
               </p>
               <p className="text-xs text-muted" dir="ltr" style={{ textAlign: 'right' }}>
-                {l.productSku} ← GamesDrop #{l.providerSku}
+                {l.productSku} ← {supplier} #{l.providerSku}
               </p>
               <p className="mt-1 text-sm">
                 البيع {money(l.sellPrice, l.sellCurrency)} · التكلفة القصوى {money(l.providerCost, l.providerCurrency)}
@@ -994,6 +999,8 @@ export function LinksSection({ providerId, active }: { providerId: string; activ
       {adding && (
         <LinkSheet
           providerId={providerId}
+          supplier={supplier}
+          kinds={kinds}
           onClose={() => setAdding(false)}
           onLinked={() => {
             setAdding(false);
@@ -1006,7 +1013,7 @@ export function LinksSection({ providerId, active }: { providerId: string; activ
           title="تفعيل التسليم التلقائي؟"
           body={
             <>
-              بعد تأكيد دفع الزبون سيشتري المتجر «{confirm.productName}» من GamesDrop ويسلّمه تلقائيًا، بسعر لا يتجاوز{' '}
+              بعد تأكيد دفع الزبون سيشتري المتجر «{confirm.productName}» من {supplier} ويسلّمه تلقائيًا، بسعر لا يتجاوز{' '}
               {money(confirm.providerCost, confirm.providerCurrency)}. إذا ارتفع سعر المورّد أو بلغت حد الصرف اليومي يتحول الطلب
               إلى التسليم اليدوي.
             </>
@@ -1021,8 +1028,13 @@ export function LinksSection({ providerId, active }: { providerId: string; activ
   );
 }
 
-function LinkSheet({ providerId, onClose, onLinked }: { providerId: string; onClose: () => void; onLinked: () => void }) {
+function LinkSheet({ providerId, supplier, kinds, onClose, onLinked }: {
+  providerId: string; supplier: string; kinds?: CatalogKind[]; onClose: () => void; onLinked: () => void;
+}) {
   const [q, setQ] = useState('');
+  const [kind, setKind] = useState(kinds?.[0]?.value ?? '');
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
   const [offers, setOffers] = useState<CatalogOffer[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [offer, setOffer] = useState<CatalogOffer | null>(null);
@@ -1033,11 +1045,14 @@ function LinkSheet({ providerId, onClose, onLinked }: { providerId: string; onCl
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  async function search() {
+  async function search(nextPage = 1) {
     setSearching(true);
     setErr(null);
     try {
-      setOffers((await suppliers.catalog(providerId, q)).offers);
+      const res = await suppliers.catalog(providerId, q, nextPage, kind || undefined);
+      setOffers(res.offers);
+      setPage(nextPage);
+      setHasMore(res.hasMore === true);
     } catch (e) {
       setErr(errText(e));
     } finally {
@@ -1070,7 +1085,7 @@ function LinkSheet({ providerId, onClose, onLinked }: { providerId: string; onCl
   return (
     <Sheet
       wide
-      title="ربط منتج بعرض من GamesDrop"
+      title={`ربط منتج بعرض من ${supplier}`}
       subtitle="الربط لا يشتري شيئًا. التسليم يبقى يدويًا حتى تفعّله."
       onClose={onClose}
       footer={
@@ -1085,16 +1100,33 @@ function LinkSheet({ providerId, onClose, onLinked }: { providerId: string; onCl
     >
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
-          <p className="text-sm font-bold">1. ابحث عن العرض عند GamesDrop</p>
+          <p className="text-sm font-bold">1. ابحث عن العرض عند {supplier}</p>
+          {kinds && kinds.length > 1 && (
+            <div className="flex flex-wrap gap-2" role="group" aria-label="نوع المنتج عند المورّد">
+              {kinds.map((k) => (
+                <button
+                  key={k.value}
+                  onClick={() => {
+                    setKind(k.value);
+                    setOffers(null);
+                  }}
+                  aria-pressed={kind === k.value}
+                  className={`min-h-10 rounded-xl border px-3 text-sm font-bold ${kind === k.value ? 'border-teal bg-teal/10 text-teal' : 'border-line'}`}
+                >
+                  {k.label}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="flex gap-2">
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && search()}
+              onKeyDown={(e) => e.key === 'Enter' && search(1)}
               placeholder="PUBG، Free Fire، Steam…"
               className="min-h-11 min-w-0 flex-1 rounded-xl border border-line bg-transparent px-3"
             />
-            <button onClick={search} disabled={searching} className="min-h-11 rounded-xl bg-teal px-4 font-bold text-white">
+            <button onClick={() => search(1)} disabled={searching} className="min-h-11 rounded-xl bg-teal px-4 font-bold text-white">
               {searching ? '…' : 'بحث'}
             </button>
           </div>
@@ -1118,6 +1150,10 @@ function LinkSheet({ providerId, onClose, onLinked }: { providerId: string; onCl
                   <span className="flex flex-wrap items-center gap-1 text-sm">
                     <b dir="ltr">{money(o.price, o.currency)}</b>
                     {o.needsPlayerId && <Chip label="شحن مباشر برقم اللاعب" cls="bg-teal/10 text-teal" />}
+                    {o.needsServer && <Chip label="يحتاج الخادم" cls="bg-teal/10 text-teal" />}
+                    {!!o.requiredFields?.length && (
+                      <Chip label={`حقول المستلم: ${o.requiredFields.join('، ')}`} cls="bg-line/40" />
+                    )}
                     {!o.inStock && <Chip label="نفد" cls="bg-bad/10 text-bad" />}
                     {o.countryCompatibility === 'blocked' && <Chip label="لا يعمل في بلدك" cls="bg-bad/10 text-bad" />}
                     {o.linkedProductId && <Chip label="مربوط" cls="bg-ink-400/15 text-muted" />}
@@ -1126,6 +1162,17 @@ function LinkSheet({ providerId, onClose, onLinked }: { providerId: string; onCl
               </li>
             ))}
           </ul>
+          {offers && (page > 1 || hasMore) && (
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <button onClick={() => search(page - 1)} disabled={searching || page <= 1} className="min-h-10 rounded-xl border border-line px-3 font-bold disabled:opacity-50">
+                السابق
+              </button>
+              <span className="text-muted">صفحة {page}</span>
+              <button onClick={() => search(page + 1)} disabled={searching || !hasMore} className="min-h-10 rounded-xl border border-line px-3 font-bold disabled:opacity-50">
+                التالي
+              </button>
+            </div>
+          )}
         </div>
 
         {offer && (
@@ -1164,7 +1211,7 @@ function LinkSheet({ providerId, onClose, onLinked }: { providerId: string; onCl
           <div className="flex flex-col gap-2">
             <p className="text-sm font-bold">3. أقصى سعر تقبل أن تدفعه للمورّد</p>
             <NumberField
-              label={`بعملة GamesDrop (${offer.currency})`}
+              label={`بعملة ${supplier} (${offer.currency})`}
               value={cost}
               onChange={setCost}
               hint={`السعر الآن ${money(offer.price, offer.currency)}. إذا ارتفع فوق هذا الرقم لن يُشترى المنتج تلقائيًا.`}

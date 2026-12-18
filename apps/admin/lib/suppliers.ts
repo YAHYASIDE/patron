@@ -26,7 +26,7 @@ export type SupplierStatus = {
 };
 
 /** المورّدون الذين يُربطون من اللوحة. */
-export type SupplierCode = 'gamesdrop' | 'reloadly';
+export type SupplierCode = 'gamesdrop' | 'reloadly' | 'bulkepin';
 
 export type CatalogOffer = {
   sku: string;
@@ -39,6 +39,8 @@ export type CatalogOffer = {
   needsServer: boolean;
   region?: string;
   countryCompatibility?: string;
+  /** حقول المستلم المطلوبة بأسماء المورّد (Bulk Epin: player_id، server…). */
+  requiredFields?: string[];
   linkedProductId: string | null;
 };
 
@@ -215,6 +217,7 @@ export type CompareQuery = { search?: string; brand?: string; country?: string; 
 export const SUPPLIER_ABOUT: Record<string, string> = {
   gamesdrop: 'شحن الألعاب، بطاقات الهدايا، ومفاتيح ألعاب الحاسوب',
   reloadly: 'رصيد الهاتف للدول، وبطاقات الهدايا',
+  bulkepin: 'شحن الألعاب، بطاقات الهدايا، ومفاتيح الألعاب',
 };
 
 /** اسم الدولة بالعربية، أو «عالمي» لمنطقة واسعة. */
@@ -253,9 +256,11 @@ export const suppliers = {
   status: (id: string) => api.get<SupplierStatus>(`/admin/providers/${id}/status`),
   limits: (id: string, body: { dailyLimit?: number; lowBalanceAlert?: number; isActive?: boolean }) =>
     api.patch<SupplierStatus>(`/admin/providers/${id}/limits`, body),
-  catalog: (id: string, search: string, page = 1) =>
-    api.get<{ total: number; offers: CatalogOffer[] }>(
-      `/admin/providers/${id}/catalog?page=${page}${search.trim() ? `&search=${encodeURIComponent(search.trim())}` : ''}`,
+  catalog: (id: string, search: string, page = 1, category?: string) =>
+    api.get<{ total: number; hasMore?: boolean; offers: CatalogOffer[] }>(
+      `/admin/providers/${id}/catalog?page=${page}${search.trim() ? `&search=${encodeURIComponent(search.trim())}` : ''}${
+        category ? `&category=${encodeURIComponent(category)}` : ''
+      }`,
     ),
   draftBrands: (id: string) => api.get<DraftBrand[]>(`/admin/providers/${id}/draft-import/brands`),
   draftPreview: (id: string, brand: string) =>
