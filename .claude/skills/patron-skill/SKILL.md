@@ -377,8 +377,24 @@ second purchase. Test offer 999 proves the token without real stock.
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another
   supplier).
 
-**Known gap:** the older HTTP adapters (fazercards, foxreload) are unverified,
-mapped to game top-ups. There is **no CODE_POOL auto-dispenser** yet, so a
+**FazerCards (18 Dec 2026, rewritten from the official docs):** `FazerCardsAdapter`, base URL
+fixed in code `https://api.fzr.cards/api/v2` (`FAZERCARDS_API_URL`; the DB `baseUrl` is ignored,
+and `connect()` corrects the old seeded guess). Docs: https://reseller.fazercards.com/en/docs,
+OpenAPI https://api.fzr.cards/public/docs/openapi.json. Header `X-API-Key: fc_…`. Connect from
+«المورّدون» (`FazerCardsConnect`/`FazerCardsStatus` in `components/suppliers/FazerCards.tsx`),
+key only (no secret), never the MCP link. providerSku = `gc|tu|gk:<category>:<offer>`
+(URI-encoded; offer ids repeat across categories; `LinkProductDto` allows 200 chars).
+Purchase: read the category's offers (live `price_usd`, stock, min/max) → guards
+`price_above_cost`/`below_sale_price` → POST `/giftcards|topups|gamekeys/order` with header
+`Idempotency-Key` = our key (FazerCards returns the original order on a repeat). Timeout/5xx/409/2xx
+without `ord-` id → `unconfirmed:` PENDING, replayed with the same key. No lookup by our key exists,
+so every pre-POST refusal from the catalog is `retryable` (a replay must never close an item that may
+have been bought). `completed` needs `cards`/`keys` for codes; top-ups get a message; `failed`/`refund`
+= FAILED. Top-ups are one offer per order (qty > 1 refused). No test product (testOrder sends nothing);
+webhooks unused (poll). Price export reads the whole catalog live (`fazercards-export.ts`, 600 ms gap).
+Needs a paid monthly plan at FazerCards (Bronze/Silver/Gold, 5-day Gold trial).
+
+**Known gap:** the older HTTP adapter foxreload is unverified, mapped to game top-ups. There is **no CODE_POOL auto-dispenser** yet, so a
 CODE_POOL purchase currently ends unfulfilled (`no_provider`). This is a
 feature to build, not a bug to hide.
 
