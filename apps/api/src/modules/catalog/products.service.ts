@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { priceLockOf } from '../providers/price-follow';
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -8,6 +8,8 @@ import { CreateProductDto, QueryCatalogDto, UpdateProductDto } from './dto/catal
 import { toAuditJson } from '../../common/audit/audit.service';
 import { isUUID } from 'class-validator';
 import { availabilityMap } from './availability';
+import { forAvailability, OWNER_HIDDEN, visibleSql, visibleWhere } from './trial-mode';
+import { TrialModeService } from './trial-mode.service';
 
 /**
  * Strip the internal fields from a storefront payload.
@@ -56,7 +58,16 @@ export function publicMetadata(metadata: unknown): Record<string, unknown> | nul
 
 @Injectable()
 export class ProductsService {
-  constructor(private prisma: PrismaService, private pricing: PricingService) {}
+  constructor(
+    private prisma: PrismaService,
+    private pricing: PricingService,
+    // وضع التجربة (إظهار كل منتجات الموردين)؛ غيابه في الاختبارات = السلوك العادي
+    @Optional() private trial?: TrialModeService,
+  ) {}
+
+  private async trialOn(): Promise<boolean> {
+    return (await this.trial?.enabled()) ?? false;
+  }
 
   /**
    * علامات قسم كبير (بطاقات الدول الأخرى): بطاقة واحدة لكل علامة مع عدد بطاقاتها، المعروفة (لها صورة)
@@ -68,9 +79,10 @@ export class ProductsService {
     const match = words.length
       ? Prisma.sql`AND ${Prisma.join(words.map((w) => Prisma.sql`(p."nameAr" ILIKE ${w} OR p."nameEn" ILIKE ${w} OR p.metadata->'cardBrand'->>'ar' ILIKE ${w} OR p.metadata->'cardBrand'->>'en' ILIKE ${w})`), ' AND ')}`
       : Prisma.empty;
+    const visible = visibleSql(await this.trialOn());
     const from = Prisma.sql`
       FROM products p JOIN categories c ON c.id = p."categoryId"
-      WHERE c.slug = ${slug} AND p."deletedAt" IS NULL AND p."isActive" = true AND p.metadata ? 'cardBrand' ${match}`;
+      WHERE c.slug = ${slug} AND p."deletedAt" IS NULL AND ${visible} AND p.metadata ? 'cardBrand' ${match}`;
     const [rows, totals] = await Promise.all([
       this.prisma.$queryRaw<Array<{ key: string; nameAr: string; nameEn: string; imageUrl: string | null; count: number }>>`
         SELECT p.metadata->'cardBrand'->>'key' AS key, max(p.metadata->'cardBrand'->>'ar') AS "nameAr",
@@ -90,12 +102,13 @@ export class ProductsService {
    * وأوروبا وباقي العالم أولًا، ثم المناطق الأخرى، ثم الدول بأسمائها، مع عدد ما في كل منطقة.
    */
   async brandAreas(key: string, category = 'intl-cards') {
+    const visible = visibleSql(await this.trialOn());
     const rows = await this.prisma.$queryRaw<Array<{ code: string; nameAr: string; nameEn: string; count: number; brandAr: string; brandEn: string }>>`
       SELECT p.metadata->'area'->>'code' AS code, max(p.metadata->'area'->>'ar') AS "nameAr",
              max(p.metadata->'area'->>'en') AS "nameEn", count(*)::int AS count,
              max(p.metadata->'cardBrand'->>'ar') AS "brandAr", max(p.metadata->'cardBrand'->>'en') AS "brandEn"
       FROM products p JOIN categories c ON c.id = p."categoryId"
-      WHERE c.slug = ${category} AND p."deletedAt" IS NULL AND p."isActive" = true
+      WHERE c.slug = ${category} AND p."deletedAt" IS NULL AND ${visible}
         AND p.metadata->'cardBrand'->>'key' = ${key} AND p.metadata ? 'area'
       GROUP BY 1
       ORDER BY min((p.metadata->'area'->>'rank')::int), max(p.metadata->'area'->>'ar'), 1
@@ -112,10 +125,11 @@ export class ProductsService {
   async findAllPublic(query: QueryCatalogDto) {
     const currency = query.currency ?? this.pricing.baseCurrency;
     await this.pricing.assertSupported(currency);
+    const trial = await this.trialOn();
 
     const where: Prisma.ProductWhereInput = {
       deletedAt: null,
-      isActive: true,
+      ...visibleWhere(trial),
       ...(query.categoryId && { categoryId: query.categoryId }),
       ...(query.category && { category: { slug: query.category } }),
       ...(query.excludeCategory && { NOT: { category: { slug: { in: query.excludeCategory.split(',') } } } }),
@@ -151,7 +165,8 @@ export class ProductsService {
     // Previously each product triggered its own product fetch plus rate lookup:
     // 20 products meant ~41 queries to render one page.
     const ctx = await this.pricing.pricingContext(currency);
-    const stock = await availabilityMap(this.prisma, products);
+    // ما فتحه وضع التجربة يُحسب توفّره كمنتج ظاهر، إلا النافد عند المورّد فيبقى «غير متوفّر»
+    const stock = await availabilityMap(this.prisma, products.map((p) => forAvailability(p, trial)));
 
     const priced = await Promise.all(
       products.map(async (product) => {
@@ -174,8 +189,9 @@ export class ProductsService {
 
   async findOnePublic(idOrSku: string, currencyCode?: string) {
     const currency = currencyCode ?? this.pricing.baseCurrency;
+    const trial = await this.trialOn();
     const product = await this.prisma.product.findFirst({
-      where: { deletedAt: null, isActive: true, OR: [...(isUUID(idOrSku) ? [{ id: idOrSku }] : []), { sku: idOrSku }] },
+      where: { deletedAt: null, AND: [visibleWhere(trial)], OR: [...(isUUID(idOrSku) ? [{ id: idOrSku }] : []), { sku: idOrSku }] },
       include: {
         category: { select: { id: true, slug: true, nameAr: true, nameEn: true } },
         game: { select: { id: true, slug: true, nameAr: true, nameEn: true, inputSchema: true } },
@@ -184,7 +200,7 @@ export class ProductsService {
     if (!product) throw new NotFoundException('Product not found');
 
     const price = await this.pricing.priceProduct(product.id, currency);
-    const stock = await availabilityMap(this.prisma, [product]);
+    const stock = await availabilityMap(this.prisma, [forAvailability(product, trial)]);
 
     return {
       ...withoutCost(product),
@@ -404,9 +420,15 @@ export class ProductsService {
 }
 
 /** علامات تضعها الأنظمة وحدها (التجميد وإيقافاته): تعديل المنتج العادي لا يمحوها. */
-const INTERNAL_METADATA_KEYS = ['priceLocked', 'lockedStop', 'autoFrozen', 'keyPaused', 'keyPruned', 'priceJumpStop', 'airtimeHeld', 'airtimeStopped', 'airtimeGone'] as const;
-/** علامات «أوقفه نظام آليًا وسيعيده»: إن أظهر المالك المنتج أو أخفاه بيده تُمحى، فلا يعكس الفحص قراره لاحقًا. */
-const AUTO_STOP_KEYS = ['autoFrozen', 'lockedStop', 'keyPaused', 'priceJumpStop', 'airtimeHeld', 'airtimeStopped', 'airtimeGone'] as const;
+const INTERNAL_METADATA_KEYS = [
+  'priceLocked', 'lockedStop', 'autoFrozen', 'keyPaused', 'keyPruned', 'priceJumpStop', 'airtimeHeld', 'airtimeStopped', 'airtimeGone',
+  OWNER_HIDDEN, 'trialOnly',
+] as const;
+/**
+ * علامات «أوقفه نظام آليًا وسيعيده»: إن أظهر المالك المنتج أو أخفاه بيده تُمحى، فلا يعكس الفحص قراره لاحقًا.
+ * trialOnly (منتج أضافه وضع التجربة): إظهار المالك له بيده يجعله منتجًا عاديًا يبقى بعد إطفاء الوضع.
+ */
+const AUTO_STOP_KEYS = ['autoFrozen', 'lockedStop', 'keyPaused', 'priceJumpStop', 'airtimeHeld', 'airtimeStopped', 'airtimeGone', 'trialOnly'] as const;
 
 /**
  * بيانات المنتج بعد تعديل المالك: علامات الأنظمة محفوظة، إلا إن غيّر المالك الظهور بنفسه، فتُمحى علامات
@@ -419,11 +441,15 @@ export function ownerMetadata(
   const manualToggle = dto.isActive !== undefined && dto.isActive !== before.isActive;
   const kept = keepInternalMetadata(before.metadata, dto.metadata);
   if (!manualToggle) return kept;
-  const base = (kept ?? before.metadata ?? {}) as Record<string, unknown>;
-  if (typeof base !== 'object' || Array.isArray(base) || !AUTO_STOP_KEYS.some((k) => base[k] !== undefined)) return kept;
+  const raw = kept ?? before.metadata ?? {};
+  const base = (typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
   const out = { ...base };
   for (const k of AUTO_STOP_KEYS) delete out[k];
-  return out as Prisma.InputJsonValue;
+  // إخفاء المالك بيده يُعلَّم، فلا يُظهره وضع التجربة ولو بقيت عليه علامة آلية (مسودة مثلًا)؛ إظهاره يرفع العلامة
+  if (dto.isActive === false) out[OWNER_HIDDEN] = true;
+  else delete out[OWNER_HIDDEN];
+  const changed = Object.keys(out).length !== Object.keys(base).length || out[OWNER_HIDDEN] !== base[OWNER_HIDDEN];
+  return changed ? (out as Prisma.InputJsonValue) : kept;
 }
 
 export function keepInternalMetadata(before: Prisma.JsonValue, next: Record<string, unknown> | undefined): Prisma.InputJsonValue | undefined {

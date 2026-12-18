@@ -10,6 +10,8 @@ import { ZERO, sum } from '../../common/money/money';
 import { currencyNotOffered, servedMarkets } from '../markets/served-markets';
 import { CreateQuoteDto, CreateQuoteItemDto } from './dto/order.dto';
 import { SUPPLY_CHECK, SupplyCheck } from './supply-check';
+import { trialUnavailable, visibleWhere } from '../catalog/trial-mode';
+import { TrialModeService } from '../catalog/trial-mode.service';
 
 /** The shape `present()` reads; see the note on PresentableOrder. */
 interface PresentableQuote {
@@ -56,6 +58,8 @@ export class QuotesService {
     private reference: ReferenceService,
     // فحص أسعار المورّدين قبل قبول الطلب (SupplyCheckModule)؛ غيابه في الاختبارات = السلوك القديم
     @Optional() @Inject(SUPPLY_CHECK) private supply?: SupplyCheck,
+    // وضع التجربة: ما يظهر في المتجر يُشترى بالطريق العادي؛ غيابه = السلوك العادي
+    @Optional() private trial?: TrialModeService,
   ) {}
 
   async create(userId: string, dto: CreateQuoteDto, ip?: string) {
@@ -215,8 +219,9 @@ export class QuotesService {
   }
 
   private async priceItemOrThrow(item: CreateQuoteItemDto, currency: string) {
+    const trial = (await this.trial?.enabled()) ?? false;
     const product = await this.prisma.product.findFirst({
-      where: { id: item.productId, deletedAt: null, isActive: true },
+      where: { id: item.productId, deletedAt: null, ...visibleWhere(trial) },
       include: {
         game: true,
         providers: {
@@ -226,7 +231,8 @@ export class QuotesService {
         },
       },
     });
-    if (!product) {
+    // ما أظهره وضع التجربة وهو نافد عند المورّد أو بلغ سعر شرائه سعر بيعنا: يُعرض «غير متوفّر» ولا يُباع
+    if (!product || (!product.isActive && trialUnavailable(product.metadata))) {
       throw new BadRequestException({ message: `Product ${item.productId} is unavailable`, error: 'PRODUCT_UNAVAILABLE' });
     }
     const named = { productNameAr: product.nameAr };

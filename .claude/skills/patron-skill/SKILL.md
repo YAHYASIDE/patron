@@ -272,6 +272,26 @@ second purchase. Test offer 999 proves the token without real stock.
     owner-hidden products (inactive with none of our flags) are never shown; the lock row is not backed up;
   - store `/airtime` (`components/AirtimeSection.tsx`: country → operator → phone + amount), section `airtime`
     in `lib/bulk.ts`. Backups skip these products unless referenced.
+- Trial mode «وضع التجربة: إظهار كل منتجات الموردين» (owner, 18 Dec 2026: the shop is still in trial; show
+  everything the suppliers have). Setting `store.trial_show_all` `{enabled, at, by}` (migration
+  `20261218200000_store_trial_show_all` turned it ON; a missing row = OFF), admin switch `TrialModeCard` on
+  /settings, `GET|PUT /admin/store/trial-mode` (catalog.read / catalog.write, audited `store.trial_on|off`).
+  - READ-ONLY at the catalog: `catalog/trial-mode.ts` `visibleWhere`/`visibleSql` show `isActive` OR (inactive
+    with a system flag in `TRIAL_FLAGS` — airtimeHeld/Stopped/Gone, keyPaused, keyPruned, autoFrozen, lockedStop,
+    priceJumpStop, gamesdropDraft, trialOnly — and no `ownerHidden`). Jobs keep writing their flags; nothing is
+    rewritten, so OFF restores at once. Used by findAllPublic/findOnePublic/cardBrands/brandAreas and quotes.
+  - `UNAVAILABLE_FLAGS` (keyPaused, airtime gone/stopped, lockedStop, priceJumpStop) show greyed «غير متوفّر حاليًا»
+    and quotes refuse them (PRODUCT_UNAVAILABLE).
+  - `ownerMetadata`: the owner hiding by hand writes `ownerHidden: true` (showing clears it, and clears `trialOnly`);
+    clones of a flagged product get `ownerHidden`. A product inactive with no flag is treated as owner-hidden.
+  - Purchase guard (`ProviderEngine.balanceShortfall`, trial ON only): no supplier order whose providerCost × qty is
+    above the supplier balance (live read 5 s, else the health-check balance < 6 h, else refuse) → next supplier or
+    FAILED `balance_guard` for manual handling.
+  - Imports while ON: bulk sections lift the daily caps (`TRIAL_PER_RUN`, visible as usual), `TrialCatalogService`
+    (boot +25 min and on switch-on) runs all remaining GamesDrop import batches and adds Reloadly gift cards
+    (`trial-gift-cards.ts`, SKU `RLG-<productId>-<face>`, category intl-cards, MANUAL delivery, link inactive with
+    providerSku `gift:<id>:<face>`, `isActive=false` + `trialOnly`: visible only in trial; prepaid Visa/Mastercard,
+    payment/crypto/adult, non-USD accounts and sandbox are skipped). Summary in `store.trial_show_all.fill`.
 - Supplier pages (owner, 18 Dec 2026: «اعرض كل مورّد وحده وما عنده، وقارن الأسعار»), read only,
   `providers.read`, separate `SupplierBoardController` on `admin/providers` (ProvidersController untouched):
   `GET board` (cards from the DB only: stored balance/health, links, selling, today's spend/failures),

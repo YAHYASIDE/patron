@@ -11,6 +11,7 @@ import {
 } from './adapters/provider-adapter.interface';
 import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { ComparedQuote, LiveQuoteService } from './live-quote.service';
+import { TrialModeService } from '../catalog/trial-mode.service';
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
 const OPEN_PAID_STATUSES: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
@@ -18,6 +19,11 @@ const PAID_ORDER: Prisma.OrderWhereInput = {
   paidAt: { not: null },
   status: { in: OPEN_PAID_STATUSES },
 };
+
+/** أقصى انتظار لقراءة رصيد المورّد قبل الشراء في وضع التجربة. */
+const BALANCE_READ_MS = 5_000;
+/** عمر آخر رصيد محفوظ (فحص الصحة) يُقبل بدل القراءة الحية إن تعذّرت. */
+const STORED_BALANCE_MAX_AGE_MS = 6 * 3600_000;
 
 /** هامش يبقى بين ما دفعه الزبون في القطعة وما يُدفع للمورّد (سنت بعملة الأساس). */
 const SALE_MARGIN = new Prisma.Decimal('0.01');
@@ -60,6 +66,8 @@ export class ProviderEngine {
     private metrics: MetricsService,
     private tracing: TracingService,
     @Optional() private liveQuotes?: LiveQuoteService,
+    // وضع التجربة يُظهر ما حجبه رصيد المورّد، فيُفحص الرصيد قبل كل شراء ما دام مفعّلًا
+    @Optional() private trial?: TrialModeService,
   ) {}
 
   /**
@@ -151,6 +159,17 @@ export class ProviderEngine {
         const spent = await this.spentToday(candidate.providerId);
         if (spent + cap.maxUnitCost * item.quantity > dayCap) {
           lastError = `daily_limit: ${code} reached its daily limit (${dayCap})`;
+          previousProviderCode = code;
+          continue;
+        }
+      }
+
+      // وضع التجربة (طلب المالك، 18 ديسمبر 2026) يُظهر منتجات حجبها رصيد المورّد: لا يُرسل طلب شراء تتجاوز
+      // أقصى تكلفته رصيد المورّد الآن (أو آخر رصيد معروف). يذهب البند إلى المورّد التالي أو إلى المعالجة اليدوية.
+      if (!open && (await this.trial?.enabled())) {
+        const short = await this.balanceShortfall(candidate.provider, supplier, Number(candidate.providerCost) * item.quantity);
+        if (short) {
+          lastError = `balance_guard: ${code} ${short}`;
           previousProviderCode = code;
           continue;
         }
@@ -251,6 +270,40 @@ export class ProviderEngine {
   }
 
   // ─────────────── internals ───────────────
+
+  /**
+   * هل يكفي رصيد المورّد لشراء تكلفته `need` (بالدولار)؟ null = يكفي، وإلا السبب. يُقرأ الرصيد حيًا (5 ثوانٍ)،
+   * وإن تعذّر فآخر رصيد حفظه فحص الصحة خلال 6 ساعات؛ رصيد مجهول أو بعملة أخرى = لا شراء آلي.
+   */
+  private async balanceShortfall(
+    provider: { balance: Prisma.Decimal.Value; lastHealthCheckAt: Date | null } | undefined,
+    { adapter, creds }: Supplier,
+    need: number,
+  ): Promise<string | null> {
+    let live: { balance: number; currency: string } | null = null;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      live = await Promise.race([
+        adapter.getBalance(creds),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), BALANCE_READ_MS);
+        }),
+      ]);
+    } catch {
+      live = null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (live && Number.isFinite(Number(live.balance)) && String(live.currency).toUpperCase() === 'USD') {
+      return Number(live.balance) >= need ? null : `balance ${Number(live.balance)} USD is below ${need}`;
+    }
+    const fresh = !!provider?.lastHealthCheckAt && Date.now() - provider.lastHealthCheckAt.getTime() < STORED_BALANCE_MAX_AGE_MS;
+    if (!live && fresh) {
+      const stored = Number(provider!.balance);
+      return stored >= need ? null : `stored balance ${stored} is below ${need}`;
+    }
+    return live ? `balance in ${live.currency}, not USD` : 'balance unknown';
+  }
 
   /** سؤال المورّد بالمفتاح دون شراء؛ استثناء منه لا يثبت شيئًا فيبقى الطلب «غير مؤكد». */
   private async lookup({ adapter, creds, code }: Supplier, idempotencyKey: string): Promise<FulfilOutcome> {

@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { BulkPriceDto } from './admin-tools.dto';
+import { OWNER_HIDDEN, trialOpens } from '../catalog/trial-mode';
 
 /** SKUs are 3-40 characters (CreateProductDto); a copy must still pass the edit form. */
 const SKU_MAX = 40;
@@ -96,7 +97,10 @@ export class CatalogToolsService {
           // the owner delivers the copy the same way as the original
           selfDelivery: source.selfDelivery,
           sortOrder: source.sortOrder,
-          metadata: (source.metadata ?? undefined) as Prisma.InputJsonValue | undefined,
+          // النسخة مخفية بقرار المالك: لا يُظهرها وضع التجربة ولو نُسخت معها علامة آلية من الأصل
+          metadata: (trialOpens(source.metadata)
+            ? { ...(source.metadata as Prisma.JsonObject), [OWNER_HIDDEN]: true }
+            : (source.metadata ?? undefined)) as Prisma.InputJsonValue | undefined,
           etaMinutes: source.etaMinutes,
           categoryId: source.categoryId,
           gameId: source.gameId,
