@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useFetch } from '@/lib/hooks';
 import { num, money, moneyIn } from '@/lib/format';
-import type { AdminProduct } from '@/lib/api';
+import { isPriceLocked, lockedStopOf, type AdminProduct } from '@/lib/api';
 import BulkPrice from '@/components/BulkPrice';
 import QuickEdit from '@/components/QuickEdit';
 import { localListPrice, usePriceSetup } from '@/components/PriceFields';
@@ -357,6 +357,19 @@ function StatusChips({ p, out }: { p: Product; out: boolean }) {
       {p.isFeatured && (
         <span className="whitespace-nowrap rounded-full bg-gold/15 px-2.5 py-1 text-xs font-bold text-gold-deep">
           مميّز
+        </span>
+      )}
+      {isPriceLocked(p.metadata) && (
+        <span
+          title="الفحص اليومي لا يغيّر سعر بيعه، ويوقف بيعه إن بلغ سعر الشراء سعر البيع"
+          className="whitespace-nowrap rounded-full bg-teal/12 px-2.5 py-1 text-xs font-bold text-teal"
+        >
+          سعر مجمّد
+        </span>
+      )}
+      {!p.isActive && lockedStopOf(p.metadata) && (
+        <span className="whitespace-nowrap rounded-full bg-bad/12 px-2.5 py-1 text-xs font-bold text-bad">
+          توقف: سعر الشراء بلغ سعر البيع
         </span>
       )}
     </div>

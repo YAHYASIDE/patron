@@ -7,6 +7,7 @@ import { api, ApiError, NOT_READY } from '@/lib/api';
 import { useFetch } from '@/lib/hooks';
 import ProductForm, { type ProductInput } from '@/components/ProductForm';
 import CodeStock from '@/components/CodeStock';
+import PriceLock from '@/components/PriceLock';
 
 export default function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -108,6 +109,8 @@ export default function EditProductPage({ params }: { params: Promise<{ id: stri
       {list.loading && <p className="text-sm text-muted">جارٍ التحميل…</p>}
       {list.error && <p className="text-sm text-bad">{list.error}</p>}
       {!list.loading && !list.error && !product && <p className="text-sm text-muted">المنتج غير موجود.</p>}
+
+      {product?.id && <PriceLock productId={product.id} metadata={(product as { metadata?: unknown }).metadata} />}
 
       {product?.id && <CodeStock productId={product.id} />}
 
