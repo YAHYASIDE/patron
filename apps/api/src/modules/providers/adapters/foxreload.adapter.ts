@@ -98,27 +98,30 @@ export class FoxReloadAdapter extends BaseHttpAdapter implements ProviderAdapter
   }
 
   private toOutcome(res: FoxResponse): FulfilOutcome {
+    // الرمز والرقم التسلسلي أسرار: إلى نتائج الطلب المشفّرة فقط، لا إلى provider_calls
+    const { pin, serial, ...rest } = res;
+    const raw = { ...rest, hasPin: !!pin, hasSerial: !!serial };
     // 1 = success, 2 = in progress, anything else is a failure
     if (res.status_code === 1) {
       const results = [
-        ...(res.pin ? [{ resultType: 'code' as const, value: res.pin }] : []),
-        ...(res.serial ? [{ resultType: 'serial' as const, value: res.serial }] : []),
+        ...(pin ? [{ resultType: 'code' as const, value: pin }] : []),
+        ...(serial ? [{ resultType: 'serial' as const, value: serial }] : []),
       ];
       return {
         status: 'DELIVERED',
         providerRef: res.txn_id,
         results: results.length ? results : [{ resultType: 'receipt', value: res.txn_id }],
-        raw: res,
+        raw,
       };
     }
-    if (res.status_code === 2) return { status: 'PENDING', providerRef: res.txn_id, raw: res };
+    if (res.status_code === 2) return { status: 'PENDING', providerRef: res.txn_id, raw };
 
     return {
       status: 'FAILED',
       errorCode: String(res.status_code),
       errorMessage: res.status_message ?? 'Transaction failed',
       retryable: res.status_code === 3, // 3 = provider temporarily unavailable
-      raw: res,
+      raw,
     };
   }
 }
