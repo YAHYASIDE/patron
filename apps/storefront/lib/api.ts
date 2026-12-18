@@ -30,6 +30,9 @@ import { withRef } from './ref-store';
  * once keeps every card, cart line and brand title in the visitor's language.
  */
 export type CardBrand = { key: string; nameAr: string; nameEn: string; imageUrl: string | null; count: number };
+/** منطقة تفعيل: GLOBAL، EU، ROW، أو رمز دولة (يُعرض بعلمها). */
+export type Area = { code: string; nameAr: string; nameEn: string; count: number };
+export type BrandAreas = { key: string; nameAr: string | null; nameEn: string | null; areas: Area[] };
 
 function localizeProduct(p: Product): Product {
   if (getLang() === 'ar') return p;
@@ -364,6 +367,8 @@ export const catalog = {
       excludeCategory?: string;
       /** علامة بطاقة في قسم البطاقات (كل بطاقات أديداس مثلًا). */
       brand?: string;
+      /** منطقة تفعيل واحدة من العلامة (GLOBAL، EU، AU…). */
+      area?: string;
     } = {},
   ) {
     return request<Paginated<Product>>(`/catalog/products${qs(params)}`).then((r) => ({
@@ -377,6 +382,14 @@ export const catalog = {
       ...r,
       data: r.data.map((b) => (getLang() === 'ar' ? b : { ...b, nameAr: b.nameEn || b.nameAr })),
     }));
+  },
+  /** مناطق علامة واحدة: العالمي وأوروبا أولًا ثم الدول، مع عدد ما في كل منطقة. */
+  brandAreas(category: string, key: string) {
+    return request<BrandAreas>(`/catalog/card-brands/${encodeURIComponent(key)}/areas${qs({ category })}`).then((r) =>
+      getLang() === 'ar'
+        ? r
+        : { ...r, nameAr: r.nameEn || r.nameAr, areas: r.areas.map((a) => ({ ...a, nameAr: a.nameEn || a.nameAr })) },
+    );
   },
   product(idOrSku: string, currency?: string) {
     return request<Product>(`/catalog/products/${encodeURIComponent(idOrSku)}${qs({ currency })}`).then(localizeProduct);

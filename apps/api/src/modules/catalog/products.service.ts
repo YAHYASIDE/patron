@@ -56,6 +56,29 @@ export class ProductsService {
     return { data: rows, meta: { page: query.page, limit: query.limit, total, pages: Math.ceil(total / query.limit) } };
   }
 
+  /**
+   * مناطق علامة واحدة (طلب المالك: «في الأعلى العالمي وأوروبا، وتحتها كل دولة بعلمها»): العالمي
+   * وأوروبا وباقي العالم أولًا، ثم المناطق الأخرى، ثم الدول بأسمائها، مع عدد ما في كل منطقة.
+   */
+  async brandAreas(key: string, category = 'intl-cards') {
+    const rows = await this.prisma.$queryRaw<Array<{ code: string; nameAr: string; nameEn: string; count: number; brandAr: string; brandEn: string }>>`
+      SELECT p.metadata->'area'->>'code' AS code, max(p.metadata->'area'->>'ar') AS "nameAr",
+             max(p.metadata->'area'->>'en') AS "nameEn", count(*)::int AS count,
+             max(p.metadata->'cardBrand'->>'ar') AS "brandAr", max(p.metadata->'cardBrand'->>'en') AS "brandEn"
+      FROM products p JOIN categories c ON c.id = p."categoryId"
+      WHERE c.slug = ${category} AND p."deletedAt" IS NULL AND p."isActive" = true
+        AND p.metadata->'cardBrand'->>'key' = ${key} AND p.metadata ? 'area'
+      GROUP BY 1
+      ORDER BY min((p.metadata->'area'->>'rank')::int), max(p.metadata->'area'->>'ar'), 1
+      LIMIT 300`;
+    return {
+      key,
+      nameAr: rows[0]?.brandAr ?? null,
+      nameEn: rows[0]?.brandEn ?? null,
+      areas: rows.map(({ code, nameAr, nameEn, count }) => ({ code, nameAr, nameEn, count })),
+    };
+  }
+
   /** Storefront listing — every product priced in the requested currency. */
   async findAllPublic(query: QueryCatalogDto) {
     const currency = query.currency ?? this.pricing.baseCurrency;
@@ -67,12 +90,17 @@ export class ProductsService {
       ...(query.categoryId && { categoryId: query.categoryId }),
       ...(query.category && { category: { slug: query.category } }),
       ...(query.excludeCategory && { NOT: { category: { slug: { in: query.excludeCategory.split(',') } } } }),
-      ...(query.brand && { metadata: { path: ['cardBrand', 'key'], equals: query.brand } }),
       ...(query.gameId && { gameId: query.gameId }),
       ...(query.type && { type: query.type }),
       ...(query.isFeatured !== undefined && { isFeatured: query.isFeatured }),
-      ...(query.search && searchWords(query.search)),
     };
+    // العلامة والمنطقة والبحث كلها شروط AND: تُجمع في مصفوفة واحدة كي لا يمحو أحدها الآخر
+    const and: Prisma.ProductWhereInput[] = [
+      ...(query.brand ? [{ metadata: { path: ['cardBrand', 'key'], equals: query.brand } }] : []),
+      ...(query.area ? [{ metadata: { path: ['area', 'code'], equals: query.area } }] : []),
+      ...(query.search ? (searchWords(query.search).AND as Prisma.ProductWhereInput[]) : []),
+    ];
+    if (and.length) where.AND = and;
 
     const [products, total] = await this.prisma.$transaction([
       this.prisma.product.findMany({

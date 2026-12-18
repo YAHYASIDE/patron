@@ -110,6 +110,8 @@ export class QueryCatalogDto extends PaginationDto {
   @IsOptional() @IsString() @Matches(/^[a-z0-9-]{1,60}(,[a-z0-9-]{1,60}){0,5}$/) excludeCategory?: string;
   /** علامة البطاقة (metadata.cardBrand.key) في قسم البطاقات: كل فئات أديداس ودولها مثلًا. */
   @IsOptional() @IsString() @Matches(/^[a-z0-9-]{1,80}$/) brand?: string;
+  /** منطقة التفعيل (metadata.area.code): GLOBAL، EU، ROW، أو رمز دولة مثل AU. */
+  @IsOptional() @IsString() @Matches(/^[A-Z0-9-]{2,30}$/) area?: string;
   @IsOptional() @IsUUID() gameId?: string;
   @IsOptional() @IsEnum(ProductType) type?: ProductType;
   @IsOptional() @Type(() => Boolean) @IsBoolean() isActive?: boolean;
