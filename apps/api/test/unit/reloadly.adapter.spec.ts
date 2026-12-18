@@ -192,6 +192,40 @@ describe('ReloadlyAdapter', () => {
         expect(out).toMatchObject({ status: 'DELIVERED', providerRef: '9001', results: expect.arrayContaining([{ resultType: 'code', value: 'PIN-55' }]) });
       });
 
+      it('رمز PIN نجح بلا رمز في الرد: لا تسليم بإيصال وحده، بل «قيد الانتظار» بمرجع pin: ولا شراء ثانٍ', async () => {
+        const fn = mockApi(pinRoutes([resp({ transactionId: 9002, status: 'SUCCESSFUL', pinDetail: null })]));
+        await expect(adapter.fulfil(pinReq(), creds())).resolves.toMatchObject({
+          status: 'PENDING', providerRef: 'pin:9002', raw: expect.objectContaining({ note: 'pin_without_code' }),
+        });
+        expect(callsTo(fn, `${API}/topups`)).toHaveLength(1);
+        // قيد المعالجة: المرجع معلَّم كذلك
+        mockApi(pinRoutes([resp({ transactionId: 9003, status: 'PROCESSING' })]));
+        await expect(adapter.fulfil(pinReq(), creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'pin:9003' });
+      });
+
+      it('السؤال عن عملية pin: يسلّم فقط حين يظهر الرمز', async () => {
+        mockApi({ [AUTH]: [token()], [`${API}/topups/9002/status`]: [resp({ status: 'SUCCESSFUL', transaction: { transactionId: 9002 } })] });
+        await expect(adapter.checkStatus('pin:9002', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'pin:9002' });
+        mockApi({
+          [AUTH]: [token()],
+          [`${API}/topups/9002/status`]: [resp({ status: 'SUCCESSFUL', transaction: { transactionId: 9002, pinDetail: { code: 'P-1' } } })],
+        });
+        await expect(adapter.checkStatus('pin:9002', creds())).resolves.toMatchObject({
+          status: 'DELIVERED', providerRef: '9002', results: expect.arrayContaining([{ resultType: 'code', value: 'P-1' }]),
+        });
+      });
+
+      it('عملية وُجدت بالبحث بعد مهلة، نجحت بلا رمز: يُسأل عن مشغّلها؛ مشغّل PIN لا يُسلَّم، وغيره يُسلَّم بالإيصال', async () => {
+        const status = (operatorId: number) => resp({ status: 'SUCCESSFUL', transaction: { transactionId: 77, operatorId } });
+        mockApi({ [AUTH]: [token()], [`${API}/topups/77/status`]: [status(502)], [`${API}/operators/502`]: [resp(lebara())] });
+        await expect(adapter.checkStatus('77', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'pin:77' });
+        mockApi({ [AUTH]: [token()], [`${API}/topups/77/status`]: [status(503)], [`${API}/operators/503`]: [resp(lebara({ operatorId: 503, pin: false }))] });
+        await expect(adapter.checkStatus('77', creds())).resolves.toMatchObject({ status: 'DELIVERED', providerRef: '77' });
+        // تعذّرت قراءة المشغّل: يبقى قيد الانتظار
+        mockApi({ [AUTH]: [token()], [`${API}/topups/77/status`]: [status(504)], [`${API}/operators/504`]: [timeout()] });
+        await expect(adapter.checkStatus('77', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: '77' });
+      });
+
       it('قيمة بالدولار مع رقم: يُرسل الرقم المحلي كالعادة', async () => {
         const fn = mockApi(pinRoutes([resp({ transactionId: 1, status: 'SUCCESSFUL' })], lebara({ pin: false })));
         await adapter.fulfil(pinReq({ inputs: { phone: '+33612345678' } }), creds());
@@ -224,7 +258,7 @@ describe('ReloadlyAdapter', () => {
       it('مدى بالدولار: القيمة داخل minAmount/maxAmount فقط', async () => {
         const range = lebara({ denominationType: 'RANGE', minAmount: 5, maxAmount: 15, fixedAmounts: [] });
         const fn = mockApi(pinRoutes([resp({ transactionId: 2, status: 'SUCCESSFUL' })], range));
-        await expect(adapter.fulfil(pinReq({ providerSku: '502:usd:12', maxUnitCost: 12.4, saleCeiling: 13 }), creds())).resolves.toMatchObject({ status: 'DELIVERED' });
+        await expect(adapter.fulfil(pinReq({ providerSku: '502:usd:12', maxUnitCost: 12.4, saleCeiling: 13 }), creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'pin:2' });
         await expect(adapter.fulfil(pinReq({ providerSku: '502:usd:16', maxUnitCost: 17, saleCeiling: 18 }), creds())).resolves.toMatchObject({ errorCode: 'bad_amount' });
         expect(callsTo(fn, `${API}/topups`)).toHaveLength(1);
       });

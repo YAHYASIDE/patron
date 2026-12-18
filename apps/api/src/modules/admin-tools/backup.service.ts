@@ -68,6 +68,8 @@ export const RESTORABLE_VERSIONS = [2, 3, 4];
  */
 const SECRET_SETTING = /secret|password|token|api[_-]?key|private|^backup\.gdrive\./i;
 export const isSecretSetting = (key: string) => SECRET_SETTING.test(key);
+/** صفوف عمل مؤقتة (أقفال) لا معنى لها في نسخة: استعادتها كانت ستُوقف المزامنة حتى تنتهي مهلتها. */
+const TRANSIENT_SETTINGS = new Set(['supplier.intl_airtime.lock']);
 
 /** صفوف الصفحة الواحدة عند التصدير: هذا أقصى ما يُحمَّل من جدول في الذاكرة في وقت واحد. */
 export const EXPORT_PAGE_SIZE = 500;
@@ -187,7 +189,7 @@ const TABLES: TableSpec[] = [
   { model: 'discoveryDecision' },
   { model: 'agentRun' },
   // الإعدادات السرية لا تخرج (تُصفّى هنا، لذا يُقرأ الجدول كاملًا: هو صغير)
-  { model: 'systemSetting', whole: { orderBy: { key: 'asc' } }, keep: (row) => !isSecretSetting(String(row.key)) },
+  { model: 'systemSetting', whole: { orderBy: { key: 'asc' } }, keep: (row) => !isSecretSetting(String(row.key)) && !TRANSIENT_SETTINGS.has(String(row.key)) },
 ];
 
 /**

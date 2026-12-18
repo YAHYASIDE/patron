@@ -446,9 +446,18 @@ export type GateState =
 
 /** أسباب الحجب (metadata.airtimeHeld.reason). */
 export const SECTION_HOLD_REASONS = ['no_provider', 'unhealthy', 'low_balance', 'balance_unknown'] as const;
-/** القطعة أغلى من رصيد Reloadly الحالي: تُحجب وحدها وتعود حين يكفي الرصيد. */
+/** القطعة أغلى من نصيبها من رصيد Reloadly الحالي: تُحجب وحدها وتعود حين يكفي الرصيد. */
 export const COST_HOLD = 'cost_above_balance';
-/** رموز PIN تُحجب حتى يُسلَّم أول رمز فعلًا (لم نجرّب ردّ Reloadly للرموز بعد). */
+/**
+ * أقصى نصيب لقطعة واحدة من الرصيد: نصفه، فتبقى سعة لطلبات متزامنة بين فحصين للبوابة (كل نصف ساعة).
+ */
+export const BALANCE_SHARE = 0.5;
+/** هل تتجاوز أقصى تكلفة شراء القطعة نصيبها من الرصيد؟ */
+export const overBalance = (maxCost: number, balance: number) => maxCost > balance * BALANCE_SHARE;
+/**
+ * رموز PIN تُحجب حتى يُسلَّم أول رمز فعلًا من Reloadly (بند سلّمه المحرّك ونتيجته من نوع code، لا تسليم يدوي
+ * ولا إيصال وحده)، لأن ردّ Reloadly للرموز لم يُجرَّب بعد.
+ */
 export const PIN_HOLD = 'pin_unverified';
 
 /** علامات التوقف التي يضعها النظام: منتج عليه إحداها لا يظهر، ومنتج بلا أي منها يظهر حين تُرفع آخرها. */
@@ -475,5 +484,5 @@ export function airtimeGate(
  */
 export function productHold(p: { maxCost: number; held: string | null }, balance: number, pinVerified: boolean): string | null {
   if (p.held === PIN_HOLD && !pinVerified) return PIN_HOLD;
-  return p.maxCost > balance ? COST_HOLD : null;
+  return overBalance(p.maxCost, balance) ? COST_HOLD : null;
 }

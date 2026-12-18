@@ -162,11 +162,14 @@ describe('رصيد الهاتف للدول: بوابة الظهور', () => {
 });
 
 describe('رصيد الهاتف للدول: الحجب لكل منتج والبوابة مفتوحة', () => {
-  it('يُحجب ما تتجاوز أقصى تكلفة شرائه الرصيد، ويعود حين يكفي', () => {
+  it('يُحجب ما تتجاوز أقصى تكلفة شرائه نصف الرصيد (سعة لطلبات متزامنة)، ويعود حين يكفي', () => {
     expect(productHold({ maxCost: 206, held: null }, 15, true)).toBe(COST_HOLD);
-    expect(productHold({ maxCost: 206, held: COST_HOLD }, 300, true)).toBeNull();
-    expect(productHold({ maxCost: 5, held: null }, 15, true)).toBeNull();
+    expect(productHold({ maxCost: 8, held: null }, 15, true)).toBe(COST_HOLD);
+    expect(productHold({ maxCost: 7.5, held: null }, 15, true)).toBeNull();
+    expect(productHold({ maxCost: 206, held: COST_HOLD }, 300, true)).toBe(COST_HOLD);
+    expect(productHold({ maxCost: 206, held: COST_HOLD }, 500, true)).toBeNull();
   });
+
   it('رمز PIN محجوب حتى أول تسليم ناجح لرمز', () => {
     expect(productHold({ maxCost: 5, held: PIN_HOLD }, 100, false)).toBe(PIN_HOLD);
     expect(productHold({ maxCost: 5, held: PIN_HOLD }, 100, true)).toBeNull();

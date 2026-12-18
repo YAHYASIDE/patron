@@ -242,9 +242,11 @@ second purchase. Test offer 999 proves the token without real stock.
     from the remaining STOP_FLAGS; sync and gate share a lease row `supplier.intl_airtime.lock` (60 min stale);
   - gate `intl-airtime-gate` every 30 min: visible only when Reloadly is active, healthy and balance ≥ 10 USD,
     else `metadata.airtimeHeld` + ONE notice (`supplier.intl_airtime.held_notice`); when open, a product whose
-    providerCost > balance stays held (`cost_above_balance`); PIN products are created held (`pin_unverified`)
-    until one PIN order item is DELIVERED (the owner can show one PIN product by hand to test it); owner-hidden
-    products (inactive with none of our flags) are never shown;
+    providerCost > 50% of the balance stays held (`cost_above_balance`); PIN products are created held
+    (`pin_unverified`) until one PIN item was DELIVERED by Reloadly with a `code` result whose providerRef is a
+    Reloadly transaction id (manual/stock/receipt-only do not count; the owner can show one PIN product by hand to
+    test it); the adapter never marks a PIN top-up DELIVERED without a code (PENDING `pin:<id>`, polled, no rebuy);
+    owner-hidden products (inactive with none of our flags) are never shown; the lock row is not backed up;
   - store `/airtime` (`components/AirtimeSection.tsx`: country → operator → phone + amount), section `airtime`
     in `lib/bulk.ts`. Backups skip these products unless referenced.
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,

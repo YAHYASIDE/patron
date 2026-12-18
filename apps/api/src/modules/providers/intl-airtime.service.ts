@@ -14,7 +14,8 @@ import { currencyStepsOf, usdRatesOf } from './price-context';
 import { PRICE_WATCH_KEY, readSettings } from './price-watch';
 import {
   AIRTIME_CATEGORY, AIRTIME_GAME_PREFIX, AIRTIME_SKU_PREFIX, airtimeGate, callingCodes, COST_HOLD, countryName, currentCost,
-  effectiveCost, EXCLUDED_COUNTRIES, MIN_BALANCE_USD, phoneSchema, PIN_HOLD, planOperator, SECTION_HOLD_REASONS, STOP_FLAGS,
+  BALANCE_SHARE, effectiveCost, EXCLUDED_COUNTRIES, MIN_BALANCE_USD, overBalance, phoneSchema, PIN_HOLD, planOperator,
+  SECTION_HOLD_REASONS, STOP_FLAGS,
   type AirtimeOffer, type AirtimeOperator, type GateState,
 } from './intl-airtime';
 
@@ -170,7 +171,7 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
     const { provider, adapter, creds } = r;
     const at = new Date().toISOString();
     const state = await this.gateState(r);
-    const pinVerified = await this.pinVerified();
+    const pinVerified = await this.pinVerified(provider.id);
     const category = await this.prisma.category.upsert({
       where: { slug: AIRTIME_CATEGORY.slug }, create: AIRTIME_CATEGORY, update: {}, select: { id: true },
     });
@@ -294,7 +295,7 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
       if (o.kind === 'pin' && !pinVerified) return PIN_HOLD;
       if (state.open === null) return 'balance_unknown';
       if (state.open === false) return state.reason;
-      return o.maxCost > state.balance ? COST_HOLD : null;
+      return overBalance(o.maxCost, state.balance) ? COST_HOLD : null;
     };
     let created = 0;
     for (let i = 0; i < fresh.length; i += CHUNK) {
@@ -363,7 +364,8 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
     const ctx: FollowContext = { rates, steps, minMarginPercent };
 
     const raises: Raise[] = [];
-    const costs: Array<{ productId: string; cost: number }> = [];
+    // locked: القرار حُسب والسعر مجمّد؛ لا تُكتب تكلفته إلا إن بقي مجمّدًا (فكّ التجميد أثناء المزامنة لا يبتلع الرفع)
+    const costs: Array<{ productId: string; cost: number; locked: boolean }> = [];
     const limits: Array<{ productId: string; providerCost: number }> = [];
     const stops: Array<{ productId: string; key: 'lockedStop' | 'priceJumpStop'; info: Record<string, unknown>; cost: number | null }> = [];
     const resumes: string[] = [];
@@ -392,6 +394,11 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
       }, cost, ctx);
       if (d.action === 'raise') {
         raises.push({ productId: p.id, from: Number(p.sellPrice), sellPrice: d.sellPrice, cost, fixed: d.fixed, limit: d.newProviderCost });
+        // فكّ المالك التجميد عن منتج أوقفه التجميد: يعود للبيع في التشغيل نفسه بالسعر المرفوع
+        if (d.reactivate && hasMetaKey(p.metadata, 'lockedStop')) {
+          counts.resumed++;
+          resumes.push(p.id);
+        }
         continue;
       }
       if (d.action === 'jump_stop') {
@@ -408,14 +415,23 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
         counts.resumed++;
         resumes.push(p.id);
       }
-      if (lastCost === null || Math.abs(cost - lastCost) > 1e-9) costs.push({ productId: p.id, cost });
+      if (lastCost === null || Math.abs(cost - lastCost) > 1e-9) costs.push({ productId: p.id, cost, locked: !!priceLockOf(p.metadata) });
       if (d.newProviderCost !== null) limits.push({ productId: p.id, providerCost: d.newProviderCost });
     }
 
-    counts.raised += await this.writePrices(providerId, raises);
+    const written = await this.writePrices(providerId, raises);
+    counts.raised += written.size;
+    // ما تخطّت الحراسةُ رفعَه لا يعود للبيع الآن: يُعاد في التشغيل التالي
+    const skipped = new Set(raises.filter((r) => !written.has(r.productId)).map((r) => r.productId));
+    for (let i = resumes.length - 1; i >= 0; i--) {
+      if (skipped.has(resumes[i])) {
+        resumes.splice(i, 1);
+        counts.resumed--;
+      }
+    }
     for (const s of stops) {
       await this.setFlag([s.productId], s.key, s.info, s.key === 'lockedStop' ? 'locked' : 'any');
-      if (s.cost !== null) await this.writeCosts([{ productId: s.productId, cost: s.cost }]);
+      if (s.cost !== null) await this.writeCosts([{ productId: s.productId, cost: s.cost, locked: false }]);
     }
     await this.clearFlag(resumes, 'lockedStop');
     counts.gone += await this.setFlag(gone, 'airtimeGone', { reason: 'not_offered', at }, 'ours');
@@ -428,13 +444,13 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
    * رفع الأسعار: لكل دفعة معاملة واحدة تكتب سعر البيع والتكلفة الجديدة معًا، ثم الأسعار الثابتة وحدّ الشراء
    * للصفوف التي كُتبت فقط. لا يُرفع منتج حُذف أو جُمّد سعره أو تغيّر سعره منذ القراءة، ولا سعر ثابت تغيّر
    * أو أُوقف. انقطاعٌ في الوسط لا يترك سعرًا مرفوعًا مع تكلفة قديمة، فلا يتضاعف الرفع في التشغيل التالي.
-   * يعيد عدد ما رُفع فعلًا.
+   * يعيد معرّفات ما رُفع فعلًا.
    */
-  private async writePrices(providerId: string, raises: Raise[]): Promise<number> {
-    let done = 0;
+  private async writePrices(providerId: string, raises: Raise[]): Promise<Set<string>> {
+    const done = new Set<string>();
     for (let i = 0; i < raises.length; i += CHUNK) {
       const chunk = raises.slice(i, i + CHUNK);
-      done += await this.prisma.$transaction(async (tx) => {
+      const ok = await this.prisma.$transaction(async (tx) => {
         const rows = await tx.$queryRaw<Array<{ id: string }>>`
           UPDATE products p SET "sellPrice" = v.sell, "costPrice" = v.cost, "updatedAt" = now()
           FROM unnest(
@@ -459,20 +475,22 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
             FROM unnest(${limits.map((r) => r.productId)}::uuid[], ${limits.map((r) => r.limit!)}::numeric[]) AS v(id, cost)
             WHERE pp."productId" = v.id AND pp."providerId" = ${providerId}::uuid AND pp."providerCost" < v.cost`;
         }
-        return ok.size;
+        return ok;
       }, { timeout: 120_000 });
+      for (const id of ok) done.add(id);
     }
     return done;
   }
 
   /** آخر تكلفة لما لم يُرفع سعره (قيمة مطلقة: إعادتها لا تضاعف شيئًا). */
-  private async writeCosts(costs: Array<{ productId: string; cost: number }>) {
+  private async writeCosts(costs: Array<{ productId: string; cost: number; locked: boolean }>) {
     for (let i = 0; i < costs.length; i += CHUNK) {
       const c = costs.slice(i, i + CHUNK);
       await this.prisma.$executeRaw`
         UPDATE products p SET "costPrice" = v.cost, "updatedAt" = now()
-        FROM unnest(${c.map((r) => r.productId)}::uuid[], ${c.map((r) => r.cost)}::numeric[]) AS v(id, cost)
-        WHERE p.id = v.id AND p."deletedAt" IS NULL`;
+        FROM unnest(${c.map((r) => r.productId)}::uuid[], ${c.map((r) => r.cost)}::numeric[], ${c.map((r) => r.locked)}::boolean[]) AS v(id, cost, locked)
+        WHERE p.id = v.id AND p."deletedAt" IS NULL
+          AND (NOT v.locked OR COALESCE(p.metadata, '{}'::jsonb) ? 'priceLocked')`;
     }
   }
 
@@ -539,12 +557,20 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
         AND split_part(pp."providerSku", ':', 1)::int <> ALL(${ids}::int[])`;
   }
 
-  /** هل سُلّم رمز PIN واحد على الأقل من هذا القسم فعلًا؟ (ردّ Reloadly للرموز لم يُجرَّب قبل ذلك). */
-  private async pinVerified(): Promise<boolean> {
+  /**
+   * هل سلّم Reloadly رمز PIN واحدًا على الأقل من هذا القسم فعلًا؟ بند مسلَّم عبر Reloadly ونتيجته رمز (code)
+   * مرجعها رقم عملية Reloadly — لا تسليم يدوي (مرجعه manual) ولا من المخزون (stock:) ولا إيصال وحده.
+   */
+  private async pinVerified(providerId: string): Promise<boolean> {
     const rows = await this.prisma.$queryRaw<Array<{ ok: boolean }>>`
       SELECT EXISTS (
         SELECT 1 FROM order_items oi JOIN products p ON p.id = oi."productId" JOIN categories c ON c.id = p."categoryId"
         WHERE c.slug = ${AIRTIME_CATEGORY.slug} AND p.metadata->>'kind' = 'pin' AND oi.status = 'DELIVERED'
+          AND oi."fulfilledByProviderId" = ${providerId}::uuid
+          AND EXISTS (
+            SELECT 1 FROM order_results r
+            WHERE r."orderItemId" = oi.id AND r."resultType" = 'code' AND r."providerRef" ~ '^[0-9]+$'
+          )
       ) AS ok`;
     return !!rows[0]?.ok;
   }
@@ -552,8 +578,8 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
   /**
    * يطبّق البوابة على كل القسم، بالصف الحالي في SQL:
    * - مغلقة: كل ظاهر يُحجب بسبب القسم، وتنبيه واحد للمالك؛
-   * - مفتوحة: يُرفع الحجب عمّا تكفي تكلفته الرصيد (ورموز PIN بعد التحقق)، ويُحجب كل ظاهر تتجاوز تكلفته
-   *   الرصيد. يظهر المرفوع عنه الحجب فقط إن لم تبقَ عليه علامة توقف أخرى؛
+   * - مفتوحة: يُرفع الحجب عمّا لا تتجاوز تكلفته نصف الرصيد (ورموز PIN بعد التحقق)، ويُحجب كل ظاهر تتجاوز
+   *   تكلفته نصف الرصيد (سعة لطلبات متزامنة). يظهر المرفوع عنه الحجب فقط إن لم تبقَ عليه علامة توقف أخرى؛
    * - مجهولة (الرصيد لم يُقرأ): لا شيء.
    * يعيد عدد المنتجات التي تغيّرت.
    */
@@ -570,7 +596,10 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
       return n;
     }
     const balance = state.balance;
-    const pinOk = await this.pinVerified();
+    const provider = await this.prisma.provider.findFirst({ where: { code: 'reloadly' }, select: { id: true } });
+    const pinOk = provider ? await this.pinVerified(provider.id) : false;
+    // نصيب القطعة الواحدة من الرصيد (BALANCE_SHARE)
+    const share = Math.round(balance * BALANCE_SHARE * 10_000) / 10_000;
     // أقصى ما قد يُدفع في القطعة: حدّ الشراء عند Reloadly
     const maxCost = Prisma.sql`(SELECT max(pp."providerCost") FROM product_providers pp WHERE pp."productId" = p.id)`;
     const reasons: string[] = [...SECTION_HOLD_REASONS, COST_HOLD, ...(pinOk ? [PIN_HOLD] : [])];
@@ -579,12 +608,12 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
       UPDATE products p SET metadata = p.metadata - 'airtimeHeld',
         "isActive" = NOT ((p.metadata - 'airtimeHeld') ?| ${STOP_SQL}), "updatedAt" = now()
       WHERE ${cat} AND p.metadata ? 'airtimeHeld' AND p.metadata->'airtimeHeld'->>'reason' = ANY(${releasable})
-        AND COALESCE(${maxCost}, 0) <= ${balance}::numeric`;
+        AND COALESCE(${maxCost}, 0) <= ${share}::numeric`;
     const costHeld = JSON.stringify({ reason: COST_HOLD, at: new Date().toISOString(), balance });
     const held = await this.prisma.$executeRaw`
       UPDATE products p SET "isActive" = false,
         metadata = COALESCE(p.metadata, '{}'::jsonb) || jsonb_build_object('airtimeHeld', ${costHeld}::jsonb), "updatedAt" = now()
-      WHERE ${cat} AND p."isActive" = true AND COALESCE(${maxCost}, 0) > ${balance}::numeric`;
+      WHERE ${cat} AND p."isActive" = true AND COALESCE(${maxCost}, 0) > ${share}::numeric`;
     if (released) {
       await this.prisma.systemSetting.deleteMany({ where: { key: AIRTIME_HELD_NOTICE_KEY } });
       await this.staff.resolve('supplier.intl_airtime.held').catch(() => undefined);

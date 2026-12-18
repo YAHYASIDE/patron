@@ -23,6 +23,12 @@ const SERVICES: Record<ReloadlyService, { live: string; sandbox: string; accept:
   },
 };
 
+/**
+ * بادئة مرجع عملية رمز PIN نجحت عند Reloadly ولم يصلنا رمزها: تبقى «قيد الانتظار» (لا تسليم بإيصال وحده،
+ * ولا شراء ثانٍ) ويُسأل عنها بالحالة حتى يظهر الرمز أو يحسمها الموظف.
+ */
+export const PIN_REF_PREFIX = 'pin:';
+
 /** يُجدَّد الرمز قبل انتهائه بهذه المدة، فلا يصل طلب شراء برمز منتهٍ. */
 const TOKEN_MARGIN_MS = 60_000;
 
@@ -64,6 +70,7 @@ interface Operator {
 
 interface Topup {
   transactionId?: number | string;
+  operatorId?: number | string;
   status?: string;
   customIdentifier?: string;
   operatorTransactionId?: string | null;
@@ -246,7 +253,7 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
       const e = err as ProviderHttpError;
       if (e?.status && e.status < 500 && e.status !== 429) {
         // المفتاح نفسه أُرسل من قبل: الشراء الأول موجود، فيُسأل عنه ولا يُشترى ثانيةً
-        if (isDuplicate(e.body)) return this.afterDuplicate(req.idempotencyKey, creds);
+        if (isDuplicate(e.body)) return this.guardPin(await this.afterDuplicate(req.idempotencyKey, creds), op.pin === true);
         const code = reloadlyCode(e.body);
         // رصيد الحساب لا يكفي: لم يُشترَ شيء، وقد يسلّمه مورّد آخر
         const retryable = code === 'INSUFFICIENT_BALANCE';
@@ -255,7 +262,42 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
       // مهلة أو 5xx بعد الإرسال: ربما شُحن الرقم، فلا شراء ثانٍ ويُبحث بالمفتاح لاحقًا (429 رفضٌ لم يُنفَّذ)
       return this.toSubmitFailure(err, req.idempotencyKey);
     }
-    return this.toOutcome(topup, req.idempotencyKey, cost);
+    return this.guardPin(this.toOutcome(topup, req.idempotencyKey, cost), op.pin === true);
+  }
+
+  /**
+   * رمز PIN بلا رمز في الرد ليس تسليمًا: الزبون دفع ليستلم الرمز، والإيصال وحده لا يكفيه. نجاح بلا رمز
+   * يصير «قيد الانتظار» بمرجع pin:<رقم العملية>، فيسأل المحرّك بالحالة لاحقًا ولا يشتري مرة ثانية أبدًا
+   * (الفشل النهائي كان سيفتح باب الاسترجاع أو مورّد آخر رغم أن Reloadly نفّذ الشراء). ومرجع «قيد الانتظار»
+   * لعملية رمز يُعلَّم بالبادئة نفسها كي يُطبَّق الشرط عند السؤال عنها.
+   */
+  private guardPin(outcome: FulfilOutcome, isPin: boolean): FulfilOutcome {
+    if (!isPin) return outcome;
+    if (outcome.status === 'DELIVERED' && !outcome.results.some((r) => r.resultType === 'code')) {
+      return {
+        status: 'PENDING', providerRef: `${PIN_REF_PREFIX}${outcome.providerRef}`,
+        raw: { ...(outcome.raw as object), note: 'pin_without_code' },
+      };
+    }
+    if (outcome.status === 'PENDING' && /^\d+$/.test(outcome.providerRef)) {
+      return { ...outcome, providerRef: `${PIN_REF_PREFIX}${outcome.providerRef}` };
+    }
+    return outcome;
+  }
+
+  /** هل المشغّل مشغّل رموز PIN؟ (قراءة فقط، محفوظة في الذاكرة). null إن تعذّرت القراءة. */
+  private readonly pinOps = new Map<string, boolean>();
+  private async isPinOperator(operatorId: string, creds: ProviderCredentials): Promise<boolean | null> {
+    const known = this.pinOps.get(operatorId);
+    if (known !== undefined) return known;
+    try {
+      const op = await this.call<Operator>(creds, `/operators/${operatorId}`);
+      const pin = op?.pin === true;
+      this.pinOps.set(operatorId, pin);
+      return pin;
+    } catch {
+      return null;
+    }
   }
 
   /** رد «المعرّف مكرر»: نتيجة الطلب الأول، و«غير مؤكد» إن لم يظهر بعد في التقارير. */
@@ -272,15 +314,27 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
     if (providerRef.startsWith(UNCONFIRMED_REF_PREFIX)) {
       return this.lookupByKey(providerRef.slice(UNCONFIRMED_REF_PREFIX.length), creds);
     }
-    if (!/^\d+$/.test(providerRef)) return this.lookupFailed(providerRef, new Error('not a Reloadly transaction id'));
+    // عملية رمز PIN: لا تسليم إلا بالرمز
+    const pinRef = providerRef.startsWith(PIN_REF_PREFIX);
+    const id = pinRef ? providerRef.slice(PIN_REF_PREFIX.length) : providerRef;
+    if (!/^\d+$/.test(id)) return this.lookupFailed(providerRef, new Error('not a Reloadly transaction id'));
+    let tx: Topup;
     try {
-      const res = await this.call<{ status?: string; transaction?: Topup }>(creds, `/topups/${providerRef}/status`);
-      const tx: Topup = { ...(res?.transaction ?? {}), transactionId: res?.transaction?.transactionId ?? providerRef };
+      const res = await this.call<{ status?: string; transaction?: Topup }>(creds, `/topups/${id}/status`);
+      tx = { ...(res?.transaction ?? {}), transactionId: res?.transaction?.transactionId ?? id };
       tx.status = res?.status ?? res?.transaction?.status;
-      return this.toOutcome(tx, null);
     } catch (err) {
       return this.lookupFailed(providerRef, err);
     }
+    const outcome = this.toOutcome(tx, null);
+    if (pinRef) return this.guardPin(outcome, true);
+    // نجاح بلا رمز لعملية لا نعرف نوعها (بحث بالمفتاح بعد مهلة): يُسأل عن مشغّلها، ورمز PIN بلا رمز لا يُسلَّم
+    if (outcome.status === 'DELIVERED' && !outcome.results.some((r) => r.resultType === 'code') && tx.operatorId != null) {
+      const pin = await this.isPinOperator(String(tx.operatorId), creds);
+      if (pin === null) return { status: 'PENDING', providerRef, raw: outcome.raw };
+      return this.guardPin(outcome, pin);
+    }
+    return outcome;
   }
 
   /**

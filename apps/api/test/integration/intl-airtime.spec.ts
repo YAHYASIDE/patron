@@ -98,36 +98,49 @@ describe('International airtime from Reloadly (Postgres)', () => {
     await svc.run('schedule'); // في اليوم نفسه: البوابة وحدها
     expect(heldNotices(staff)).toHaveLength(1);
 
-    // شُحن 25$: يظهر القسم إلا ما تتجاوز تكلفته الرصيد (30000 فرنك ≈ 50$) ورموز PIN
+    // شُحن 25$: يظهر القسم إلا ما تتجاوز تكلفته نصف الرصيد (10000 ≈ 17$، 30000 ≈ 51$) ورموز PIN
     balance = 25;
-    expect(changedOf(await svc.gate())).toBe(7);
-    expect((await product('AIR-300-30000')).metadata).toMatchObject({ airtimeHeld: { reason: 'low_balance' } });
+    expect(changedOf(await svc.gate())).toBe(6);
+    expect(await product('AIR-300-10000')).toMatchObject({ isActive: false, metadata: expect.objectContaining({ airtimeHeld: expect.objectContaining({ reason: 'low_balance' }) }) });
     expect((await product('AIR-300-30000')).isActive).toBe(false);
+    expect((await product('AIR-300-5000')).isActive).toBe(true);
     expect((await product('AIR-502-USD10')).isActive).toBe(false);
     expect(staff.resolve).toHaveBeenCalledWith('supplier.intl_airtime.held');
-    // رصيد يكفي: يظهر الغالي أيضًا؛ ثم ينزل الرصيد فيُحجب الغالي وحده
-    balance = 100;
-    expect(changedOf(await svc.gate())).toBe(1);
+    // رصيد يكفي: يظهر الغالي أيضًا؛ ثم ينزل الرصيد فيُحجب الغاليان وحدهما
+    balance = 120;
+    expect(changedOf(await svc.gate())).toBe(2);
     expect((await product('AIR-300-30000')).isActive).toBe(true);
     balance = 30;
-    expect(changedOf(await svc.gate())).toBe(1);
-    expect(await product('AIR-300-30000')).toMatchObject({ isActive: false, metadata: expect.objectContaining({ airtimeHeld: expect.objectContaining({ reason: 'cost_above_balance' }) }) });
-    expect((await product('AIR-300-10000')).isActive).toBe(true);
+    expect(changedOf(await svc.gate())).toBe(2);
+    expect(await product('AIR-300-10000')).toMatchObject({ isActive: false, metadata: expect.objectContaining({ airtimeHeld: expect.objectContaining({ reason: 'cost_above_balance' }) }) });
+    expect((await product('AIR-300-5000')).isActive).toBe(true);
 
-    // أول رمز PIN سُلّم فعلًا: تظهر الرموز
+    // رموز PIN: تسليم يدوي، أو تسليم عبر Reloadly بإيصال وحده، لا يثبت شيئًا؛ رمز سلّمه Reloadly فعلًا يثبت
     const user = await prisma.user.create({ data: { email: 'pin@test.local', fullName: 'T' } });
     const order = await prisma.order.create({
       data: { orderNumber: 'O-PIN-1', userId: user.id, status: 'COMPLETED', currency: 'USD', baseCurrency: 'USD', fxRate: 1, subtotal: 11, total: 11, totalBase: 11 },
     });
-    await prisma.orderItem.create({
+    const pinItem = (fulfilledByProviderId: string | null) => prisma.orderItem.create({
       data: {
-        orderId: order.id, productId: (await product('AIR-502-USD10')).id, productNameAr: 'x', productNameEn: 'x', quantity: 1,
+        orderId: order.id, productId: pinId, productNameAr: 'x', productNameEn: 'x', quantity: 1, fulfilledByProviderId,
         unitPrice: 11, unitCost: 10, lineTotal: 11, status: 'DELIVERED', deliveredAt: new Date(),
       },
     });
+    const pinId = (await product('AIR-502-USD10')).id;
+    const manual = await pinItem(providerId);
+    await prisma.orderResult.create({ data: { orderItemId: manual.id, resultType: 'code', valueEnc: 'enc', providerRef: 'manual' } });
+    const receiptOnly = await pinItem(providerId);
+    await prisma.orderResult.create({ data: { orderItemId: receiptOnly.id, resultType: 'receipt', valueEnc: 'enc', providerRef: '9002' } });
+    const otherProvider = await pinItem(null);
+    await prisma.orderResult.create({ data: { orderItemId: otherProvider.id, resultType: 'code', valueEnc: 'enc', providerRef: '9003' } });
+    await svc.gate();
+    expect((await product('AIR-502-USD10')).isActive).toBe(false);
+    const real = await pinItem(providerId);
+    await prisma.orderResult.create({ data: { orderItemId: real.id, resultType: 'code', valueEnc: 'enc', providerRef: '9004' } });
     await svc.gate();
     expect((await product('AIR-502-USD10')).isActive).toBe(true);
-    expect((await product('AIR-502-USD20')).isActive).toBe(true);
+    // 20$ (حدّ شرائه 20.6) فوق نصف الرصيد (15): يبقى محجوبًا
+    expect((await product('AIR-502-USD20')).isActive).toBe(false);
 
     // المالك أخفى منتجًا وحذف آخر؛ نفد الرصيد ثم عاد: المخفي يبقى مخفيًا، والمحذوف لا يعود
     await prisma.product.update({ where: { sku: 'AIR-300-500' }, data: { isActive: false } });
@@ -136,7 +149,7 @@ describe('International airtime from Reloadly (Postgres)', () => {
     await svc.gate();
     expect((await product('AIR-300-500')).metadata).not.toHaveProperty('airtimeHeld');
     expect(heldNotices(staff)).toHaveLength(2);
-    balance = 100;
+    balance = 120;
     await svc.gate();
     expect((await product('AIR-300-500')).isActive).toBe(false);
     await nextDay();
@@ -258,10 +271,10 @@ describe('International airtime from Reloadly (Postgres)', () => {
     await prisma.product.update({ where: { id: ids[2] }, data: { deletedAt: new Date() } });
     const raise = (id: string, from: number, fixedTo: Array<{ id: string; currencyCode: string; from: number; to: number }> = []) =>
       ({ productId: id, from, sellPrice: 99, cost: 50, fixed: fixedTo, limit: 60 });
-    const done = await (svc as unknown as { writePrices: (pid: string, r: unknown[]) => Promise<number> }).writePrices(providerId, [
+    const done = await (svc as unknown as { writePrices: (pid: string, r: unknown[]) => Promise<Set<string>> }).writePrices(providerId, [
       raise(ids[0], 0.92), raise(ids[1], 1.84), raise(ids[2], 5.5), raise(ids[3], 9.17, [{ id: fixed.id, currencyCode: 'MRU', from: 400, to: 999 }]),
     ]);
-    expect(done).toBe(1);
+    expect(done.size).toBe(1);
     expect(Number((await product('AIR-300-500')).sellPrice)).toBe(0.99);
     expect(Number((await product('AIR-300-1000')).sellPrice)).toBe(1.84);
     expect(Number((await product('AIR-300-3000')).sellPrice)).toBe(5.5);
@@ -302,5 +315,36 @@ describe('International airtime from Reloadly (Postgres)', () => {
     await nextDay();
     const [a, b] = await Promise.all([svc.run('schedule'), svc.gate()]);
     expect([a, b].filter((x) => (x as { skipped?: string }).skipped === 'running')).toHaveLength(1);
+  });
+
+  it('an owner unlock of a locked-stop product resumes it in the same run as the raise; a locked cost is not recorded after an unlock', async () => {
+    balance = 100;
+    const { svc } = service();
+    await svc.run('boot');
+    const p = await product('AIR-300-5000');
+    await prisma.product.update({ where: { id: p.id }, data: { metadata: { ...(p.metadata as object), priceLocked: { at: 'x', by: null } } } });
+    operators = [orange(480), turkcell(), lebara, mattel];
+    await nextDay();
+    await svc.run('schedule');
+    expect((await product('AIR-300-5000')).isActive).toBe(false);
+    // المالك فكّ التجميد (الشارة تبقى كما هي حتى التشغيل التالي)، والتكلفة غلت مرة أخرى
+    const stopped = await product('AIR-300-5000');
+    const { priceLocked: _unlocked, ...rest } = stopped.metadata as Record<string, unknown>;
+    void _unlocked;
+    await prisma.product.update({ where: { id: p.id }, data: { metadata: rest as object } });
+    operators = [orange(400), turkcell(), lebara, mattel];
+    await nextDay();
+    await svc.run('schedule');
+    const after = await product('AIR-300-5000');
+    expect(Number(after.sellPrice)).toBeGreaterThan(Number(stopped.sellPrice));
+    expect(after.isActive).toBe(true);
+    expect(after.metadata).not.toHaveProperty('lockedStop');
+
+    // تكلفة حُسبت والسعر مجمّد لا تُكتب إن فُكّ التجميد في الأثناء (فيرى التشغيل التالي الغلاء ويرفع)
+    const writeCosts = (svc as unknown as { writeCosts: (c: unknown[]) => Promise<void> }).writeCosts.bind(svc);
+    await writeCosts([{ productId: p.id, cost: 99, locked: true }]);
+    expect(Number((await product('AIR-300-5000')).costPrice)).toBe(Number(after.costPrice));
+    await writeCosts([{ productId: p.id, cost: 99, locked: false }]);
+    expect(Number((await product('AIR-300-5000')).costPrice)).toBe(99);
   });
 });
