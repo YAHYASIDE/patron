@@ -18,6 +18,8 @@ export type InAppType =
   | 'order.cancelled'
   | 'refund.processed'
   | 'payment.rejected'
+  | 'wallet.topup.approved'
+  | 'wallet.topup.rejected'
   | 'support.reply'
   | 'watch.price'
   | 'watch.stock'

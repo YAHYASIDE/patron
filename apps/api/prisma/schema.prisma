@@ -181,6 +181,8 @@ model User {
   recoveryReviews    AccountRecoveryRequest[] @relation("RecoveryReviewer")
   usdtOrders         UsdtOrder[]              @relation("UsdtOrderCustomer")
   usdtReviews        UsdtOrder[]              @relation("UsdtOrderReviewer")
+  walletTopups       WalletTopup[]            @relation("WalletTopupCustomer")
+  walletTopupReviews WalletTopup[]            @relation("WalletTopupReviewer")
   agent              Agent?                   @relation("AgentUser")
   /// The agent (مندوب) whose referral code brought this customer.
   referredByAgentId  String?                  @db.Uuid
@@ -470,17 +472,21 @@ model ProductCode {
 /// deploys and the owner has no image hosting. Transfer receipts are private
 /// (staff only); logos and banner images are public.
 model Upload {
-  id        String   @id @default(uuid()) @db.Uuid
-  kind      String // payment_proof | logo | banner
-  mime      String
-  size      Int
-  data      Bytes
-  isPublic  Boolean  @default(false)
-  userId    String?  @db.Uuid
-  paymentId String?  @db.Uuid
-  createdAt DateTime @default(now())
+  id            String       @id @default(uuid()) @db.Uuid
+  kind          String // payment_proof | logo | banner
+  mime          String
+  size          Int
+  data          Bytes
+  isPublic      Boolean      @default(false)
+  userId        String?      @db.Uuid
+  paymentId     String?      @db.Uuid
+  /// إيصال طلب شحن المحفظة (kind = topup_proof)
+  walletTopupId String?      @db.Uuid
+  walletTopup   WalletTopup? @relation(fields: [walletTopupId], references: [id], onDelete: Restrict)
+  createdAt     DateTime     @default(now())
 
   @@index([paymentId])
+  @@index([walletTopupId])
   @@map("uploads")
 }
 
@@ -816,12 +822,64 @@ model WalletTransaction {
   description   String?
   createdById   String? @db.Uuid // admin who made the adjustment
 
+  /// طلب شحن المحفظة الذي أضاف هذه الحركة (واحد على الأكثر)
+  walletTopup WalletTopup?
+
   createdAt DateTime @default(now())
 
   @@index([walletId, createdAt])
   @@index([userId, createdAt])
   @@index([referenceType, referenceId])
   @@map("wallet_transactions")
+}
+
+/// حالة طلب شحن المحفظة بتحويل يدوي.
+enum WalletTopupStatus {
+  AWAITING_TRANSFER
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  CANCELLED
+  EXPIRED
+}
+
+/// زبون يشحن محفظته بتحويل يدوي إلى أحد حسابات المتجر المفعّلة، ثم يوافق المالك فتُضاف
+/// الحركة إلى دفتر المحفظة مرة واحدة فقط (walletTransactionId فريد).
+model WalletTopup {
+  id                  String             @id @default(uuid()) @db.Uuid
+  number              String             @unique // TP-20261218-01000000
+  userId              String             @db.Uuid
+  user                User               @relation("WalletTopupCustomer", fields: [userId], references: [id], onDelete: Restrict)
+  currency            String             @db.Char(3)
+  /// المبلغ الذي طلب الزبون شحنه
+  amount              Decimal            @db.Decimal(14, 4)
+  /// المبلغ الذي أُضيف فعلًا عند الموافقة (قد يحدده الموظف بملاحظة)
+  creditedAmount      Decimal?           @db.Decimal(14, 4)
+  status              WalletTopupStatus  @default(AWAITING_TRANSFER)
+  /// الحساب الذي اختاره الزبون (id داخل payments.manual_accounts) ونسخة مما عُرض له
+  accountKey          String
+  accountMethod       String
+  accountName         String?
+  accountNumber       String
+  payerPhone          String?
+  reference           String?
+  reviewedById        String?            @db.Uuid
+  reviewedBy          User?              @relation("WalletTopupReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt          DateTime?
+  reviewNote          String?
+  rejectReason        String?
+  walletTransactionId String?            @unique @db.Uuid
+  walletTransaction   WalletTransaction? @relation(fields: [walletTransactionId], references: [id], onDelete: Restrict)
+  submittedAt         DateTime?
+  closedAt            DateTime?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  proofs Upload[]
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@map("wallet_topups")
 }
 
 model Coupon {

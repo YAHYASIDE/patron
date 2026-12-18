@@ -132,9 +132,9 @@ export class InsightsService {
     return { today: figures(today), yesterday: figures(yesterday) };
   }
 
-  /** What is waiting for the owner: transfers to check, codes to relay, open tickets. */
+  /** What is waiting for the owner: transfers to check, codes to relay, open tickets, wallet top-ups. */
   private async waiting(viewer: Viewer) {
-    const [pendingTransfers, pendingVerifications, openTickets] = await Promise.all([
+    const [pendingTransfers, pendingVerifications, openTickets, pendingTopups] = await Promise.all([
       // the customer reported the transfer; the owner has not approved or rejected it yet
       this.prisma.payment.count({ where: { gateway: 'MANUAL', status: PaymentStatus.AUTHORIZED } }),
       // the same rows as GET /admin/verifications/pending for this viewer
@@ -143,8 +143,10 @@ export class InsightsService {
         where: { codeEnc: { not: null }, consumedAt: null, expiresAt: { gt: new Date() }, user: relayVisibleUserWhere(viewer) },
       }),
       this.prisma.supportTicket.count({ where: { status: 'OPEN' } }),
+      // طلبات شحن محفظة أرسلها الزبون وتنتظر قرار المالك
+      this.prisma.walletTopup.count({ where: { status: 'UNDER_REVIEW' } }),
     ]);
-    return { pendingTransfers, pendingVerifications, openTickets };
+    return { pendingTransfers, pendingVerifications, openTickets, pendingTopups };
   }
 
   /**

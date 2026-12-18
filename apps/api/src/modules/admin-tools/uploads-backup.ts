@@ -31,7 +31,8 @@ import { BackupCryptoError, DecryptSecrets, openBackupFile } from './backup-cryp
  *
  * الاستعادة لا تكتب فوق شيء: تُدرج الصفوف التي لا يوجد معرّفها بعد (ON CONFLICT DO NOTHING)، فيمكن
  * تشغيلها بعد استعادة النسخة الكاملة، أو مرة ثانية، دون أن تمسّ صورة موجودة. المعرّفات نفسها تعود،
- * فتبقى روابطها: إيصال الدفع (uploads.paymentId) وإثبات USDT (usdt_orders.proofUploadId).
+ * فتبقى روابطها: إيصال الدفع (uploads.paymentId) وإثبات USDT (usdt_orders.proofUploadId) وإيصال شحن
+ * المحفظة (uploads.walletTopupId، مفتاح أجنبي: يُرفض صفّه إن لم يكن طلب الشحن قد استُعيد بعد).
  */
 export const UPLOADS_BACKUP_KIND = 'patron-uploads';
 export const UPLOADS_BACKUP_VERSION = 1;
@@ -195,6 +196,7 @@ export function inspectUploadsShape(shape: BackupShape): BackupCheck {
 const RESTORABLE_KINDS: Record<string, { private: boolean }> = {
   payment_proof: { private: true },
   usdt_proof: { private: true },
+  topup_proof: { private: true },
   logo: { private: false },
   banner: { private: false },
 };
@@ -223,7 +225,7 @@ function columns(r: Row, data: Buffer<ArrayBuffer>): Prisma.UploadCreateManyInpu
   const optUuid = (v: unknown) => v === null || v === undefined || (str(v) && UUID.test(v as string));
   if (
     !r || typeof r !== 'object' || !str(r.id) || !UUID.test(r.id as string) || !str(r.kind) || !str(r.mime) ||
-    !Number.isInteger(r.size) || typeof r.isPublic !== 'boolean' || !optUuid(r.userId) || !optUuid(r.paymentId) ||
+    !Number.isInteger(r.size) || typeof r.isPublic !== 'boolean' || !optUuid(r.userId) || !optUuid(r.paymentId) || !optUuid(r.walletTopupId) ||
     !str(r.createdAt) || Number.isNaN(Date.parse(r.createdAt as string))
   ) {
     throw notUploads(WRONG_COLUMN);
@@ -237,6 +239,7 @@ function columns(r: Row, data: Buffer<ArrayBuffer>): Prisma.UploadCreateManyInpu
     isPublic: r.isPublic as boolean,
     userId: (r.userId as string | null | undefined) ?? null,
     paymentId: (r.paymentId as string | null | undefined) ?? null,
+    walletTopupId: (r.walletTopupId as string | null | undefined) ?? null,
     createdAt: new Date(r.createdAt as string),
   };
 }
@@ -283,7 +286,7 @@ export class UploadsRestorer {
   private batchBytes = 0;
 
   constructor(
-    private readonly prisma: Pick<PrismaService, 'upload'>,
+    private readonly prisma: Pick<PrismaService, 'upload' | 'walletTopup'>,
     private readonly batchSize = UPLOADS_RESTORE_BATCH,
     private readonly batchMaxBytes = UPLOADS_RESTORE_BATCH_BYTES,
   ) {}
@@ -328,12 +331,16 @@ export class UploadsRestorer {
     if (this.ended) throw notUploads('content after the end');
   }
 
+  private reject(id: string | undefined, why: string) {
+    this.rejected++;
+    if (this.rejections.length < MAX_REJECTIONS_LISTED) this.rejections.push(`${id}: ${why}`);
+  }
+
   private async add(row: Prisma.UploadCreateManyInput) {
     this.total++;
     const why = rejection(row);
     if (why) {
-      this.rejected++;
-      if (this.rejections.length < MAX_REJECTIONS_LISTED) this.rejections.push(`${row.id}: ${why}`);
+      this.reject(row.id, why);
       return;
     }
     // إيصال الدفع وإثبات USDT خاصّان دائمًا، مهما قال الملف
@@ -348,9 +355,21 @@ export class UploadsRestorer {
 
   private async flush() {
     if (!this.batch.length) return;
-    const data = this.batch;
+    let data = this.batch;
     this.batch = [];
     this.batchBytes = 0;
+    // إيصال شحن محفظة يشير إلى طلبه بمفتاح أجنبي: بلا الطلب (النسخة الكاملة لم تُستعد بعد) يُرفض الصف
+    // بدل أن تفشل الاستعادة كلها، ويُدرج عند تشغيلها مرة ثانية بعد النسخة الكاملة
+    const linked = [...new Set(data.map((r) => r.walletTopupId).filter((id): id is string => !!id))];
+    if (linked.length) {
+      const found = new Set((await this.prisma.walletTopup.findMany({ where: { id: { in: linked } }, select: { id: true } })).map((t) => t.id));
+      data = data.filter((r) => {
+        if (!r.walletTopupId || found.has(r.walletTopupId)) return true;
+        this.reject(r.id, 'its wallet top-up is not in the database (restore the full backup first)');
+        return false;
+      });
+      if (!data.length) return;
+    }
     const { count } = await this.prisma.upload.createMany({ data, skipDuplicates: true });
     this.inserted += count;
   }
@@ -521,7 +540,7 @@ export class UploadsRowSink extends Writable {
  * مكشوف إما عُدِّل أو صُنع خارجه (`allowPlain` للاختبارات فقط).
  */
 export async function restoreUploadsFile(
-  prisma: Pick<PrismaService, 'upload'>,
+  prisma: Pick<PrismaService, 'upload' | 'walletTopup'>,
   path: string,
   secrets: DecryptSecrets = {},
   opts: { allowPlain?: boolean } = {},

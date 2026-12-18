@@ -30,6 +30,8 @@ describe('InsightsService', () => {
       payment: { count: jest.fn().mockResolvedValue(2) },
       verificationToken: { count: jest.fn().mockResolvedValue(3) },
       supportTicket: { count: jest.fn().mockResolvedValue(4) },
+      // طلبات شحن المحفظة قيد المراجعة
+      walletTopup: { count: jest.fn().mockResolvedValue(5) },
       product: { findMany: jest.fn().mockResolvedValue([]) },
     };
     fx = { findStale: jest.fn().mockResolvedValue(['XOF']) };
@@ -47,7 +49,8 @@ describe('InsightsService', () => {
       const res = await service.overview(new OverviewQueryDto());
       expect(res.today).toEqual({ revenue: '30.50', cost: '20.25', profit: '10.25', orders: 3 });
       expect(res.yesterday).toEqual({ revenue: '10.00', cost: '12.00', profit: '-2.00', orders: 1 });
-      expect(res).toMatchObject({ pendingTransfers: 2, pendingVerifications: 3, openTickets: 4, staleFx: ['XOF'] });
+      expect(res).toMatchObject({ pendingTransfers: 2, pendingVerifications: 3, openTickets: 4, pendingTopups: 5, staleFx: ['XOF'] });
+      expect(prisma.walletTopup.count).toHaveBeenCalledWith({ where: { status: 'UNDER_REVIEW' } });
     });
 
     it('reports zeros for a day without sales', async () => {
@@ -116,7 +119,7 @@ describe('InsightsService', () => {
       prisma.order.findFirst.mockResolvedValue({ id: 'o9', orderNumber: 'PTN-9', createdAt: at });
       expect(await service.pulse()).toEqual({
         latestOrderId: 'o9', latestOrderNumber: 'PTN-9', latestOrderAt: at,
-        pendingTransfers: 2, pendingVerifications: 3, openTickets: 4,
+        pendingTransfers: 2, pendingVerifications: 3, openTickets: 4, pendingTopups: 5,
       });
       expect(prisma.order.findFirst.mock.calls[0][0].orderBy[0]).toEqual({ createdAt: 'desc' });
     });

@@ -97,6 +97,16 @@ describe('Backup and restore', () => {
       },
     });
     await prisma.$transaction((tx) => wallet.credit({ userId: customer.id, currency: 'MRU', amount: 10, type: 'REFUND' }, tx));
+    // شحن محفظة وافق عليه المالك: الطلب يشير إلى حركة الدفتر التي أضافها
+    const credit = await prisma.$transaction((tx) =>
+      wallet.credit({ userId: customer.id, currency: 'MRU', amount: 100, type: 'TOPUP', referenceType: 'wallet_topup', description: 'Top-up TP-RESTORE-1' }, tx));
+    const topup = await prisma.walletTopup.create({
+      data: {
+        number: 'TP-RESTORE-1', userId: customer.id, currency: 'MRU', amount: 100, creditedAmount: 100, status: 'APPROVED',
+        accountKey: 'acc-1', accountMethod: 'Bankily', accountNumber: '20000000', payerPhone: '22000000',
+        reviewedById: owner.id, reviewedAt: new Date(), walletTransactionId: credit.transactionId, submittedAt: new Date(), closedAt: new Date(),
+      },
+    });
     await prisma.favorite.create({ data: { userId: customer.id, brandKey: 'g-pubg' } });
     await prisma.savedInput.create({ data: { userId: customer.id, gameId: game.id, label: 'حسابي', values: { player_id: '5123456789' } } });
     await prisma.priceWatch.create({ data: { userId: customer.id, productId: product.id, priceAtWatch: 1 } });
@@ -182,14 +192,16 @@ describe('Backup and restore', () => {
     const receipt = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), randomBytes(64 * 1024)]);
     const usdtProof = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(32 * 1024)]);
     const logo = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const topupProof = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), randomBytes(16 * 1024)]);
     await prisma.upload.createMany({
       data: [
         { kind: 'payment_proof', mime: 'image/jpeg', size: receipt.length, data: receipt, userId: customer.id, paymentId: payment.id },
         { id: usdt.proofUploadId!, kind: 'usdt_proof', mime: 'image/png', size: usdtProof.length, data: usdtProof, userId: customer.id },
         { kind: 'logo', mime: 'image/png', size: logo.length, data: logo, isPublic: true },
+        { kind: 'topup_proof', mime: 'image/jpeg', size: topupProof.length, data: topupProof, userId: customer.id, walletTopupId: topup.id },
       ],
     });
-    return { owner, customer, agent, payment, usdt, receipt, usdtProof };
+    return { owner, customer, agent, payment, usdt, receipt, usdtProof, topup, topupProof };
   }
 
   it('brings back every amount, row and code, and carries no secret', async () => {
@@ -242,14 +254,18 @@ describe('Backup and restore', () => {
     const after = await backups.fingerprint();
     expect(after.walletBalances).toBe(before.walletBalances);
     expect(after.ledgerSum).toBe(before.ledgerSum);
-    expect(after.walletBalances).toBe('470');
+    expect(after.walletBalances).toBe('570');
+    // طلب الشحن عاد مرتبطًا بحركته في الدفتر
+    const back = await prisma.walletTopup.findFirstOrThrow({ include: { walletTransaction: true } });
+    expect(back).toMatchObject({ number: 'TP-RESTORE-1', status: 'APPROVED' });
+    expect(back.walletTransaction?.amount.toString()).toBe('100');
     expect(after.paid).toBe(before.paid);
     expect(after.refunded).toBe(before.refunded);
     expect(after.codes).toEqual({ used: 1, unsold: 1 });
     expect(after.counts).toMatchObject({ favorite: 1, savedInput: 1, priceWatch: 1 });
     expect(after.counts).toMatchObject({
       auditLog: 2,
-      passkey: 1, accountRecoveryRequest: 1, usdtOrder: 1, usdtOrderEvent: 2, agent: 1, agentPayout: 1, commission: 1, bankNotification: 1,
+      walletTopup: 1, passkey: 1, accountRecoveryRequest: 1, usdtOrder: 1, usdtOrderEvent: 2, agent: 1, agentPayout: 1, commission: 1, bankNotification: 1,
       marketCountry: 1, marketPaymentMethod: 1, productMarketRule: 1, discovery: 1, discoveryDecision: 1, agentRun: 1,
     });
     // the backup's country (enabled, researched) replaced the one the migration seeded; the owner's decision survived
@@ -332,23 +348,27 @@ describe('Backup and restore', () => {
     expect(drive.prune).toHaveBeenCalledWith('uploads-daily', 2);
     const log = await prisma.backupRun.findMany({ orderBy: { startedAt: 'asc' } });
     expect(log.map((r) => [r.kind, r.trigger, r.status])).toEqual([['main', 'scheduled_daily', 'SUCCEEDED'], ['uploads', 'scheduled_daily', 'SUCCEEDED']]);
-    expect(log[1].counts).toEqual({ upload: 3 });
+    expect(log[1].counts).toEqual({ upload: 4 });
     expect(log[1].sizeBytes).toBe(files['uploads-daily'].length);
     const overview = await runs.overview();
-    expect(overview.uploads).toMatchObject({ files: 3, bytes: shop.receipt.length + shop.usdtProof.length + 11, lastSizeBytes: files['uploads-daily'].length });
+    expect(overview.uploads).toMatchObject({ files: 4, bytes: shop.receipt.length + shop.usdtProof.length + shop.topupProof.length + 11, lastSizeBytes: files['uploads-daily'].length });
 
     const dir = await mkdtemp(join(tmpdir(), 'patron-uploads-it-'));
     try {
       const uploadsFile = join(dir, 'uploads.patronbak');
       await writeFile(uploadsFile, files['uploads-daily']);
       // «تحقق من نسخة» يعرف الملف ويعدّ صوره
-      await expect(runs.verify(uploadsFile)).resolves.toMatchObject({ ok: true, kind: 'uploads', encrypted: true, counts: { upload: 3 } });
+      await expect(runs.verify(uploadsFile)).resolves.toMatchObject({ ok: true, kind: 'uploads', encrypted: true, counts: { upload: 4 } });
 
       // ضاعت القاعدة: النسخة الكاملة أولًا، ثم الإيصالات
       await wipe();
       const { data } = await readBackupFile(files.daily, { keyHex: key });
       await backups.restore(data as BackupFile);
-      await expect(backups.restoreUploads(uploadsFile, { keyHex: key })).resolves.toMatchObject({ total: 3, inserted: 3, skipped: 0, rejected: 0 });
+      await expect(backups.restoreUploads(uploadsFile, { keyHex: key })).resolves.toMatchObject({ total: 4, inserted: 4, skipped: 0, rejected: 0 });
+      // إيصال شحن المحفظة مرتبط بطلبه، خاص، بايتًا ببايت
+      const topupReceipt = await prisma.upload.findFirstOrThrow({ where: { walletTopupId: shop.topup.id, kind: 'topup_proof' } });
+      expect(Buffer.from(topupReceipt.data).equals(shop.topupProof)).toBe(true);
+      expect(topupReceipt.isPublic).toBe(false);
 
       // إثبات USDT يُفتح من الطلب، وإيصال الدفع مرتبط بدفعته، والصور بايتًا ببايت
       const order = await prisma.usdtOrder.findFirstOrThrow();
@@ -361,7 +381,7 @@ describe('Backup and restore', () => {
 
       // مرة ثانية لا تكتب فوق أي صورة: صورة تغيّرت بعد الاستعادة تبقى كما هي
       await prisma.upload.update({ where: { id: proof.id }, data: { data: Buffer.from('newer') } });
-      await expect(backups.restoreUploads(uploadsFile, { keyHex: key })).resolves.toMatchObject({ total: 3, inserted: 0, skipped: 3 });
+      await expect(backups.restoreUploads(uploadsFile, { keyHex: key })).resolves.toMatchObject({ total: 4, inserted: 0, skipped: 4 });
       expect(Buffer.from((await prisma.upload.findUniqueOrThrow({ where: { id: proof.id } })).data).toString()).toBe('newer');
 
       // ملف الإيصالات ليس نسخة كاملة، والعكس

@@ -68,7 +68,7 @@ async function exportText(rows: ReturnType<typeof upload>[], paging?: UploadsPag
 }
 
 /** جدول وهمي للاستعادة: ما يوجد معرّفه يُترك (ON CONFLICT DO NOTHING). */
-function fakeTarget(existing: string[] = []) {
+function fakeTarget(existing: string[] = [], topups: string[] = []) {
   const rows = new Map<string, Row>(existing.map((i) => [i, { id: i, data: Buffer.from('old') }]));
   const batches: number[] = [];
   const upload = {
@@ -84,7 +84,12 @@ function fakeTarget(existing: string[] = []) {
       return Promise.resolve({ count });
     }),
   };
-  return { prisma: { upload }, rows, batches };
+  // طلبات شحن المحفظة الموجودة (إيصالاتها تشير إليها بمفتاح أجنبي)
+  const walletTopup = {
+    findMany: jest.fn(({ where }: { where: { id: { in: string[] } } }) =>
+      Promise.resolve(where.id.in.filter((i) => topups.includes(i)).map((i) => ({ id: i })))),
+  };
+  return { prisma: { upload, walletTopup }, rows, batches };
 }
 
 /** ملفات الاختبار غير المشفّرة (الاستعادة الحقيقية ترفضها). */
@@ -213,6 +218,30 @@ describe('restoring a receipts file', () => {
       `${id(9)}: larger than 4194304 bytes`,
       `${id(10)}: not a JPEG, PNG or WebP image`,
     ]);
+  });
+
+  it('restores a wallet top-up receipt private and linked, but only once its top-up is back', async () => {
+    const topup = id(700);
+    const rows = [
+      upload(1, jpeg(100), { kind: 'topup_proof', paymentId: null, walletTopupId: topup, isPublic: true }),
+      upload(2, jpeg(100)),
+    ];
+    const { text } = await exportText(rows);
+
+    // النسخة الكاملة لم تُستعد: الإيصال يُرفض (لا تفشل الاستعادة كلها) والباقي يُدرج
+    const first = fakeTarget();
+    const r1 = new UploadsRestorer(first.prisma as never);
+    for (const line of lines(text)) await r1.line(line);
+    const res1 = await r1.end();
+    expect(res1).toMatchObject({ total: 2, inserted: 1, rejected: 1 });
+    expect(res1.rejections[0]).toBe(`${id(1)}: its wallet top-up is not in the database (restore the full backup first)`);
+
+    // بعدها: يُدرج خاصًّا ومرتبطًا بطلبه
+    const second = fakeTarget([id(2)], [topup]);
+    const r2 = new UploadsRestorer(second.prisma as never);
+    for (const line of lines(text)) await r2.line(line);
+    expect(await r2.end()).toMatchObject({ total: 2, inserted: 1, skipped: 1, rejected: 0 });
+    expect(second.rows.get(id(1))).toMatchObject({ kind: 'topup_proof', walletTopupId: topup, isPublic: false });
   });
 
   it('lists only the first rejections, however many there are', async () => {

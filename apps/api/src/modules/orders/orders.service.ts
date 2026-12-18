@@ -806,7 +806,9 @@ export class OrdersService {
       OR: [{ failureCode: 'duplicate_payment', status: 'FAILED' }, ...(extra.length ? [{ id: { in: extra } }] : [])],
     };
 
-    const [failed, failedCount, lateOrders, lateCount, transfers, transferCount, duplicates, duplicateCount, stuck, stuckCount] = await Promise.all([
+    // طلبات شحن المحفظة قيد المراجعة: المال ربما وصل والزبون ينتظر رصيده
+    const topupWhere: Prisma.WalletTopupWhereInput = { status: 'UNDER_REVIEW', updatedAt: { lt: late } };
+    const [failed, failedCount, lateOrders, lateCount, transfers, transferCount, duplicates, duplicateCount, stuck, stuckCount, topups, topupCount] = await Promise.all([
       this.prisma.order.findMany({ where: failedWhere, select: { ...orderSelect, items: { where: { status: 'FAILED' }, select: { lastError: true }, take: 1 } }, orderBy: { paidAt: 'asc' }, take: 20 }),
       this.prisma.order.count({ where: failedWhere }),
       this.prisma.order.findMany({ where: lateWhere, select: orderSelect, orderBy: { paidAt: 'asc' }, take: 20 }),
@@ -836,11 +838,21 @@ export class OrdersService {
         take: 20,
       }),
       this.prisma.orderItem.count({ where: stuckWhere }),
+      this.prisma.walletTopup.findMany({
+        where: topupWhere,
+        select: {
+          id: true, number: true, amount: true, currency: true, accountMethod: true, submittedAt: true, updatedAt: true,
+          user: { select: { fullName: true, phone: true } },
+        },
+        orderBy: { updatedAt: 'asc' },
+        take: 20,
+      }),
+      this.prisma.walletTopup.count({ where: topupWhere }),
     ]);
 
     return {
       lateMinutes,
-      total: failedCount + lateCount + transferCount + duplicateCount + stuckCount,
+      total: failedCount + lateCount + transferCount + duplicateCount + stuckCount + topupCount,
       failed: {
         count: failedCount,
         items: failed.map(({ items, ...o }) => ({ ...o, minutes: minutesSince(o.paidAt), error: items[0]?.lastError ?? null })),
@@ -873,6 +885,13 @@ export class OrdersService {
             order: i.order,
           };
         }),
+      },
+      walletTopups: {
+        count: topupCount,
+        items: topups.map((t) => ({
+          id: t.id, number: t.number, amount: t.amount, currency: t.currency, method: t.accountMethod,
+          minutes: minutesSince(t.submittedAt ?? t.updatedAt), user: t.user,
+        })),
       },
     };
   }

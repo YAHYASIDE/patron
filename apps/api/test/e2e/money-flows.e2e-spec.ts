@@ -166,6 +166,45 @@ describe('Money flows (e2e)', () => {
     const mine = await as(customer).get('/orders').expect(200);
     expect(mine.headers['cache-control'] ?? '').not.toContain('public');
   });
+
+  it('tops up a wallet by transfer: the owner approves once, a second approval is 409, customers cannot reach staff routes', async () => {
+    const options = await as(customer).get('/wallet/topups/options').expect(200);
+    expect(options.body).toMatchObject({ enabled: true, region: 'MR' });
+    const mru = options.body.currencies.find((c: { code: string }) => c.code === 'MRU');
+    expect(mru).toBeTruthy();
+    const account = options.body.accounts[0];
+    expect(account.accountNumber).toBeTruthy();
+
+    // بلا مفتاح تكرار: 400
+    await as(customer).post('/wallet/topups', { currency: 'MRU', amount: mru.min, accountKey: account.id }).expect(400);
+    const created = await http().post('/wallet/topups').set('authorization', `Bearer ${customer}`)
+      .set('Idempotency-Key', randomUUID()).send({ currency: 'MRU', amount: mru.min, accountKey: account.id }).expect(201);
+    const id: string = created.body.id;
+    expect(created.body).toMatchObject({ status: 'AWAITING_TRANSFER', number: expect.stringMatching(/^TP-/) });
+
+    await http().post(`/wallet/topups/${id}/proof`).set('authorization', `Bearer ${customer}`)
+      .attach('file', PNG, { filename: 'r.png', contentType: 'image/png' }).expect(200);
+    await as(customer).post(`/wallet/topups/${id}/submit`, { payerPhone: '22123456' }).expect(200);
+
+    // الزبون لا يصل إلى مسارات الموظفين
+    await as(customer).get('/admin/wallet/topups').expect(403);
+    await as(customer).post(`/admin/wallet/topups/${id}/approve`).expect(403);
+
+    const before = await prisma.wallet.findFirst({ where: { userId: customerId, currencyCode: 'MRU' } });
+    const list = await as(owner).get('/admin/wallet/topups?status=UNDER_REVIEW').expect(200);
+    expect(list.body.data.map((t: { id: string }) => t.id)).toContain(id);
+    await as(owner).get(`/admin/wallet/topups/${id}/proof`).expect(200).expect('content-type', 'image/png');
+
+    const ok = await as(owner).post(`/admin/wallet/topups/${id}/approve`).expect(200);
+    expect(ok.body).toMatchObject({ status: 'APPROVED', creditedAmount: String(Number(mru.min)) });
+    const again = await as(owner).post(`/admin/wallet/topups/${id}/approve`).expect(409);
+    expect(again.body.error).toBe('TOPUP_ALREADY_REVIEWED');
+
+    const after = await prisma.wallet.findFirstOrThrow({ where: { userId: customerId, currencyCode: 'MRU' } });
+    expect(Number(after.balance) - Number(before?.balance ?? 0)).toBe(Number(mru.min));
+    const history = await as(customer).get('/wallet/transactions').expect(200);
+    expect(history.body[0]).toMatchObject({ type: 'TOPUP', description: `Top-up ${created.body.number}` });
+  });
 });
 
 async function seed(prisma: PrismaService) {
