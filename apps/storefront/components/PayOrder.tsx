@@ -29,6 +29,10 @@ function friendly(err: unknown, fallback: string) {
     return tNow('راجع المتجر هذا التحويل مسبقًا. حدّث الصفحة لترى حالة طلبك.');
   }
   if (err.code === 'PROOF_REQUIRED') return tNow('أرفق صورة التحويل.');
+  // الإيصالات السابقة محفوظة كلها؛ بعد العاشر يتواصل الزبون مع المتجر
+  if (err.code === 'PROOF_LIMIT_REACHED') {
+    return tNow('بلغتَ الحد الأقصى لإيصالات هذا التحويل (10). تواصل معنا إن احتجت إلى إرسال إيصال آخر.');
+  }
   if (err.code === 'CURRENCY_NOT_OFFERED') return tNow('هذا الطلب بعملة لا نقبلها الآن. أنشئ طلبًا جديدًا من السلة.');
   return err.message;
 }

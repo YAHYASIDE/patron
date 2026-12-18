@@ -12,7 +12,7 @@ import { AuditService } from '../../common/audit/audit.service';
 import {
   ManualAccount, ManualTransferGateway, MANUAL_ACCOUNTS_KEY, MANUAL_NOTE_KEY, isUsable,
 } from './gateways/manual.gateway';
-import { UploadsService, IncomingFile } from '../uploads/uploads.service';
+import { UploadsService, IncomingFile, MAX_PROOFS_PER_PAYMENT, PROOF_LIMIT_MESSAGE } from '../uploads/uploads.service';
 import { ManualAccountsDto, SubmitTransferDto } from './dto/payment.dto';
 import { writeInAppNotification } from '../notifications/in-app';
 import { WalletService } from '../wallet/wallet.service';
@@ -538,12 +538,17 @@ export class PaymentsService {
       if (order?.status !== 'PENDING_PAYMENT') throw orderNotAwaitingPayment();
       const now = await tx.payment.findUnique({ where: { id: paymentId }, select: { status: true } });
       if (!now || !['INITIATED', 'AUTHORIZED'].includes(now.status)) throw paymentAlreadyReviewed();
+      // العدّ تحت قفل الطلب: رفعات متزامنة تمر واحدة تلو الأخرى فلا تتجاوز السقف
+      const kept = await tx.upload.count({ where: { paymentId, kind: 'payment_proof' } });
+      if (kept >= MAX_PROOFS_PER_PAYMENT) {
+        throw new ConflictException({ message: PROOF_LIMIT_MESSAGE, error: 'PROOF_LIMIT_REACHED' });
+      }
     });
   }
 
-  /** Staff open the receipt while checking a transfer. */
-  proof(paymentId: string) {
-    return this.uploads.getProof(paymentId);
+  /** Staff open the receipt while checking a transfer (the newest, or an earlier one of the same payment). */
+  proof(paymentId: string, proofId?: string) {
+    return this.uploads.getProof(paymentId, proofId);
   }
 
   /**
@@ -572,7 +577,7 @@ export class PaymentsService {
     const settled = this.reviewOutcome(payment);
     if (settled) return settled;
     // INITIATED بإيصال مرفوع (لم يُرسل الزبون المرجع) يُراجَع كذلك؛ الحسم نفسه تحت أقفال الالتقاط
-    // (الطلب ثم الدفعة)، والإيصال لا يُحذف بعد رفعه بل يُستبدل فقط
+    // (الطلب ثم الدفعة)، والإيصال لا يُحذف بعد رفعه أبدًا: الجديد يُضاف إلى ما سبقه
     const withoutReference = payment.status === PaymentStatus.INITIATED && (await this.uploads.hasProof(paymentId));
     if (payment.status !== PaymentStatus.AUTHORIZED && !withoutReference) {
       throw new BadRequestException('Approve a transfer only after the customer has submitted its reference');

@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, Put, Req, Res, UploadedFile, UseInterceptors,
+  Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Req, Res, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiConsumes, ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -136,10 +136,17 @@ export class PaymentsAdminController {
     return this.payments.rejectManual(id, dto.reason, actorId);
   }
 
-  /** The customer's receipt, private to staff. */
+  /**
+   * The customer's receipt, private to staff: the newest, or `?proofId=` for an
+   * earlier receipt of the same payment (never another payment's).
+   */
   @RequirePermissions('payments.read') @Get(':id/proof')
-  async proof(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
-    sendImage(res, await this.payments.proof(id), 'private, no-store');
+  async proof(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('proofId', new ParseUUIDPipe({ optional: true })) proofId: string | undefined,
+    @Res() res: Response,
+  ) {
+    sendImage(res, await this.payments.proof(id, proofId), 'private, no-store');
   }
 
   /** Every account, switched-off ones included. */

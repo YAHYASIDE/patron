@@ -848,12 +848,24 @@ describe('OrdersService', () => {
         ],
         refunds: [],
       });
-      prisma.upload.findMany.mockResolvedValue([{ paymentId: 'p1' }]);
+      const newer = new Date('2026-12-02T10:00:00Z');
+      const older = new Date('2026-12-01T10:00:00Z');
+      prisma.upload.findMany.mockResolvedValue([
+        { id: 'r2', paymentId: 'p1', size: 2048, createdAt: newer },
+        { id: 'r1', paymentId: 'p1', size: 1024, createdAt: older },
+      ]);
       const res: any = await service.findOneAdmin('o1');
       expect(prisma.upload.findMany).toHaveBeenCalledWith({
         where: { paymentId: { in: ['p1', 'p2'] }, kind: 'payment_proof' },
-        select: { paymentId: true },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, paymentId: true, size: true, createdAt: true },
       });
+      // كل إيصالات الدفعة، الأحدث أولًا (هو الحالي)، دون بايتات الصورة
+      expect(res.payments[0].proofs).toEqual([
+        { id: 'r2', size: 2048, createdAt: newer },
+        { id: 'r1', size: 1024, createdAt: older },
+      ]);
+      expect(res.payments[1].proofs).toEqual([]);
       expect(res.payments.map((p: any) => [p.id, p.hasProof])).toEqual([['p1', true], ['p2', false], ['p3', false]]);
     });
 

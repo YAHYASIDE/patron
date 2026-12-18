@@ -10,6 +10,7 @@ import { WalletService } from '../../wallet/wallet.service';
 import { IdempotencyService } from '../../../common/idempotency/idempotency.service';
 import { RetentionService } from '../../maintenance/retention.service';
 import { RollupService } from '../../maintenance/rollup.service';
+import { DbSizeService } from '../../maintenance/db-size.service';
 import { JOBS, QUEUES } from '../queue.constants';
 
 /**
@@ -33,6 +34,7 @@ export class MaintenanceProcessor extends WorkerHost {
     private readonly idempotency: IdempotencyService,
     private readonly rollup: RollupService,
     private readonly retention: RetentionService,
+    private readonly dbSize: DbSizeService,
   ) {
     super();
   }
@@ -87,6 +89,10 @@ export class MaintenanceProcessor extends WorkerHost {
         );
         return { tables: sizes.length };
       }
+
+      // يلحق ما فات بعد نوم الخادم: لا يفحص إلا إن مرّت 6 ساعات على آخر فحص
+      case JOBS.DB_SIZE_CHECK:
+        return this.dbSize.tick();
 
       // انتقلتا إلى طابور supplier-catalog؛ نسخة بقيت هنا من الجدولة القديمة لا تُشغَّل مرتين
       case JOBS.PRICE_WATCH:

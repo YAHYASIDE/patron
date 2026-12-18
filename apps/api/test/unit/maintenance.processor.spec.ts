@@ -32,7 +32,7 @@ describe('MaintenanceProcessor', () => {
       runAll: jest.fn().mockResolvedValue({ purged: 9 }),
       tableSizes: jest.fn().mockResolvedValue([]),
     };
-    processor = new MaintenanceProcessor(quotes, orders, fx, providers, wallet, idempotency, rollup, retention);
+    processor = new MaintenanceProcessor(quotes, orders, fx, providers, wallet, idempotency, rollup, retention, {} as any);
   });
 
   it('expires stale quotes', async () => {

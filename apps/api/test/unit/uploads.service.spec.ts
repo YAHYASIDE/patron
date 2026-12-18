@@ -57,9 +57,10 @@ describe('UploadsService', () => {
     expect(prisma.upload.create).not.toHaveBeenCalled();
   });
 
-  it('keeps one private receipt per payment, replacing the previous one', async () => {
+  it('keeps every receipt of a payment: a new one is added, the previous one is never deleted', async () => {
     await expect(service.saveProof('pay1', { buffer: JPEG, size: JPEG.length }, 'u1')).resolves.toEqual({ proofId: 'proof-2' });
-    expect(prisma.tx.upload.deleteMany).toHaveBeenCalledWith({ where: { paymentId: 'pay1', kind: 'payment_proof' } });
+    // الإيصال السابق دليل دفع للزبون: لا يُحذف أبدًا، والأحدث هو الحالي
+    expect(prisma.tx.upload.deleteMany).not.toHaveBeenCalled();
     expect(prisma.tx.upload.create.mock.calls[0][0].data).toMatchObject({ kind: 'payment_proof', isPublic: false, paymentId: 'pay1', mime: 'image/jpeg' });
     // الإيصال نشاط على الدفعة: يمنح الطلب مهلة كاملة قبل الإلغاء التلقائي
     expect(prisma.tx.payment.updateMany).toHaveBeenCalledWith({ where: { id: 'pay1' }, data: { updatedAt: expect.any(Date) } });
@@ -69,10 +70,9 @@ describe('UploadsService', () => {
     const guard = jest.fn().mockResolvedValue(undefined);
     await service.saveProof('pay1', { buffer: JPEG, size: JPEG.length }, 'u1', guard);
     expect(guard).toHaveBeenCalledWith(prisma.tx);
-    expect(guard.mock.invocationCallOrder[0]).toBeLessThan(prisma.tx.upload.deleteMany.mock.invocationCallOrder[0]);
+    expect(guard.mock.invocationCallOrder[0]).toBeLessThan(prisma.tx.upload.create.mock.invocationCallOrder[0]);
 
     prisma.tx.upload.create.mockClear();
-    prisma.tx.upload.deleteMany.mockClear();
     const refuse = jest.fn().mockRejectedValue(new BadRequestException('This order is not awaiting payment'));
     await expect(service.saveProof('pay1', { buffer: JPEG, size: JPEG.length }, 'u1', refuse)).rejects.toThrow('not awaiting payment');
     expect(prisma.tx.upload.deleteMany).not.toHaveBeenCalled();
@@ -92,9 +92,19 @@ describe('UploadsService', () => {
     await expect(service.getPublic('secret')).rejects.toBeInstanceOf(NotFoundException);
 
     await service.getProof('pay1');
-    expect(prisma.upload.findFirst.mock.calls[2][0].where).toEqual({ paymentId: 'pay1', kind: 'payment_proof' });
+    // دون رقم إيصال: الأحدث هو الحالي
+    expect(prisma.upload.findFirst.mock.calls[2][0]).toMatchObject({
+      where: { paymentId: 'pay1', kind: 'payment_proof' },
+      orderBy: { createdAt: 'desc' },
+    });
     prisma.upload.findFirst.mockResolvedValueOnce(null);
     await expect(service.getProof('pay2')).rejects.toBeInstanceOf(NotFoundException);
+
+    // إيصال سابق بعينه: لا يُعطى إلا إن كان لهذه الدفعة نفسها
+    await service.getProof('pay1', 'old-1');
+    expect(prisma.upload.findFirst.mock.calls[4][0].where).toEqual({ id: 'old-1', paymentId: 'pay1', kind: 'payment_proof' });
+    prisma.upload.findFirst.mockResolvedValueOnce(null);
+    await expect(service.getProof('pay1', 'other-payments-receipt')).rejects.toBeInstanceOf(NotFoundException);
   });
 });
 

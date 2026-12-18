@@ -6,6 +6,7 @@ import { UsdtService } from '../../src/modules/usdt/usdt.service';
 import { UsdtConfigService } from '../../src/modules/usdt/usdt-config.service';
 import { tronAddressFromBytes } from '../../src/modules/usdt/usdt-address';
 import { MANUAL_ACCOUNTS_KEY } from '../../src/modules/payments/gateways/manual.gateway';
+import { MAX_PROOFS_PER_PAYMENT } from '../../src/modules/uploads/uploads.service';
 
 /**
  * USDT orders on a real Postgres: the row lock, the conditional status update
@@ -134,6 +135,24 @@ describe('USDT orders (integration)', () => {
     expect(failed.reason.response.error).toBe('USDT_TXID_DUPLICATE');
     expect(await prisma.usdtOrder.count({ where: { txid } })).toBe(1);
     expect(await prisma.staffNotification.count({ where: { type: 'usdt.send', resolvedAt: null } })).toBe(1);
+  });
+
+  it('receipts racing at the cap never exceed 10 and every earlier one is kept', async () => {
+    await switchOn();
+    const o = await usdt.create(customerId, randomUUID(), dto());
+    const file = { buffer: PNG, size: PNG.length };
+    const earlier: string[] = [];
+    for (let i = 0; i < MAX_PROOFS_PER_PAYMENT - 2; i++) earlier.push((await usdt.attachProof(customerId, o.id, file)).proofId);
+
+    // أربعة رفعات متزامنة والمتبقي مكانان: يُقبل اثنان بالضبط تحت قفل الطلب
+    const results = await Promise.allSettled(Array.from({ length: 4 }, () => usdt.attachProof(customerId, o.id, file)));
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(2);
+    for (const r of results) if (r.status === 'rejected') expect(r.reason.response.error).toBe('USDT_PROOF_LIMIT_REACHED');
+
+    expect(await prisma.usdtOrderEvent.count({ where: { usdtOrderId: o.id, action: 'proof.attached' } })).toBe(MAX_PROOFS_PER_PAYMENT);
+    const kept = await prisma.upload.findMany({ where: { userId: customerId, kind: 'usdt_proof' }, select: { id: true } });
+    expect(kept).toHaveLength(MAX_PROOFS_PER_PAYMENT);
+    expect(kept.map((u) => u.id)).toEqual(expect.arrayContaining(earlier));
   });
 
   it('the customer sees the timeline and the TXID once sent', async () => {

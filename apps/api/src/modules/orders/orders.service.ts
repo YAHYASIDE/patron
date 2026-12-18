@@ -315,12 +315,18 @@ export class OrdersService {
     });
     if (!order) throw new NotFoundException('Order not found');
     const presented = this.present(order, false);
-    // أي تحويل يدوي أُرفق إيصاله: «إيصال مرفوع دون مرجع» يُراجَع من هذه الصفحة أيضًا
+    // أي تحويل يدوي أُرفق إيصاله: «إيصال مرفوع دون مرجع» يُراجَع من هذه الصفحة أيضًا.
+    // كل إيصالات الدفعة تُعرض (لا يُحذف إيصال أبدًا)، الأحدث أولًا وهو الحالي؛ دون بايتات الصورة
     const manualIds = order.payments.filter((p) => p.gateway === 'MANUAL').map((p) => p.id);
-    const proofs = manualIds.length
-      ? await this.prisma.upload.findMany({ where: { paymentId: { in: manualIds }, kind: 'payment_proof' }, select: { paymentId: true } })
+    const uploads = manualIds.length
+      ? await this.prisma.upload.findMany({
+        where: { paymentId: { in: manualIds }, kind: 'payment_proof' },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, paymentId: true, size: true, createdAt: true },
+      })
       : [];
-    const withProof = new Set(proofs.map((u) => u.paymentId));
+    const proofsOf = (paymentId: string) =>
+      uploads.filter((u) => u.paymentId === paymentId).map(({ id, size, createdAt }) => ({ id, size, createdAt }));
     // what can still be refunded: the order total less every refund not rejected
     const settled = order.payments.find((p) => ['CAPTURED', 'PARTIALLY_REFUNDED'].includes(p.status));
     const committed = order.refunds
@@ -333,7 +339,8 @@ export class OrdersService {
       // only the transfer report and review, never a gateway's raw payload
       payments: order.payments.map(({ rawResponse, ...p }) => {
         const raw = (rawResponse ?? {}) as { transfer?: unknown; review?: unknown };
-        return { ...p, transfer: raw.transfer ?? null, review: raw.review ?? null, hasProof: withProof.has(p.id) };
+        const proofs = proofsOf(p.id);
+        return { ...p, transfer: raw.transfer ?? null, review: raw.review ?? null, hasProof: proofs.length > 0, proofs };
       }),
     };
   }

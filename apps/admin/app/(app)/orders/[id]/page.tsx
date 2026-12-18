@@ -31,7 +31,10 @@ type Payment = {
   review: Review | null;
   /** أُرفق إيصال لهذا التحويل (غائب في واجهة أقدم). */
   hasProof?: boolean;
+  /** كل إيصالات التحويل، الأحدث أولًا وهو الحالي؛ لا يُحذف إيصال أبدًا (غائب في واجهة أقدم). */
+  proofs?: ProofMeta[];
 };
+type ProofMeta = { id: string; createdAt: string; size: number };
 type Item = {
   id: string;
   productNameAr: string;
@@ -310,7 +313,11 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                         <Line k="أُرسل" v={dateTime(p.transfer.submittedAt)} />
                       </dl>
                     )}
-                    {(p.transfer?.hasProof || p.hasProof) && <Receipt paymentId={p.id} />}
+                    {p.proofs && p.proofs.length > 0 ? (
+                      <Receipts paymentId={p.id} proofs={p.proofs} />
+                    ) : (
+                      (p.transfer?.hasProof || p.hasProof) && <Receipt paymentId={p.id} />
+                    )}
                     {underReview(p) && (
                       <>
                         {p.status === 'INITIATED' ? (
@@ -697,6 +704,41 @@ function PendingRefund({
           إلغاء
         </button>
       </div>
+    </div>
+  );
+}
+
+/** حجم الملف بوحدة مفهومة: كيلوبايت أو ميغابايت. */
+function fileSize(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} ك.ب`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
+}
+
+/**
+ * كل إيصالات التحويل، الأحدث أولًا: الأول هو الحالي والباقي سابقة محفوظة. لكلٍّ تاريخ
+ * رفعه ووقته وحجمه، حتى لا يضيع إيصال أعاد الزبون رفعه.
+ */
+function Receipts({ paymentId, proofs }: { paymentId: string; proofs: ProofMeta[] }) {
+  return (
+    <div className="flex flex-col gap-3">
+      {proofs.length > 1 && (
+        <p className="text-xs text-muted">رفع الزبون {proofs.length} إيصالات لهذا التحويل، وكلها محفوظة.</p>
+      )}
+      {proofs.map((proof, i) => (
+        <div key={proof.id} className="surface-2 flex flex-col gap-2 rounded-xl px-3.5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span
+              className={`rounded-full px-2.5 py-1 font-bold ${i === 0 ? 'bg-teal/15 text-teal' : 'bg-[rgb(var(--line))] text-muted'}`}
+            >
+              {i === 0 ? 'الإيصال الحالي' : 'إيصال سابق'}
+            </span>
+            <span className="text-muted">
+              رُفع {dateTime(proof.createdAt)} · <span className="tnum">{fileSize(proof.size)}</span>
+            </span>
+          </div>
+          <Receipt paymentId={paymentId} proofId={proof.id} />
+        </div>
+      ))}
     </div>
   );
 }
