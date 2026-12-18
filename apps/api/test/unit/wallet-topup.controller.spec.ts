@@ -52,13 +52,19 @@ describe('wallet top-up routes', () => {
     const a = new WalletTopupAdminController(topups as never);
     await a.list({});
     await a.detail('t1');
-    await a.approve('t1', { amount: '450', note: 'n' }, 'owner');
+    const staffer = { id: 'owner', email: null, roles: ['finance'], permissions: ['orders.fulfil_manual'] };
+    await a.approve('t1', { amount: '450', note: 'n' }, staffer);
+    await a.approve('t1', { amount: '550', note: 'n' }, { ...staffer, permissions: ['orders.fulfil_manual', 'wallet.adjust'] });
+    await a.approve('t1', {}, { ...staffer, roles: ['super_admin'], permissions: [] });
     await a.reject('t1', { reason: 'لم يصل' }, 'owner');
     const res = { setHeader: jest.fn(), end: jest.fn() };
     await a.receipt('t1', 'p1', res as never);
     expect(topups.proof).toHaveBeenCalledWith('t1', 'p1');
     expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
-    expect(topups.approve).toHaveBeenCalledWith('owner', 't1', { amount: '450', note: 'n' });
+    // إضافة أكثر من المطلوب تحتاج wallet.adjust (المالك super_admin يملكها ضمنًا)
+    expect(topups.approve).toHaveBeenNthCalledWith(1, 'owner', 't1', { amount: '450', note: 'n' }, { aboveRequest: false });
+    expect(topups.approve).toHaveBeenNthCalledWith(2, 'owner', 't1', { amount: '550', note: 'n' }, { aboveRequest: true });
+    expect(topups.approve).toHaveBeenNthCalledWith(3, 'owner', 't1', {}, { aboveRequest: true });
     expect(topups.reject).toHaveBeenCalledWith('owner', 't1', 'لم يصل');
 
     const p = WalletTopupAdminController.prototype;

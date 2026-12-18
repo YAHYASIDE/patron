@@ -124,7 +124,13 @@ describe('wallet top-ups (integration)', () => {
   it('staff may credit a different amount only with a note, and never above the maximum', async () => {
     const t = await underReview('500');
     await expect(topups.approve(ownerId, t.id, { amount: '450' })).rejects.toMatchObject({ response: { error: 'TOPUP_NOTE_REQUIRED' } });
-    await expect(topups.approve(ownerId, t.id, { amount: '50001', note: 'x' })).rejects.toMatchObject({ response: { error: 'TOPUP_AMOUNT_OUT_OF_RANGE' } });
+    // أكثر من المطلوب بلا wallet.adjust: مرفوض، ومعها يبقى تحت الحد الأعلى
+    await expect(topups.approve(ownerId, t.id, { amount: '600', note: 'x' })).rejects.toMatchObject({ status: 403, response: { error: 'TOPUP_AMOUNT_ABOVE_REQUEST' } });
+    await expect(topups.approve(ownerId, t.id, { amount: '50001', note: 'x' }, { aboveRequest: true })).rejects.toMatchObject({ response: { error: 'TOPUP_AMOUNT_OUT_OF_RANGE' } });
+    // صاحب الطلب لا يراجعه ولو كان موظفًا
+    await expect(topups.approve(customerId, t.id, {})).rejects.toMatchObject({ status: 403, response: { error: 'TOPUP_SELF_REVIEW' } });
+    await expect(topups.reject(customerId, t.id, 'لم يصل')).rejects.toMatchObject({ status: 403, response: { error: 'TOPUP_SELF_REVIEW' } });
+    expect(await balance()).toBe('0');
     const done = await topups.approve(ownerId, t.id, { amount: '450', note: 'وصل 450 فقط' });
     expect(done).toMatchObject({ status: 'APPROVED', amount: '500', creditedAmount: '450', reviewNote: 'وصل 450 فقط' });
     expect(await balance()).toBe('450');

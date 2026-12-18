@@ -20,6 +20,8 @@ export const WALLET_LABEL = 'المحفظة';
 export const CARD_LABEL = 'بطاقة';
 export const TRANSFER_LABEL = 'تحويل';
 export const OTHER_LABEL = 'أخرى';
+/** نقد وصل لشحن محفظة: يُحسب مع نقد التطبيق، لا مع المبيعات. */
+export const TOPUP_LABEL = 'شحن محفظة';
 
 type DayRow = { day: Date; orders: number; revenue: string; cost: string; delivered: number };
 type MethodRow = { key: string; gateway: string | null; name: string | null; orders: number; revenue: string };
@@ -27,7 +29,22 @@ type ProductRow = {
   productId: string; sku: string; nameAr: string; units: number; revenue: string; profit: string;
   belowUnits: number; belowLoss: string;
 };
+/** شحنات مقبولة لكل تطبيق وعملة؛ base بعملة الأساس بسعر يوم الموافقة (null إن لم يوجد سعر). */
+type TopupRow = { key: string; name: string; currency: string; count: number; amount: string; base: string | null };
 type LossRow = { refunds: string; refundCount: number; owedCount: number; owedValue: string };
+
+/** سطر «النقد الذي وصلك اليوم»: دفع طلبات، أو شحن محفظة (kind = topup) بمبلغه الأصلي في local. */
+export interface CashRow {
+  method: string;
+  gateway: PayMethod['gateway'];
+  logo: string | null;
+  amount: string;
+  orders: number;
+  kind?: 'topup';
+  label?: string;
+  topups?: number;
+  local?: { amount: string; currency: string };
+}
 
 export interface PayMethod {
   method: string;
@@ -54,7 +71,7 @@ export class ReportSummaryService {
     const todayStart = new Date(new Date(now).setUTCHours(0, 0, 0, 0));
     const tomorrow = new Date(todayStart.getTime() + DAY_MS);
 
-    const [days, todayRows, methods, todayMethods, customers, products, countries, losses, logos] =
+    const [days, todayRows, methods, todayMethods, customers, products, countries, losses, logos, topups, todayTopups] =
       await Promise.all([
         this.days(from, to),
         this.days(todayStart, tomorrow),
@@ -65,6 +82,8 @@ export class ReportSummaryService {
         this.countries(from, to),
         this.losses(from, to),
         this.logos(),
+        this.topups(from, to),
+        this.topups(todayStart, tomorrow),
       ]);
 
     // ── totals and the per-day series (every day present) ──
@@ -105,7 +124,14 @@ export class ReportSummaryService {
       // money that actually came in today; a wallet payment spends a balance received earlier
       cashByMethod: this.label(todayMethods, logos)
         .filter((m) => m.gateway !== 'WALLET')
-        .map((m) => ({ method: m.method, gateway: m.gateway, logo: m.logo, amount: m.revenue, orders: m.orders })),
+        .map((m): CashRow => ({ method: m.method, gateway: m.gateway, logo: m.logo, amount: m.revenue, orders: m.orders }))
+        // شحن المحافظ نقد وصل اليوم إلى التطبيق نفسه، فيُطابق كشف بنكيلي أو مصرفي؛ معلَّم ومنفصل عن الطلبات
+        .concat(
+          todayTopups.map((r): CashRow => ({
+            method: r.name, gateway: 'MANUAL', logo: logos.get(r.key) ?? null, amount: usd(D(r.base ?? 0)), orders: 0,
+            kind: 'topup', label: TOPUP_LABEL, topups: r.count, local: { amount: D(r.amount).toString(), currency: r.currency },
+          })),
+        ),
       walletUsed: (() => {
         const w = this.label(todayMethods, logos).find((m) => m.gateway === 'WALLET');
         return { amount: w?.revenue ?? '0.00', orders: w?.orders ?? 0 };
@@ -155,6 +181,16 @@ export class ReportSummaryService {
           revenue: usd(D(p.revenue)), profit: usd(D(p.profit)),
         })),
       byCountry: countries.map((c) => ({ ...c, revenue: usd(D(c.revenue)) })),
+      // شحن المحافظ في الفترة: نقد دخل وليس مبيعات؛ لا يدخل في الإيراد ولا الربح
+      topups: {
+        label: TOPUP_LABEL,
+        count: topups.reduce((n, r) => n + r.count, 0),
+        amount: usd(topups.reduce((sum, r) => sum.plus(D(r.base ?? 0)), D(0))),
+        byMethod: topups.map((r) => ({
+          method: r.name, logo: logos.get(r.key) ?? null, currency: r.currency, count: r.count,
+          amount: D(r.amount).toString(), amountBase: usd(D(r.base ?? 0)),
+        })),
+      },
       series,
     };
   }
@@ -296,6 +332,36 @@ export class ReportSummaryService {
                END AS value
       ) owed
       WHERE o."paidAt" >= ${from} AND o."paidAt" < ${to} AND o."status" <> 'REFUNDED'
+    `;
+  }
+
+  /**
+   * شحنات المحفظة المقبولة في الفترة (بتاريخ الموافقة) لكل تطبيق وعملة: المبلغ المضاف فعلًا، ومقابله
+   * بعملة الأساس بآخر سعر صرف فعّال يوم الموافقة. التطبيق من نسخة الحساب المحفوظة في الطلب.
+   */
+  private topups(from: Date, to: Date) {
+    return this.prisma.$queryRaw<TopupRow[]>`
+      SELECT LOWER(BTRIM(t."accountMethod")) AS key,
+             MIN(BTRIM(t."accountMethod")) AS name,
+             t."currency",
+             COUNT(*)::int AS count,
+             SUM(t."creditedAmount")::text AS amount,
+             SUM(t."creditedAmount" / fx.rate)::text AS base
+      FROM "wallet_topups" t
+      LEFT JOIN LATERAL (
+        SELECT CASE WHEN b."isBase" THEN 1 ELSE (
+                 SELECT r."rate" FROM "fx_rates" r
+                 JOIN "currencies" bc ON bc."code" = r."baseCurrency" AND bc."isBase"
+                 WHERE r."quoteCurrency" = t."currency" AND r."isActive" AND r."rate" > 0
+                   AND r."effectiveAt" <= t."reviewedAt" AND (r."expiresAt" IS NULL OR r."expiresAt" > t."reviewedAt")
+                 ORDER BY r."effectiveAt" DESC
+                 LIMIT 1
+               ) END AS rate
+        FROM "currencies" b WHERE b."code" = t."currency"
+      ) fx ON TRUE
+      WHERE t."status" = 'APPROVED' AND t."reviewedAt" >= ${from} AND t."reviewedAt" < ${to}
+      GROUP BY 1, t."currency"
+      ORDER BY SUM(t."creditedAmount" / fx.rate) DESC NULLS LAST, COUNT(*) DESC
     `;
   }
 

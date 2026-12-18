@@ -33,6 +33,15 @@ const alreadyReviewed = (status: WalletTopupStatus) =>
   new ConflictException({ message: 'هذا الطلب رُوجع من قبل', error: 'TOPUP_ALREADY_REVIEWED', status });
 const bad = (error: string, message: string, extra: Record<string, unknown> = {}) =>
   new BadRequestException({ message, error, ...extra });
+// الموظف لا يراجع شحن محفظته هو (فصل المهام)
+const selfReview = () =>
+  new ForbiddenException({ message: 'لا يمكنك مراجعة طلب شحن محفظتك أنت؛ يراجعه موظف آخر', error: 'TOPUP_SELF_REVIEW' });
+
+/** ما يُسمح به للموظف عند الموافقة، يحدّده المتحكّم من صلاحياته. */
+export interface ApproveOptions {
+  /** إضافة أكثر من المبلغ المطلوب تحتاج صلاحية wallet.adjust فوق صلاحية الموافقة. */
+  aboveRequest?: boolean;
+}
 
 type Proof = { id: string; createdAt: Date };
 
@@ -437,9 +446,10 @@ export class WalletTopupService {
    * المال وصل: تُضاف الحركة إلى المحفظة في معاملة واحدة. قفل المحفظة أولًا (ADR 010) ثم صف الطلب
    * FOR UPDATE، والطلب يجب أن يكون قيد المراجعة؛ الموافقة الثانية تنتظر ثم تجده مُراجَعًا (409).
    */
-  async approve(actorId: string, id: string, dto: ApproveTopupDto) {
+  async approve(actorId: string, id: string, dto: ApproveTopupDto, opts: ApproveOptions = {}) {
     const head = await this.prisma.walletTopup.findUnique({ where: { id }, select: { userId: true, currency: true } });
     if (!head) throw notFound();
+    if (head.userId === actorId) throw selfReview();
     const s = await this.settings();
     const note = dto.note?.trim() || null;
     await this.ensureWallet(head.userId, head.currency);
@@ -447,6 +457,7 @@ export class WalletTopupService {
     const done = await this.prisma.$transaction(async (tx) => {
       await this.wallet.lockWallet(head.userId, head.currency, tx);
       const t = await this.lock(tx, id);
+      if (t.userId === actorId) throw selfReview();
       if (t.status !== 'UNDER_REVIEW') throw alreadyReviewed(t.status);
 
       let credited = t.amount;
@@ -456,6 +467,13 @@ export class WalletTopupService {
         const currency = await tx.currency.findUnique({ where: { code: t.currency }, select: { decimals: true } });
         if (credited.lte(0) || credited.decimalPlaces() > (currency?.decimals ?? 2)) {
           throw bad('TOPUP_AMOUNT_INVALID', 'The credited amount must be a positive amount in the top-up currency');
+        }
+        // أكثر مما طلبه الزبون = إضافة رصيد لم يُطلب: تحتاج wallet.adjust
+        if (credited.gt(t.amount) && !opts.aboveRequest) {
+          throw new ForbiddenException({
+            message: 'إضافة أكثر من المبلغ المطلوب تحتاج صلاحية تعديل الأرصدة (wallet.adjust)',
+            error: 'TOPUP_AMOUNT_ABOVE_REQUEST',
+          });
         }
         if (max && credited.gt(max)) {
           throw bad('TOPUP_AMOUNT_OUT_OF_RANGE', `The credited amount cannot exceed ${max} ${t.currency}`, { max });
@@ -519,6 +537,7 @@ export class WalletTopupService {
   async reject(actorId: string, id: string, reason: string) {
     await this.prisma.$transaction(async (tx) => {
       const t = await this.lock(tx, id);
+      if (t.userId === actorId) throw selfReview();
       if (t.status === 'APPROVED' || t.status === 'REJECTED') throw alreadyReviewed(t.status);
       if (t.status !== 'UNDER_REVIEW' && t.status !== 'AWAITING_TRANSFER') throw wrongStatus(t.status);
       const now = new Date();

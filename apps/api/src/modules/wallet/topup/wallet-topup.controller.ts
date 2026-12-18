@@ -5,7 +5,7 @@ import { ApiBearerAuth, ApiConsumes, ApiHeader, ApiOperation, ApiTags } from '@n
 import { Throttle } from '@nestjs/throttler';
 import { Response } from 'express';
 
-import { CurrentUser } from '../../../common/decorators/current-user.decorator';
+import { AuthUser, CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../../common/decorators/require-permissions.decorator';
 import { Idempotent } from '../../../common/idempotency/idempotent.decorator';
 import { IdempotencyInterceptor } from '../../../common/idempotency/idempotency.interceptor';
@@ -101,8 +101,10 @@ export class WalletTopupAdminController {
 
   @ApiOperation({ summary: 'The money arrived: credit the wallet once (optional different amount needs a note)' })
   @RequirePermissions('orders.fulfil_manual') @HttpCode(200) @Post(':id/approve')
-  approve(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ApproveTopupDto, @CurrentUser('id') actorId: string) {
-    return this.topups.approve(actorId, id, dto);
+  approve(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ApproveTopupDto, @CurrentUser() user: AuthUser) {
+    // أكثر من المطلوب: لمن يملك wallet.adjust (والمالك super_admin يملك كل الصلاحيات)
+    const aboveRequest = user.roles.includes('super_admin') || user.permissions.includes('wallet.adjust');
+    return this.topups.approve(user.id, id, dto, { aboveRequest });
   }
 
   @RequirePermissions('orders.fulfil_manual') @HttpCode(200) @Post(':id/reject')

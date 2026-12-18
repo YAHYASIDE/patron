@@ -312,13 +312,34 @@ describe('WalletTopupService', () => {
       await expect(service.approve('owner', 't1', { amount: '450' })).rejects.toMatchObject({ response: { error: 'TOPUP_NOTE_REQUIRED' } });
       await expect(service.approve('owner', 't1', { amount: '0', note: 'x' })).rejects.toMatchObject({ response: { error: 'TOPUP_AMOUNT_INVALID' } });
       await expect(service.approve('owner', 't1', { amount: '450.123', note: 'x' })).rejects.toMatchObject({ response: { error: 'TOPUP_AMOUNT_INVALID' } });
-      await expect(service.approve('owner', 't1', { amount: '60000', note: 'x' })).rejects.toMatchObject({ response: { error: 'TOPUP_AMOUNT_OUT_OF_RANGE' } });
+      await expect(service.approve('owner', 't1', { amount: '60000', note: 'x' }, { aboveRequest: true })).rejects.toMatchObject({ response: { error: 'TOPUP_AMOUNT_OUT_OF_RANGE' } });
       expect(wallet.credit).not.toHaveBeenCalled();
       await service.approve('owner', 't1', { amount: '450', note: 'وصل 450' });
       expect(wallet.credit.mock.calls[0][0].amount.toString()).toBe('450');
       expect(tx.walletTopup.updateMany.mock.calls[0][0].data).toMatchObject({ reviewNote: 'وصل 450' });
       // the same amount as requested needs no note
       await service.approve('owner', 't1', { amount: '500.00' });
+    });
+
+    it('a staff member cannot approve their own top-up (403 TOPUP_SELF_REVIEW)', async () => {
+      await expect(service.approve('u1', 't1', {})).rejects.toMatchObject({ status: 403, response: { error: 'TOPUP_SELF_REVIEW' } });
+      expect(wallet.credit).not.toHaveBeenCalled();
+      expect(tx.walletTopup.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('more than requested needs wallet.adjust on top of the approval permission', async () => {
+      await expect(service.approve('owner', 't1', { amount: '600', note: 'وصل 600' })).rejects.toMatchObject({
+        status: 403, response: { error: 'TOPUP_AMOUNT_ABOVE_REQUEST' },
+      });
+      await expect(service.approve('owner', 't1', { amount: '600', note: 'وصل 600' }, { aboveRequest: false })).rejects.toMatchObject({
+        response: { error: 'TOPUP_AMOUNT_ABOVE_REQUEST' },
+      });
+      expect(wallet.credit).not.toHaveBeenCalled();
+      // مع wallet.adjust: مسموح، ويبقى تحت الحد الأعلى ويحتاج ملاحظة
+      await expect(service.approve('owner', 't1', { amount: '600' }, { aboveRequest: true })).rejects.toMatchObject({ response: { error: 'TOPUP_NOTE_REQUIRED' } });
+      await expect(service.approve('owner', 't1', { amount: '60000', note: 'x' }, { aboveRequest: true })).rejects.toMatchObject({ response: { error: 'TOPUP_AMOUNT_OUT_OF_RANGE' } });
+      await service.approve('owner', 't1', { amount: '600', note: 'وصل 600' }, { aboveRequest: true });
+      expect(wallet.credit.mock.calls[0][0].amount.toString()).toBe('600');
     });
 
     it('404 for a request that does not exist', async () => {
@@ -346,6 +367,12 @@ describe('WalletTopupService', () => {
       expect(wallet.credit).not.toHaveBeenCalled();
       expect(tx.notification.create.mock.calls[0][0].data.bodyAr).toContain('لم يصل المبلغ');
       expect(staff.resolve).toHaveBeenCalledWith(submittedKey('t1'));
+    });
+
+    it('a staff member cannot reject their own top-up (403 TOPUP_SELF_REVIEW)', async () => {
+      tx.walletTopup.findUnique.mockResolvedValue(row({ status: 'UNDER_REVIEW' }));
+      await expect(service.reject('u1', 't1', 'لم يصل')).rejects.toMatchObject({ status: 403, response: { error: 'TOPUP_SELF_REVIEW' } });
+      expect(tx.walletTopup.updateMany).not.toHaveBeenCalled();
     });
 
     it('refuses a reviewed, cancelled or changed request', async () => {
