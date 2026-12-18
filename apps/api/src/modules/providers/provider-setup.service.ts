@@ -12,6 +12,7 @@ import { BRAND_SEARCH_PAGES, brandKeyOf, brandSearchTerm, draftFingerprint, draf
 import { activationStatus, afterDiscount, mapLimit, raisedPrices, type OfferNow } from './gamesdrop-activation';
 import { hasCatalog, type CatalogOffer } from './adapters/provider-adapter.interface';
 import { ProviderHttpError } from './adapters/base-http.adapter';
+import { BULK_CATEGORIES } from './bulk-catalog.service';
 import { ConnectProviderDto, LinkProductDto, ProviderLimitsDto } from './dto/provider-setup.dto';
 
 const DEFAULTS: Record<string, { name: string; baseUrl: string }> = {
@@ -167,7 +168,8 @@ export class ProviderSetupService {
   /** منتجاتنا المرتبطة بهذا المورّد، مجمّعة بالعلامة كما يجمّعها المتجر. */
   private async brandsOf(providerId: string) {
     const rows = await this.prisma.productProvider.findMany({
-      where: { providerId, product: { deletedAt: null } },
+      // الأقسام الكبيرة (آلاف المفاتيح والبطاقات) ليست علامات للمسودات، وتحميلها كلها يثقل الذاكرة
+      where: { providerId, product: { deletedAt: null, NOT: { category: { slug: { in: BULK_CATEGORIES } } } } },
       select: {
         providerSku: true,
         product: {
@@ -321,6 +323,8 @@ export class ProviderSetupService {
   /**
    * «تفعيل كل المتوفّر»: يفحص كل منتج مربوط بالمورّد بسعره وتوفّره الآن (قراءة فقط)،
    * ويقول لكل واحد هل يُفعَّل أم لماذا لا. لا يكتب شيئًا ولا يشتري.
+   * الأقسام الكبيرة (آلاف العروض) لا تُسأل عنها واحدًا واحدًا داخل طلب HTTP: أسعارها تُفحص يوميًا
+   * من الكتالوج في BulkCatalogService، إلا روابط اختارها المالك بأسمائها (onlyLinkIds).
    */
   async activationPlan(providerId: string, onlyLinkIds?: string[]) {
     const { adapter, creds } = await this.registry.credentialsFor(providerId);
@@ -328,7 +332,12 @@ export class ProviderSetupService {
       throw new BadRequestException('التفعيل الجماعي متاح لحساب GamesDrop فقط.');
     }
     const rows = await this.prisma.productProvider.findMany({
-      where: { providerId, product: { deletedAt: null }, ...(onlyLinkIds && { id: { in: onlyLinkIds } }) },
+      where: {
+        providerId,
+        ...(onlyLinkIds
+          ? { product: { deletedAt: null }, id: { in: onlyLinkIds } }
+          : { product: { deletedAt: null, NOT: { category: { slug: { in: BULK_CATEGORIES } } } } }),
+      },
       select: {
         id: true, providerSku: true, providerCost: true, isActive: true,
         product: {
@@ -480,18 +489,22 @@ export class ProviderSetupService {
     return rates;
   }
 
-  /** Our products linked to this supplier, with the margin at today's prices. */
-  async links(providerId: string) {
-    const rows = await this.prisma.productProvider.findMany({
-      where: { providerId },
-      include: {
-        product: { select: { id: true, nameAr: true, sku: true, sellPrice: true, currency: true, delivery: true } },
-        provider: { select: { extraConfig: true } },
-      },
-      orderBy: { createdAt: 'asc' },
-    });
+  /**
+   * Our products linked to this supplier, with the margin at today's prices.
+   * @param onlyId رابط واحد بعينه (بعد الربط) بدل تحميل آلاف الروابط للبحث عنه.
+   */
+  async links(providerId: string, onlyId?: string) {
+    // عملة المورّد تُقرأ مرة واحدة، لا مع كل رابط
+    const [provider, rows] = await Promise.all([
+      this.prisma.provider.findUnique({ where: { id: providerId }, select: { extraConfig: true } }),
+      this.prisma.productProvider.findMany({
+        where: { providerId, ...(onlyId && { id: onlyId }) },
+        include: { product: { select: { id: true, nameAr: true, sku: true, sellPrice: true, currency: true, delivery: true } } },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+    const supplierCurrency = (provider?.extraConfig as { currency?: string } | null)?.currency ?? null;
     return rows.map((r) => {
-      const supplierCurrency = (r.provider.extraConfig as { currency?: string } | null)?.currency ?? null;
       const sell = Number(r.product.sellPrice);
       const cost = Number(r.providerCost);
       return {
@@ -532,7 +545,7 @@ export class ProviderSetupService {
         },
       });
       await this.audit(actorId, 'providers.link_product', row.id);
-      return (await this.links(providerId)).find((l) => l.id === row.id);
+      return (await this.links(providerId, row.id))[0];
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException({ error: 'OFFER_ALREADY_LINKED', message: 'This supplier offer is linked to another product' });

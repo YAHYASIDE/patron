@@ -196,13 +196,26 @@ describe('ProviderSetupService', () => {
   });
 
   it('margin is computed only when the shop and supplier currencies match', async () => {
+    prisma.provider.findUnique.mockResolvedValue({ extraConfig: { currency: 'USD' } });
     prisma.productProvider.findMany.mockResolvedValue([
-      { id: 'a', productId: 'p1', providerSku: '101', providerCost: '0.99', isActive: true, product: { nameAr: 'أ', sku: 'A', sellPrice: '1.50', currency: 'USD', delivery: 'AUTO_PROVIDER' }, provider: { extraConfig: { currency: 'USD' } } },
-      { id: 'b', productId: 'p2', providerSku: '102', providerCost: '4.90', isActive: false, product: { nameAr: 'ب', sku: 'B', sellPrice: '200', currency: 'MRU', delivery: 'MANUAL' }, provider: { extraConfig: { currency: 'USD' } } },
+      { id: 'a', productId: 'p1', providerSku: '101', providerCost: '0.99', isActive: true, product: { nameAr: 'أ', sku: 'A', sellPrice: '1.50', currency: 'USD', delivery: 'AUTO_PROVIDER' } },
+      { id: 'b', productId: 'p2', providerSku: '102', providerCost: '4.90', isActive: false, product: { nameAr: 'ب', sku: 'B', sellPrice: '200', currency: 'MRU', delivery: 'MANUAL' } },
     ]);
     const [a, b] = await service.links('prov-1');
     expect(a).toMatchObject({ margin: 0.51, autoDelivery: true });
     expect(b).toMatchObject({ margin: null, autoDelivery: false });
+    // عملة المورّد تُقرأ مرة واحدة، لا مع كل رابط
+    expect(prisma.provider.findUnique).toHaveBeenCalledTimes(1);
+    expect(prisma.productProvider.findMany.mock.calls[0][0]).not.toHaveProperty('include.provider');
+  });
+
+  it('after linking, only the new link is loaded back, not every link of the supplier', async () => {
+    prisma.productProvider.findMany.mockResolvedValue([
+      { id: 'link-1', productId: 'p1', providerSku: '101', providerCost: '0.99', isActive: false, product: { nameAr: 'أ', sku: 'A', sellPrice: '1.50', currency: 'USD', delivery: 'MANUAL' } },
+    ]);
+    const row = await service.link('prov-1', { productId: 'p1', providerSku: '101', providerCost: 0.99 } as any, 'owner');
+    expect(row).toMatchObject({ id: 'link-1', providerSku: '101' });
+    expect(prisma.productProvider.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { providerId: 'prov-1', id: 'link-1' } }));
   });
 
   it('the test order reports the outcome without echoing any code', async () => {
@@ -258,6 +271,10 @@ describe('ProviderSetupService', () => {
         sellPrice: 1.1, maxCost: 1.03, fixed: [{ id: 'price-5', currencyCode: 'MRU', from: 30, to: 44 }],
       });
       expect(adapter.quoteOffer).toHaveBeenCalledTimes(4); // المفعّل من قبل لا يُسأل عنه
+      // آلاف المفاتيح والبطاقات لا تُسأل عنها واحدًا واحدًا داخل الطلب: يفحصها الكتالوج اليومي
+      expect(prisma.productProvider.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { providerId: 'prov-1', product: { deletedAt: null, NOT: { category: { slug: { in: ['pc-keys', 'intl-cards'] } } } } },
+      }));
       expect(prisma.productProvider.update).not.toHaveBeenCalled();
       expect(prisma.product.update).not.toHaveBeenCalled();
     });

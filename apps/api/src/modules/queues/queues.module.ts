@@ -13,6 +13,7 @@ import { MetricsCollector } from './processors/metrics.collector';
 import { CHECK_WATCHES_JOB, WATCHES_QUEUE, WatchesProcessor } from './processors/watches.processor';
 import { BACKUP_TICK_JOB, BACKUPS_QUEUE, BackupProcessor } from './processors/backup.processor';
 import { INTEL_SCAN_JOB, INTEL_SCAN_PATTERN, INTELLIGENCE_QUEUE, IntelligenceProcessor } from './processors/intelligence.processor';
+import { moveSupplierSchedules, SUPPLIER_QUEUE, SupplierCatalogProcessor } from './processors/supplier-catalog.processor';
 import { ReportsModule } from '../reports/reports.module';
 
 import { OrdersModule } from '../orders/orders.module';
@@ -61,6 +62,7 @@ import { IntelligenceModule } from '../intelligence/intelligence.module';
       { name: WATCHES_QUEUE },
       { name: BACKUPS_QUEUE },
       { name: INTELLIGENCE_QUEUE },
+      { name: SUPPLIER_QUEUE },
     ),
     OrdersModule,
     ProvidersModule,
@@ -83,6 +85,7 @@ import { IntelligenceModule } from '../intelligence/intelligence.module';
     WatchesProcessor,
     BackupProcessor,
     IntelligenceProcessor,
+    SupplierCatalogProcessor,
   ],
   exports: [BullModule],
 })
@@ -93,6 +96,7 @@ export class QueuesModule implements OnModuleInit {
     @InjectQueue(WATCHES_QUEUE) private watches: Queue,
     @InjectQueue(BACKUPS_QUEUE) private backups: Queue,
     @InjectQueue(INTELLIGENCE_QUEUE) private intelligence: Queue,
+    @InjectQueue(SUPPLIER_QUEUE) private supplier: Queue,
   ) {}
 
   /** Repeatable jobs are idempotent by key — re-registering on deploy is safe. */
@@ -117,10 +121,6 @@ export class QueuesModule implements OnModuleInit {
       [JOBS.ROLLUP_DAILY, '15 1 * * *'],
       [JOBS.RETENTION, '30 3 * * *'],
       [JOBS.TABLE_SIZES, '0 6 * * *'],
-      // فحص أسعار المورّد يوميًا 05:43 بتوقيت غرينتش (موريتانيا)، بعيدًا عن المهام الأخرى
-      [JOBS.PRICE_WATCH, '43 5 * * *'],
-      // أقسام المورّد الكبيرة (مفاتيح ستيم، بطاقات الدول الأخرى): فحص الأسعار من الكتالوج ودفعة جديدة، يوميًا 02:27
-      [JOBS.BULK_CATALOG, '27 2 * * *'],
     ];
 
     for (const [name, pattern] of schedule) {
@@ -131,6 +131,9 @@ export class QueuesModule implements OnModuleInit {
         removeOnFail: { count: 200 },
       });
     }
+
+    // مهام المورّد الطويلة في طابورها (تزامن 1)، وتُحذف جدولتها القديمة من maintenance
+    await moveSupplierSchedules(this.maintenance, this.supplier);
 
     // متابعة طلبات المورّد التي قَبِلها ولم يسلّمها بعد، كل دقيقة
     await this.fulfilment.add(JOBS.POLL_PENDING, {}, {

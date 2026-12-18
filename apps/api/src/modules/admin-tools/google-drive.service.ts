@@ -45,6 +45,10 @@ export const RESUMABLE_CHUNK_BYTES = 8 * 1024 * 1024;
 export const MAX_UPLOAD_STALLS = 3;
 const STATE_TTL_MS = 10 * 60_000;
 const UPLOAD_FIELDS = 'id,name,size,createdTime';
+/** مهلة طلبات Google العادية (رموز، مجلد، بحث): طلب معلّق لا يحجز المهمة أو طلب المالك بلا نهاية. */
+const REQUEST_TIMEOUT_MS = 20_000;
+/** مهلة رفع قطعة (حتى 8MB) أو ملف صغير كامل، على اتصال بطيء. */
+const UPLOAD_TIMEOUT_MS = 120_000;
 
 export type DriveFileKind = 'daily' | 'weekly' | 'manual';
 
@@ -214,6 +218,7 @@ export class GoogleDriveService {
   private async tokenRequest(form: Record<string, string>, what: string) {
     const res = await fetch(TOKEN_URL, {
       method: 'POST',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(form).toString(),
     });
@@ -257,6 +262,7 @@ export class GoogleDriveService {
         const token = this.crypto.decrypt(enc);
         await fetch(REVOKE_URL, {
           method: 'POST',
+          signal: AbortSignal.timeout(10_000),
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ token }).toString(),
         });
@@ -298,6 +304,7 @@ export class GoogleDriveService {
   private async call<T>(method: string, url: string, what: string, body?: Json): Promise<T> {
     const res = await fetch(url, {
       method,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: { authorization: `Bearer ${await this.accessToken()}`, ...(body && { 'content-type': 'application/json; charset=UTF-8' }) },
       ...(body && { body: JSON.stringify(body) }),
     });
@@ -312,6 +319,7 @@ export class GoogleDriveService {
     if (known) {
       const res = await fetch(`${DRIVE}/files/${encodeURIComponent(known)}?fields=id,trashed`, {
         headers: { authorization: `Bearer ${await this.accessToken()}` },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       const f = (await res.json().catch(() => ({}))) as { id?: string; trashed?: boolean };
       if (res.ok && f.id && !f.trashed) return known;
@@ -343,6 +351,7 @@ export class GoogleDriveService {
     ]);
     const res = await fetch(`${UPLOAD}/files?uploadType=multipart&fields=${UPLOAD_FIELDS}`, {
       method: 'POST',
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
       headers: { authorization: `Bearer ${token}`, 'content-type': `multipart/related; boundary=${boundary}` },
       body,
     });
@@ -388,6 +397,7 @@ export class GoogleDriveService {
     const token = await this.accessToken();
     const start = await fetch(`${UPLOAD}/files?uploadType=resumable&fields=${UPLOAD_FIELDS}`, {
       method: 'POST',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: {
         authorization: `Bearer ${token}`,
         'content-type': 'application/json; charset=UTF-8',
@@ -408,6 +418,7 @@ export class GoogleDriveService {
       if (chunk.length !== length) throw new BadRequestException({ error: 'GDRIVE_ERROR', message: 'The backup file changed while it was uploaded' });
       const res = await fetch(session, {
         method: 'PUT',
+        signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
         // 308 هنا «استمر» لا تحويل
         redirect: 'manual',
         headers: { 'content-type': 'application/octet-stream', 'content-range': `bytes ${offset}-${offset + length - 1}/${size}` },

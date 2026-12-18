@@ -45,7 +45,7 @@ export class CatalogPublicController {
 
   @Header('Cache-Control', CATALOG_CACHE) @Get('games') gameList(@Query() query: QueryCatalogDto) { return this.games.findAll(query); }
 
-  @Header('Cache-Control', CATALOG_CACHE) @Get('games/:idOrSlug') game(@Param('idOrSlug') idOrSlug: string) { return this.games.findOne(idOrSlug); }
+  @Header('Cache-Control', CATALOG_CACHE) @Get('games/:idOrSlug') game(@Param('idOrSlug') idOrSlug: string) { return this.games.findOne(idOrSlug, true); }
 
   /** علامات بطاقات الدول الأخرى (بطاقة لكل علامة)؛ بطاقاتها بـ products?category=intl-cards&brand=<key>. */
   @Header('Cache-Control', CATALOG_CACHE) @Get('card-brands') cardBrands(@Query() query: QueryCatalogDto) {
