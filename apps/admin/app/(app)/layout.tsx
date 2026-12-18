@@ -42,6 +42,7 @@ const NAV: NavGroup[] = [
     id: 'money',
     label: 'المالية',
     items: [
+      { href: '/wallet-topups', label: 'شحن المحافظ', icon: 'wallet' },
       { href: '/bank-notices', label: 'إشعارات البنك', icon: 'bank' },
       { href: '/usdt', label: 'طلبات USDT', icon: 'coins' },
       { href: '/payment-methods', label: 'وسائل الدفع', icon: 'card' },
@@ -198,6 +199,14 @@ function Icon({ name }: { name: string }) {
           <path d="m9 12 2 2 4-4" />
         </svg>
       );
+    case 'wallet':
+      return (
+        <svg {...common}>
+          <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h12A1.5 1.5 0 0 1 19 6.5V8" />
+          <rect x="3" y="8" width="18" height="11" rx="2.5" />
+          <path d="M16 13.5h2" />
+        </svg>
+      );
     case 'coins':
       return (
         <svg {...common}>
@@ -348,6 +357,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     '/orders': pulse?.pendingTransfers ?? 0,
     '/verifications': pendingCodes,
     '/support': pulse?.openTickets ?? 0,
+    // طلبات شحن أرسل أصحابها الإيصال وتنتظر المراجعة
+    '/wallet-topups': pulse?.pendingTopups ?? 0,
   };
 
   useEffect(() => {
