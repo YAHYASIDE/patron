@@ -10,6 +10,14 @@ export interface IncomingFile {
   size: number;
 }
 
+/**
+ * سقف الإيصالات لكل تحويل (ولكل طلب USDT). الإيصالات لا تُحذف أبدًا، فهذا الحد وحده يمنع
+ * رفعًا متكررًا من ملء قاعدة البيانات؛ الحادي عشر يُرفض ولا يُمحى قديم لإفساح المكان.
+ */
+export const MAX_PROOFS_PER_PAYMENT = 10;
+export const PROOF_LIMIT_MESSAGE =
+  `بلغتَ الحد الأقصى لإيصالات هذا التحويل (${MAX_PROOFS_PER_PAYMENT}). تواصل معنا إن احتجت إلى إرسال إيصال آخر.`;
+
 /** The phone compresses receipts; this is the ceiling for a logo or a banner picture. */
 export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 

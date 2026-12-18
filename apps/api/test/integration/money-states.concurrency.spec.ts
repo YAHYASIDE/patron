@@ -8,7 +8,7 @@ import { PaymentsService } from '../../src/modules/payments/payments.service';
 import { RefundsService } from '../../src/modules/refunds/refunds.service';
 import { WalletService } from '../../src/modules/wallet/wallet.service';
 import { ProviderEngine } from '../../src/modules/providers/provider-engine.service';
-import { UploadsService } from '../../src/modules/uploads/uploads.service';
+import { MAX_PROOFS_PER_PAYMENT, UploadsService } from '../../src/modules/uploads/uploads.service';
 
 /**
  * حالات المال على Postgres حقيقي: الأقفال والفهارس الجزئية والتراجع عن المعاملة
@@ -585,6 +585,22 @@ describe('Money states: payments, refunds, cancels and coupons on a real databas
       await expect(withUploads.proof(transfer.id, first.proofId)).resolves.toMatchObject({ mime: 'image/jpeg' });
       const other = await newPayment((await newOrder()).id, 'MANUAL', 'INITIATED');
       await expect(withUploads.proof(other.id, first.proofId)).rejects.toThrow('No receipt');
+    });
+
+    it('receipts racing at the cap never exceed 10 and every earlier one is kept', async () => {
+      const order = await newOrder();
+      const transfer = await newPayment(order.id, 'MANUAL', 'INITIATED');
+      const earlier: string[] = [];
+      for (let i = 0; i < MAX_PROOFS_PER_PAYMENT - 1; i++) earlier.push((await withUploads.attachProof(transfer.id, userId, JPEG)).proofId);
+
+      // خمس رفعات متزامنة والمتبقي مكان واحد: يُقبل واحد بالضبط تحت قفل الطلب
+      const results = await Promise.allSettled(Array.from({ length: 5 }, () => withUploads.attachProof(transfer.id, userId, JPEG)));
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      for (const r of results) if (r.status === 'rejected') expect(err(r)).toBe('PROOF_LIMIT_REACHED');
+
+      const kept = await prisma.upload.findMany({ where: { paymentId: transfer.id, kind: 'payment_proof' }, select: { id: true } });
+      expect(kept).toHaveLength(MAX_PROOFS_PER_PAYMENT);
+      expect(kept.map((u) => u.id)).toEqual(expect.arrayContaining(earlier));
     });
 
     it('an INITIATED transfer with a receipt reaches the owner (queue and attention list) and can be approved', async () => {

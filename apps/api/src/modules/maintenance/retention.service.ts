@@ -4,12 +4,15 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 /**
  * Data retention.
  *
- * Six tables grow without bound and none of them were being pruned: outbox
- * events, provider calls, audit logs, login attempts, notifications and
- * verification tokens. At a million orders these dominate the database — and
- * more importantly, they slow down the queries that share their indexes.
+ * Noise tables grow without bound: published outbox events, login attempts,
+ * notifications, store events, verification and refresh tokens, idempotency
+ * records. At a million orders these dominate the database — and more
+ * importantly, they slow down the queries that share their indexes.
  *
- * Deletes are chunked. A single `DELETE FROM provider_calls WHERE createdAt <
+ * لا يُنظَّف هنا ما هو سجل عمليات: سجل التدقيق (audit_logs) وسجلات الشراء من المزوّدين
+ * (provider_calls) تُحفظ للأبد، ومثلها السجلات المالية والإيصالات.
+ *
+ * Deletes are chunked. A single `DELETE FROM login_attempts WHERE createdAt <
  * ...` matching two million rows takes an ACCESS EXCLUSIVE-adjacent lock long
  * enough to stall writes, and generates a WAL spike that can fill the disk.
  */

@@ -8,7 +8,7 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { TxClient } from '../../common/locking/lock-order';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
-import { IncomingFile, MAX_UPLOAD_BYTES, sniffImage } from '../uploads/uploads.service';
+import { IncomingFile, MAX_PROOFS_PER_PAYMENT, MAX_UPLOAD_BYTES, PROOF_LIMIT_MESSAGE, sniffImage } from '../uploads/uploads.service';
 import { MANUAL_ACCOUNTS_KEY, ManualAccount, isUsable, normalizeAccount } from '../payments/gateways/manual.gateway';
 import { UsdtConfigService } from './usdt-config.service';
 import { CreateUsdtOrderDto, SubmitUsdtPaymentDto, UsdtOrdersQueryDto, UsdtQuoteDto } from './dto/usdt.dto';
@@ -300,6 +300,11 @@ export class UsdtService {
     const proofId = await this.prisma.$transaction(async (tx) => {
       const order = await this.lockOwn(tx, id, userId);
       if (order.status !== 'AWAITING_PAYMENT' && order.status !== 'UNDER_REVIEW') throw wrongStatus(order.status);
+      // سقف الإيصالات يُعدّ تحت قفل الطلب من سجل أحداثه (لا مفتاح يربط الإيصالات السابقة بالطلب)
+      const attached = await tx.usdtOrderEvent.count({ where: { usdtOrderId: id, action: 'proof.attached' } });
+      if (attached >= MAX_PROOFS_PER_PAYMENT) {
+        throw new ConflictException({ message: PROOF_LIMIT_MESSAGE, error: 'USDT_PROOF_LIMIT_REACHED' });
+      }
       const upload = await tx.upload.create({
         data: { kind: USDT_PROOF_KIND, mime, size: file.size, data: new Uint8Array(file.buffer), isPublic: false, userId },
         select: { id: true },

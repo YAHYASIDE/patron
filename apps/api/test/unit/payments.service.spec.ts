@@ -1,6 +1,7 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PaymentsService } from '../../src/modules/payments/payments.service';
+import { MAX_PROOFS_PER_PAYMENT } from '../../src/modules/uploads/uploads.service';
 
 describe('PaymentsService', () => {
   let audit: any;
@@ -613,6 +614,38 @@ describe('PaymentsService', () => {
         return { proofId: 'up1' };
       });
       await expect(service.attachProof('pay1', 'u1', file)).rejects.toThrow('already been reviewed');
+    });
+
+    it('caps receipts per transfer at 10 under the order lock, refusing the 11th and deleting none', async () => {
+      const file = { buffer: Buffer.from([0xff, 0xd8, 0xff]), size: 3 };
+      const guarded = () =>
+        uploads.saveProof.mockImplementationOnce(async (_id: string, _f: unknown, _u: string, guard: (t: unknown) => Promise<void>) => {
+          await guard(tx);
+          return { proofId: 'up1' };
+        });
+      tx.order.findUnique = jest.fn().mockResolvedValue({ status: 'PENDING_PAYMENT' });
+      tx.payment.findUnique = jest.fn().mockResolvedValue({ status: 'INITIATED' });
+      tx.upload = { count: jest.fn().mockResolvedValue(MAX_PROOFS_PER_PAYMENT), deleteMany: jest.fn() };
+
+      prisma.payment.findUnique.mockResolvedValueOnce(manualPayment({ orderId: 'ord1' }));
+      guarded();
+      const refused = service.attachProof('pay1', 'u1', file);
+      await expect(refused).rejects.toBeInstanceOf(ConflictException);
+      prisma.payment.findUnique.mockResolvedValueOnce(manualPayment({ orderId: 'ord1' }));
+      guarded();
+      await expect(service.attachProof('pay1', 'u1', file)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'PROOF_LIMIT_REACHED', message: expect.stringContaining('الحد الأقصى') }),
+      });
+      // العدّ بعد قفل الطلب، ولا يُحذف إيصال قديم لإفساح المكان
+      expect(tx.upload.count).toHaveBeenCalledWith({ where: { paymentId: 'pay1', kind: 'payment_proof' } });
+      expect(tx.$queryRawUnsafe.mock.invocationCallOrder[0]).toBeLessThan(tx.upload.count.mock.invocationCallOrder[0]);
+      expect(tx.upload.deleteMany).not.toHaveBeenCalled();
+
+      // دون الحد يُقبل الإيصال
+      tx.upload.count.mockResolvedValue(MAX_PROOFS_PER_PAYMENT - 1);
+      prisma.payment.findUnique.mockResolvedValueOnce(manualPayment({ orderId: 'ord1' }));
+      guarded();
+      await expect(service.attachProof('pay1', 'u1', file)).resolves.toEqual({ proofId: 'up1' });
     });
 
     it('lets staff open the receipt', async () => {
