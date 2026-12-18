@@ -10,6 +10,14 @@ export interface IncomingFile {
   size: number;
 }
 
+/**
+ * سقف الإيصالات لكل تحويل (ولكل طلب USDT). الإيصالات لا تُحذف أبدًا، فهذا الحد وحده يمنع
+ * رفعًا متكررًا من ملء قاعدة البيانات؛ الحادي عشر يُرفض ولا يُمحى قديم لإفساح المكان.
+ */
+export const MAX_PROOFS_PER_PAYMENT = 10;
+export const PROOF_LIMIT_MESSAGE =
+  `بلغتَ الحد الأقصى لإيصالات هذا التحويل (${MAX_PROOFS_PER_PAYMENT}). تواصل معنا إن احتجت إلى إرسال إيصال آخر.`;
+
 /** The phone compresses receipts; this is the ceiling for a logo or a banner picture. */
 export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 
@@ -52,8 +60,8 @@ export class UploadsService {
   }
 
   /**
-   * The customer's receipt for a transfer; a new one replaces the previous.
-   * `guard` runs first inside the same transaction (locks and re-checks of the
+   * The customer's receipt for a transfer. كل إيصال يُحفظ ولا يُحذف أبدًا: إيصال جديد
+   * يُضاف إلى ما سبقه، والأحدث (createdAt تنازليًا) هو الحالي. `guard` runs first inside the same transaction (locks and re-checks of the
    * caller), so a refused receipt is never stored.
    */
   async saveProof(
@@ -65,7 +73,6 @@ export class UploadsService {
     const mime = this.check(file);
     const row = await this.prisma.$transaction(async (tx) => {
       await guard?.(tx);
-      await tx.upload.deleteMany({ where: { paymentId, kind: 'payment_proof' } });
       // إرفاق الإيصال نشاط على الدفعة: يمنح الزبون مهلة كاملة قبل أن يُعدّ طلبه متروكًا
       await tx.payment.updateMany({ where: { id: paymentId }, data: { updatedAt: new Date() } });
       return tx.upload.create({
@@ -86,9 +93,13 @@ export class UploadsService {
     return row;
   }
 
-  async getProof(paymentId: string) {
+  /**
+   * إيصال الدفعة: الأحدث إن لم يُحدَّد، أو إيصال سابق بعينه بشرط أن يكون لهذه الدفعة نفسها
+   * (رقم إيصال دفعة أخرى يُعامل كأنه غير موجود).
+   */
+  async getProof(paymentId: string, proofId?: string) {
     const row = await this.prisma.upload.findFirst({
-      where: { paymentId, kind: 'payment_proof' },
+      where: { ...(proofId && { id: proofId }), paymentId, kind: 'payment_proof' },
       orderBy: { createdAt: 'desc' },
       select: { mime: true, data: true },
     });

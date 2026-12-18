@@ -187,6 +187,7 @@ const ERRORS: Record<string, string> = {
   USDT_INVALID_STATUS: 'لا يمكن ذلك في حالة الطلب الحالية. حدّث الصفحة.',
   USDT_ORDER_EXPIRED: 'انتهت مهلة الدفع لهذا الطلب. أنشئ طلبًا جديدًا.',
   USDT_PROOF_REQUIRED: 'أرفق صورة التحويل.',
+  USDT_PROOF_LIMIT_REACHED: 'بلغتَ الحد الأقصى لإيصالات هذا التحويل (10). تواصل معنا إن احتجت إلى إرسال إيصال آخر.',
   USDT_PAYMENT_METHOD_UNKNOWN: 'اختر إحدى وسائل الدفع المعروضة.',
   UPLOAD_TOO_LARGE: 'الصورة كبيرة جدًا.',
   UPLOAD_TYPE: 'تعذّر قبول الصورة. أرسل لقطة شاشة بصيغة JPG أو PNG.',

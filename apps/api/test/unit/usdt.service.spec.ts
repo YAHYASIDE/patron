@@ -1,7 +1,9 @@
 import { randomBytes, randomUUID } from 'crypto';
+import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { UsdtService, MAX_OPEN_ORDERS } from '../../src/modules/usdt/usdt.service';
 import { UsdtConfigService } from '../../src/modules/usdt/usdt-config.service';
+import { MAX_PROOFS_PER_PAYMENT } from '../../src/modules/uploads/uploads.service';
 import { toChecksumAddress, tronAddressFromBytes } from '../../src/modules/usdt/usdt-address';
 import { DEFAULT_USDT_CONFIG, UsdtConfig } from '../../src/modules/usdt/usdt-rules';
 
@@ -81,7 +83,7 @@ function setup(config: UsdtConfig = ON) {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       groupBy: jest.fn().mockResolvedValue([{ status: 'UNDER_REVIEW', _count: { _all: 2 } }]),
     },
-    usdtOrderEvent: { create: jest.fn() },
+    usdtOrderEvent: { create: jest.fn(), count: jest.fn().mockResolvedValue(0) },
     upload: { create: jest.fn().mockResolvedValue({ id: 'up1' }), deleteMany: jest.fn(), findFirst: jest.fn() },
     $queryRaw: jest.fn().mockResolvedValue([]),
   };
@@ -291,13 +293,33 @@ describe('UsdtService — customer reads', () => {
 describe('UsdtService — receipt and payment', () => {
   const file = { buffer: PNG, size: PNG.length };
 
-  it('stores the receipt privately and replaces an earlier one', async () => {
+  it('stores the receipt privately and keeps the earlier one, recorded in the order history', async () => {
     const { service, prisma } = setup();
     prisma.usdtOrder.findUnique.mockResolvedValue(order({ proofUploadId: 'old' }));
     await expect(service.attachProof('u1', 'o1', file)).resolves.toEqual({ proofId: 'up1' });
-    expect(prisma.upload.deleteMany).toHaveBeenCalledWith({ where: { id: 'old', kind: 'usdt_proof' } });
+    // الإيصال السابق لا يُحذف أبدًا؛ رقمه يبقى في سجل الطلب ليُعثر عليه لاحقًا
+    expect(prisma.upload.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.usdtOrderEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ action: 'proof.attached', data: { proofId: 'up1', previousProofId: 'old' } }),
+    });
     expect(prisma.upload.create.mock.calls[0][0].data).toMatchObject({ kind: 'usdt_proof', isPublic: false, mime: 'image/png', userId: 'u1' });
     expect(prisma.usdtOrder.update).toHaveBeenCalledWith({ where: { id: 'o1' }, data: { proofUploadId: 'up1' } });
+  });
+
+  it('caps receipts per order at 10 under the order lock, refusing the 11th and deleting none', async () => {
+    const { service, prisma } = setup();
+    prisma.usdtOrder.findUnique.mockResolvedValue(order({ proofUploadId: 'old' }));
+    prisma.usdtOrderEvent.count = jest.fn().mockResolvedValue(MAX_PROOFS_PER_PAYMENT);
+    await expect(service.attachProof('u1', 'o1', file)).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.attachProof('u1', 'o1', file)).rejects.toMatchObject({
+      response: expect.objectContaining({ error: 'USDT_PROOF_LIMIT_REACHED', message: expect.stringContaining('الحد الأقصى') }),
+    });
+    expect(prisma.usdtOrderEvent.count).toHaveBeenCalledWith({ where: { usdtOrderId: 'o1', action: 'proof.attached' } });
+    expect(prisma.upload.create).not.toHaveBeenCalled();
+    expect(prisma.upload.deleteMany).not.toHaveBeenCalled();
+
+    prisma.usdtOrderEvent.count.mockResolvedValue(MAX_PROOFS_PER_PAYMENT - 1);
+    await expect(service.attachProof('u1', 'o1', file)).resolves.toEqual({ proofId: 'up1' });
   });
 
   it('refuses missing, oversized or non-image files, other people’s orders, and closed orders', async () => {

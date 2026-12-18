@@ -72,9 +72,13 @@ describe('payments: transfer receipts and accounts', () => {
   it('shows staff the receipt without caching it', async () => {
     const payments = { proof: jest.fn().mockResolvedValue({ mime: 'image/jpeg', data: Buffer.from('x') }) } as any;
     const res = { setHeader: jest.fn(), end: jest.fn() } as any;
-    await new PaymentsAdminController(payments).proof('pay1', res);
+    await new PaymentsAdminController(payments).proof('pay1', undefined, res);
+    expect(payments.proof).toHaveBeenLastCalledWith('pay1', undefined);
     expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
     expect(res.end).toHaveBeenCalled();
+    // إيصال سابق لهذه الدفعة بالصلاحية نفسها
+    await new PaymentsAdminController(payments).proof('pay1', 'old-1', res);
+    expect(payments.proof).toHaveBeenLastCalledWith('pay1', 'old-1');
   });
 
   it('customers get usable accounts, the dashboard gets all of them', () => {

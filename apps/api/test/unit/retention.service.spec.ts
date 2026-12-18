@@ -22,8 +22,6 @@ describe('RetentionService', () => {
 
       expect(results).toEqual({
         outbox: 0,
-        providerCalls: 3,
-        auditLogs: 3,
         loginAttempts: 3,
         notifications: 3,
         storeEvents: 3,
@@ -31,8 +29,17 @@ describe('RetentionService', () => {
         refreshTokens: 3,
         idempotency: 3,
       });
-      // 8 raw-SQL chunked deletes, each a single sub-CHUNK batch.
-      expect(prisma.$executeRawUnsafe).toHaveBeenCalledTimes(8);
+      // 6 raw-SQL chunked deletes, each a single sub-CHUNK batch.
+      expect(prisma.$executeRawUnsafe).toHaveBeenCalledTimes(6);
+    });
+
+    it('never prunes operations: the audit log and supplier purchase records are kept forever', async () => {
+      await service.runAll();
+
+      const sqls: string[] = prisma.$executeRawUnsafe.mock.calls.map((c: any[]) => c[0]);
+      // سجل العمليات وسجلات الشراء من المزوّدين دليل دائم: لا يمسّهما التنظيف
+      expect(sqls.some((sql) => sql.includes('"audit_logs"'))).toBe(false);
+      expect(sqls.some((sql) => sql.includes('"provider_calls"'))).toBe(false);
     });
 
     it('isolates a failing task as -1 and keeps the others running', async () => {
@@ -42,7 +49,7 @@ describe('RetentionService', () => {
       const results = await service.runAll();
 
       expect(results.outbox).toBe(-1);
-      expect(results.providerCalls).toBe(3); // unaffected
+      expect(results.loginAttempts).toBe(3); // unaffected
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('boom'));
     });
 
@@ -50,7 +57,7 @@ describe('RetentionService', () => {
       await service.runAll();
 
       const tables = prisma.$executeRawUnsafe.mock.calls.map((c: any[]) => c[0]);
-      expect(tables.some((sql: string) => sql.includes('"provider_calls"') && sql.includes('"createdAt"'))).toBe(true);
+      expect(tables.some((sql: string) => sql.includes('"login_attempts"') && sql.includes('"createdAt"'))).toBe(true);
       expect(tables.some((sql: string) => sql.includes('"verification_tokens"') && sql.includes('"expiresAt"'))).toBe(true);
     });
   });

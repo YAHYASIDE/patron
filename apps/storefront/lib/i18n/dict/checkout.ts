@@ -73,6 +73,8 @@ const dict: Dict = {
     'هذا الطلب لم يعد بانتظار الدفع (دُفع أو أُلغي)، فلا حاجة لإرسال تحويل له. حدّث الصفحة لترى حالته.':
       'Cette commande n’attend plus de paiement (déjà payée ou annulée) : inutile d’envoyer un virement. Actualisez la page pour voir son état.',
     'أرفق صورة التحويل.': 'Joignez la capture du virement.',
+    'بلغتَ الحد الأقصى لإيصالات هذا التحويل (10). تواصل معنا إن احتجت إلى إرسال إيصال آخر.':
+      'Vous avez atteint le nombre maximal de reçus pour ce virement (10). Contactez-nous si vous devez en envoyer un autre.',
     'هذا الطلب بعملة لا نقبلها الآن. أنشئ طلبًا جديدًا من السلة.': 'Cette commande est dans une devise que nous n’acceptons plus. Créez une nouvelle commande depuis le panier.',
     'نقبل الدفع الآن بعملة واحدة، فحدّثنا الأسعار بها. راجع الإجمالي ثم أكمل.': 'Nous n’acceptons qu’une devise pour le moment ; les prix ont été mis à jour. Vérifiez le total puis continuez.',
     'تعذّر تجهيز التحويل.': 'Impossible de préparer le virement.',
@@ -222,6 +224,8 @@ const dict: Dict = {
     'هذا الطلب لم يعد بانتظار الدفع (دُفع أو أُلغي)، فلا حاجة لإرسال تحويل له. حدّث الصفحة لترى حالته.':
       'This order is no longer awaiting payment (already paid or cancelled), so no transfer is needed. Refresh the page to see its status.',
     'أرفق صورة التحويل.': 'Attach a picture of the transfer.',
+    'بلغتَ الحد الأقصى لإيصالات هذا التحويل (10). تواصل معنا إن احتجت إلى إرسال إيصال آخر.':
+      'You have reached the maximum number of receipts for this transfer (10). Contact us if you need to send another one.',
     'هذا الطلب بعملة لا نقبلها الآن. أنشئ طلبًا جديدًا من السلة.': 'This order is in a currency we no longer accept. Place a new order from your cart.',
     'نقبل الدفع الآن بعملة واحدة، فحدّثنا الأسعار بها. راجع الإجمالي ثم أكمل.': 'We take one currency for now, so we updated the prices. Check the total, then continue.',
     'تعذّر تجهيز التحويل.': "Couldn't prepare the transfer.",
