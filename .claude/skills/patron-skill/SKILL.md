@@ -349,12 +349,22 @@ second purchase. Test offer 999 proves the token without real stock.
   bought. Purchase: `GET /offers` (recipient `ui.fields`, mapped from our inputs: exact key, then account/server
   aliases) → `POST /quote` (price now, no charge) → `price_above_cost` / `below_sale_price` guards →
   `POST /orders` with `idempotency_key` = our 40-hex key and `title` = `Patron <key>`. Create order re-prices
-  with no cap: a charge above the cap is delivered and flagged `priceAboveCap` in provider_calls. Timeout,
+  with no cap: a charge above the cap is delivered and flagged `raw.priceAboveCap` (+ `unitPrice`, `cap`).
+  **Generic engine rule (any adapter):** `ProviderEngine.apply` on `priceAboveCap` turns that product↔supplier
+  link off (product → MANUAL if no other active link), writes `metadata.supplierCapStop[<providerId>]`
+  {at, orderNumber, unitPrice, cap} (shown on the link in «المورّدون», cleared when the owner re-enables auto
+  delivery), audits `providers.link_stopped_above_cap` and raises URGENT `supplier.cap_breach:<productId>:<day>`.
+  `raw.needsStaff` (Arabic text) on a PENDING outcome raises one HIGH `supplier.stuck:<itemId>` notice per item.
+  Refusals `unauthorized|invalid_token|wallet_blocked|forbidden|http_401|http_403` mark the provider unhealthy
+  and raise URGENT `supplier.account:<providerId>` (the walk still fails over). Timeout,
   5xx, an undocumented status or a reply without an order id → `unconfirmed:` PENDING; `lookupByKey` scans
   the last 500 orders (`GET /orders`) for that title, never re-posts; not found stays unconfirmed for staff
-  (there is no documented lookup by idempotency key). Top-ups deliver a receipt; cards/keys only with
-  `codes.length >= quantity`. Topups quantity 1 only, cards/keys ≤ 10. Limits: 120 reads/min/key, 60
-  purchases/min/account, 429 Retry-After 60 s. Quote (live-quote engine) reads `price_usd` from `/offers`.
+  (there is no documented lookup by idempotency key, and the docs give no lifetime for the key, so we never
+  re-POST: a re-POST of a lost order would buy at an unguarded price); not found → `needsStaff`. Top-ups
+  deliver a receipt; cards/keys only with one code item per unit (`codes` strings, or objects:
+  code/key/pin → code, serial/card_number → serial); fewer → PENDING + `needsStaff`. Topups quantity 1 only, cards/keys ≤ 10. Limits: 120 reads/min/key, 60
+  purchases/min/account, 429 Retry-After 60 s. `quote()`: cards/keys use `POST /quote` (same source as the
+  purchase guard); top-ups read `price_usd` from `/offers` because `/quote` needs the player id.
   Catalog browse: 8 products per page (`hasMore`), kind chosen in the link sheet. Price export section
   «Bulk Epin» reads every product's offers paced at 700 ms (≤ 1500 products per kind). Nothing is linked or
   created automatically; Bulk Epin also documents optional webhooks (`/webhook`, HMAC `X-BulkEpin-Signature`)
