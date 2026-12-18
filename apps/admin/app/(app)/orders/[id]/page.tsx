@@ -215,6 +215,8 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
               item={it}
               canDeliver={canDeliver && DELIVERABLE_ITEM.includes(it.status)}
               orderPaid={canDeliver}
+              // طلب مسترجَع وبند بقي عند المورّد: يغلقه المالك بعد تأكيد المورّد
+              canCloseSupplier={canDeliver || order.status === 'REFUNDED'}
               busy={busy === `deliver-${it.id}` || busy === `supplier-${it.id}` || busy === `close-${it.id}` || busy === 'stock'}
               onDeliver={(values, resultType) =>
                 act(`deliver-${it.id}`, () =>
@@ -714,6 +716,7 @@ function ItemCard({
   item,
   canDeliver,
   orderPaid,
+  canCloseSupplier,
   busy,
   onDeliver,
   onFromStock,
@@ -724,6 +727,7 @@ function ItemCard({
   item: Item;
   canDeliver: boolean;
   orderPaid: boolean;
+  canCloseSupplier: boolean;
   busy: boolean;
   onDeliver: (values: string[], resultType: 'code' | 'message') => void;
   onFromStock: () => void;
@@ -789,7 +793,7 @@ function ItemCard({
       )}
 
       {/* شراء بقي معلّقًا عند المورّد (مهلة لم تُحسم أو توقف): يُغلقه المالك بعد تأكيد المورّد */}
-      {orderPaid && item.status === 'PROCESSING' && (
+      {canCloseSupplier && item.status === 'PROCESSING' && (
         <>
           <button
             type="button"
