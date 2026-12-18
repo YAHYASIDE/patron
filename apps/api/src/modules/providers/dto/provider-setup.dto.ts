@@ -5,7 +5,7 @@ import {
 } from 'class-validator';
 
 /** Suppliers the owner can connect from the dashboard (each has an adapter). */
-export const CONNECTABLE = ['gamesdrop', 'reloadly', 'bulkepin'] as const;
+export const CONNECTABLE = ['gamesdrop', 'reloadly', 'bulkepin', 'fazercards'] as const;
 
 /** المورّدون الذين يحتاجون مفتاحًا سريًا مع المعرّف (OAuth2 client credentials). */
 export const NEEDS_SECRET: ReadonlySet<string> = new Set(['reloadly']);
@@ -51,7 +51,8 @@ export class CatalogQueryDto {
 
 export class LinkProductDto {
   @ApiProperty() @IsUUID() productId!: string;
-  @ApiProperty({ description: "The supplier's offer id (GamesDrop offerGroupId)" }) @IsString() @Length(1, 80) providerSku!: string;
+  /** معرّف العرض: GamesDrop offerGroupId، أو FazerCards `gc|tu|gk:<الفئة>:<العرض>` (لذلك حتى 200 حرف). */
+  @ApiProperty({ description: "The supplier's offer id (GamesDrop offerGroupId, FazerCards gc|tu|gk:<category>:<offer>)" }) @IsString() @Length(1, 200) providerSku!: string;
   /** The most the shop pays the supplier per unit; purchases above it are refused. */
   @ApiProperty() @Type(() => Number) @IsNumber() @Min(0.0001) @Max(100_000) providerCost!: number;
   @ApiPropertyOptional() @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100) priority?: number;

@@ -34,7 +34,7 @@ describe('SupplierBoardService', () => {
     prisma.$queryRaw.mockResolvedValueOnce([
       { id: 'g', code: 'gamesdrop', name: 'GamesDrop', isActive: true, isHealthy: true, lastHealthCheckAt: null, balance: new Prisma.Decimal('15.5'),
         currency: 'USD', dailyLimit: new Prisma.Decimal(20), sandbox: null, links: BigInt(80), selling: BigInt(60), spentToday: new Prisma.Decimal('3.25'), failedToday: BigInt(1) },
-      { id: 'f', code: 'fazercards', name: 'FazerCards', isActive: false, isHealthy: false, lastHealthCheckAt: null, balance: new Prisma.Decimal(0),
+      { id: 'f', code: 'foxreload', name: 'FoxReload', isActive: false, isHealthy: false, lastHealthCheckAt: null, balance: new Prisma.Decimal(0),
         currency: null, dailyLimit: null, sandbox: true, links: BigInt(0), selling: BigInt(0), spentToday: null, failedToday: BigInt(0) },
     ]);
     const rows = await service.board();
@@ -94,7 +94,7 @@ describe('SupplierBoardService', () => {
   });
 
   it('still answers when the supplier status check fails, and skips settings for a legacy supplier', async () => {
-    prisma.provider.findUnique.mockResolvedValue({ id: 'f', code: 'fazercards', name: 'FazerCards', baseUrl: 'x', isActive: false, priority: 1, createdAt: new Date() });
+    prisma.provider.findUnique.mockResolvedValue({ id: 'f', code: 'foxreload', name: 'FoxReload', baseUrl: 'x', isActive: false, priority: 1, createdAt: new Date() });
     setup.status.mockRejectedValue(new Error('no key'));
     const out = await service.overview('f');
     expect(out.status).toBeNull();

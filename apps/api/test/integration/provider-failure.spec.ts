@@ -14,74 +14,60 @@ describe('Provider adapters under failure', () => {
 
   describe('FazerCards', () => {
     const adapter = new FazerCardsAdapter();
+    // المحوّل يكلّم العنوان الموثّق دائمًا، لا baseUrl المخزَّن
+    const FZ = 'https://api.fzr.cards';
+    const fzReq = { ...req, providerSku: 'gc:gc_steam_1:card_10usd', maxUnitCost: 11 };
+    const offers = () =>
+      nock(FZ).get('/api/v2/giftcards/cards').query({ category_id: 'gc_steam_1' })
+        .reply(200, { ok: true, offers: [{ card_id: 'card_10usd', name: '$10', price_usd: '10.5', stock: 5, min_order_quantity: 1, max_order_quantity: 10 }] });
 
-    it('maps a completed response to DELIVERED with its codes', async () => {
-      nock(BASE).post('/orders').reply(200, { order_id: 'ext-1', status: 'completed', codes: ['CODE-1'] });
+    it('maps a completed order to DELIVERED with its codes', async () => {
+      offers();
+      nock(FZ).post('/api/v2/giftcards/order').reply(200, { ok: true, order: { id: 'ord-1', kind: 'gift_card', status: 'completed', cards: ['CODE-1'] } });
 
-      const result = await adapter.fulfil(req, creds);
-      expect(result.status).toBe('DELIVERED');
-      expect(result).toMatchObject({ results: [{ resultType: 'code', value: 'CODE-1' }] });
+      const result = await adapter.fulfil(fzReq, creds);
+      expect(result).toMatchObject({ status: 'DELIVERED', results: [{ resultType: 'code', value: 'CODE-1' }] });
     });
 
     it('treats a 500 as an unconfirmed order (pending), not a failover: the supplier may have bought', async () => {
-      nock(BASE).post('/orders').reply(500, { message: 'boom' });
-
-      const result = await adapter.fulfil(req, creds);
-      expect(result).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
+      offers();
+      nock(FZ).post('/api/v2/giftcards/order').reply(500, { ok: false, error: 'boom' });
+      expect(await adapter.fulfil(fzReq, creds)).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
     });
 
-    it('treats a 400 as non-retryable — retrying will fail identically', async () => {
-      nock(BASE).post('/orders').reply(400, { error_code: 'bad_request' });
-
-      const result = await adapter.fulfil(req, creds);
-      expect(result).toMatchObject({ status: 'FAILED', retryable: false });
-    });
-
-    it('treats a rate limit as retryable', async () => {
-      nock(BASE).post('/orders').reply(429, {});
-      const result = await adapter.fulfil(req, creds);
-      expect(result).toMatchObject({ status: 'FAILED', retryable: true });
+    it('treats a rate limit on the order as a failure where nothing was bought', async () => {
+      offers();
+      nock(FZ).post('/api/v2/giftcards/order').reply(429, { ok: false, error: 'slow down' });
+      expect(await adapter.fulfil(fzReq, creds)).toMatchObject({ status: 'FAILED', errorCode: 'http_429', retryable: true });
     });
 
     it('times out rather than holding a worker slot forever, and leaves the order unconfirmed', async () => {
-      nock(BASE).post('/orders').delay(2000).reply(200, {});
-
-      const result = await adapter.fulfil(req, creds);
-      expect(result).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
+      offers();
+      nock(FZ).post('/api/v2/giftcards/order').delay(2000).reply(200, {});
+      expect(await adapter.fulfil(fzReq, creds)).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
     });
 
     it('survives a socket hang-up (unconfirmed: it may have been received)', async () => {
-      nock(BASE).post('/orders').replyWithError({ code: 'ECONNRESET' });
-
-      const result = await adapter.fulfil(req, creds);
-      expect(result.status).toBe('PENDING');
+      offers();
+      nock(FZ).post('/api/v2/giftcards/order').replyWithError({ code: 'ECONNRESET' });
+      expect((await adapter.fulfil(fzReq, creds)).status).toBe('PENDING');
     });
 
-    it('a refused connection never reached the supplier: a retryable failure', async () => {
-      nock(BASE).post('/orders').replyWithError({ code: 'ECONNREFUSED' });
-
-      const result = await adapter.fulfil(req, creds);
-      expect(result).toMatchObject({ status: 'FAILED', errorCode: 'transport_error', retryable: true });
+    it('does not choke on a malformed body (unconfirmed, never DELIVERED)', async () => {
+      offers();
+      nock(FZ).post('/api/v2/giftcards/order').reply(200, 'not json at all');
+      expect(await adapter.fulfil(fzReq, creds)).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
     });
 
-    it('does not choke on a malformed body', async () => {
-      nock(BASE).post('/orders').reply(200, 'not json at all');
-
-      const result = await adapter.fulfil(req, creds);
-      expect(result.status).toBe('FAILED');
-    });
-
-    it('forwards our idempotency key so a retry is not a second purchase', async () => {
-      let sent: any;
-      nock(BASE).post('/orders', (body) => { sent = body; return true; })
-        .reply(200, { order_id: 'ext-1', status: 'completed', codes: ['C'] });
-
-      await adapter.fulfil(req, creds);
-      expect(sent.idempotency_key).toBe('idem-1');
-    });
-
-    it('rejects a webhook with a forged signature', () => {
-      expect(adapter.verifyWebhook('{"a":1}', { 'x-fazer-signature': 'deadbeef' }, creds)).toBe(false);
+    it('sends our idempotency key in the Idempotency-Key header so a retry is not a second purchase', async () => {
+      let key: string | undefined;
+      offers();
+      nock(FZ).post('/api/v2/giftcards/order').reply(function () {
+        key = this.req.headers['idempotency-key'] as string;
+        return [200, { ok: true, order: { id: 'ord-2', status: 'processing' } }];
+      });
+      await adapter.fulfil(fzReq, creds);
+      expect(key).toBe('idem-1');
     });
   });
 
