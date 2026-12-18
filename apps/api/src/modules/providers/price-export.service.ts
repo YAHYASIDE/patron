@@ -13,11 +13,12 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { ProviderRegistry } from './provider-registry.service';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { ReloadlyAdapter } from './adapters/reloadly.adapter';
+import { BulkEpinAdapter, BULKEPIN_KINDS } from './adapters/bulkepin.adapter';
 import { CATEGORIES, withRetry } from './catalog-census.service';
 import { pageRows, type Paged, type RlGiftProduct } from './reloadly-census';
 import type { AirtimeOperator } from './intl-airtime';
 import {
-  EXPORT_PREFIX, exportFileName, gamesdropRow, headerLine, isExportFile, linkKey, PRICE_EXPORT_KEY, reloadlyGiftRows,
+  EXPORT_PREFIX, bulkepinRow, exportFileName, gamesdropRow, headerLine, isExportFile, linkKey, PRICE_EXPORT_KEY, reloadlyGiftRows,
   reloadlyOperatorRows, rowLine, storedRow, type ExportRow, type StoredLink,
 } from './price-export';
 
@@ -27,6 +28,11 @@ const GD_MAX_PAGES = 150;
 const RL_PAGE = 200;
 const RL_GIFT_MAX_PAGES = 100;
 const RL_OPERATOR_MAX_PAGES = 50;
+/** Bulk Epin: صفحة منتجات 200 (حدّه)، وحدّ أمان لعدد المنتجات لكل نوع (كل منتج نداء /offers). */
+const BE_PAGE = 200;
+const BE_MAX_PRODUCTS = 1500;
+/** انتظار 429 عند Bulk Epin: Retry-After الموثّق 60 ثانية. */
+const BE_RETRY_WAIT_MS = [60_000, 60_000];
 const DB_PAGE = 500;
 /** تشغيل لم يُحدَّث منذ هذه المدة يُعدّ منقطعًا (أُعيد تشغيل الخادم)، فيُسمح ببدء غيره. */
 export const STALE_MS = 10 * 60_000;
@@ -34,7 +40,7 @@ export const STALE_MS = 10 * 60_000;
 const PROGRESS_EVERY_MS = 3_000;
 
 /** المورّدون بترتيب التصدير. */
-export const SECTIONS = ['GamesDrop', 'Reloadly بطاقات', 'Reloadly شحن', 'FoxReload', 'FazerCards'] as const;
+export const SECTIONS = ['GamesDrop', 'Reloadly بطاقات', 'Reloadly شحن', 'Bulk Epin', 'FoxReload', 'FazerCards'] as const;
 type Section = (typeof SECTIONS)[number];
 
 export interface SupplierState {
@@ -105,6 +111,8 @@ export class PriceExportService {
   readonly dir = process.env.PRICE_EXPORT_DIR || join(tmpdir(), 'patron-exports');
   /** التشغيل الجاري في هذه العملية (للاختبارات ولإيقاف بدء ثانٍ). */
   running: Promise<void> | null = null;
+  /** فاصل بين نداءات /offers عند Bulk Epin: حدّ القراءة 120 في الدقيقة لكل مفتاح، فنبقى تحت 90. */
+  bulkEpinPaceMs = 700;
 
   constructor(private prisma: PrismaService, private registry: ProviderRegistry) {}
 
@@ -187,7 +195,8 @@ export class PriceExportService {
         st.state = 'running';
         await progress(true);
         const emit = async (rows: ExportRow[]) => {
-          if (!rows.length) return;
+          // دفعة فارغة تُحدّث نبض التشغيل فقط (قسم طويل بلا صفوف لا يُعدّ منقطعًا)
+          if (!rows.length) return progress();
           await w.write(rows.map(rowLine).join(''));
           st.rows += rows.length;
           s.totalRows += rows.length;
@@ -242,6 +251,8 @@ export class PriceExportService {
         return this.reloadly('giftcards', emit);
       case 'Reloadly شحن':
         return this.reloadly('topups', emit);
+      case 'Bulk Epin':
+        return this.bulkepin(emit);
       case 'FoxReload':
         return this.stored('foxreload', 'FoxReload', emit);
       case 'FazerCards':
@@ -339,6 +350,40 @@ export class PriceExportService {
       if (!all.length || Array.isArray(res) || page >= pages) break;
     }
     return null;
+  }
+
+  /**
+   * كتالوج Bulk Epin: لكل نوع (شحن، بطاقات، مفاتيح) صفحات GET /products ثم GET /offers لكل منتج، بفاصل
+   * يحترم حدّ القراءة. قراءة فقط. الأنواع الأخرى (Steam، Telegram، الخدمات اليدوية) لا تُشترى آليًا فلا تُصدَّر.
+   */
+  private async bulkepin(emit: (rows: ExportRow[]) => Promise<void>): Promise<string | null> {
+    const found = await this.providerOf('bulkepin');
+    if ('skip' in found) return found.skip;
+    const { adapter, creds } = await this.registry.credentialsFor(found.provider.id);
+    if (!(adapter instanceof BulkEpinAdapter)) return 'غير متصل: محوّل المورّد غير معروف';
+    const capped: string[] = [];
+    for (const kind of BULKEPIN_KINDS) {
+      for (let offset = 0; offset < BE_MAX_PRODUCTS; offset += BE_PAGE) {
+        const page = await withRetry(() => adapter.readProducts(creds, kind, offset, BE_PAGE), 3, BE_RETRY_WAIT_MS);
+        for (const product of page.items) {
+          await this.pause(this.bulkEpinPaceMs);
+          const offers = await withRetry(() => adapter.productOffers(creds, kind, product, true), 3, BE_RETRY_WAIT_MS);
+          const at = new Date().toISOString();
+          const linked = offers.length
+            ? await this.links(found.provider.id, { providerSku: { in: offers.map((o) => o.sku) } }, (k) => [k])
+            : new Map<string, string>();
+          await emit(offers.map((o) => bulkepinRow(o, kind, at, linked.get(o.sku))));
+        }
+        if (page.items.length < BE_PAGE || offset + BE_PAGE >= page.total) break;
+        if (offset + BE_PAGE >= BE_MAX_PRODUCTS) capped.push(kind);
+      }
+    }
+    if (capped.length) this.log.warn(`price export Bulk Epin: stopped at ${BE_MAX_PRODUCTS} products for ${capped.join(', ')}`);
+    return null;
+  }
+
+  private pause(ms: number) {
+    return ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve();
   }
 
   /** مورّد قديم بلا كتالوج: صف لكل منتج مربوط به بتكلفته المحفوظة، أو «غير متصل». لا طلب إلى المورّد. */

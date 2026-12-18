@@ -160,6 +160,43 @@ export function gamesdropRow(o: CatalogOffer, category: string | null, at: strin
   };
 }
 
+// ─── Bulk Epin ───
+
+const BE_CATEGORY: Record<string, string> = { topups: 'شحن ألعاب وتطبيقات', giftcards: 'بطاقات هدايا', gamekeys: 'مفاتيح ألعاب' };
+
+/** صف عرض Bulk Epin (price_usd = سعر حسابنا بالدولار). kind: نوع المورّد الذي قُرئ منه. */
+export function bulkepinRow(o: CatalogOffer, kind: string, at: string, linked: string | undefined): ExportRow {
+  const notes: string[] = [];
+  const productName = o.productName.trim();
+  const offerName = o.offerName.trim();
+  const name = productName && offerName && !offerName.toLowerCase().includes(productName.toLowerCase())
+    ? `${productName} - ${offerName}`
+    : offerName || productName;
+  const money = moneyOf(offerName.normalize('NFKC'));
+  const area = intlArea({ offerName, region: o.region });
+  const price = Number.isFinite(o.price) && o.price > 0 ? round4(o.price) : null;
+  if (o.requiredFields?.length) notes.push(`حقول المستلم: ${o.requiredFields.join('، ')}`);
+  const cat = BE_CATEGORY[kind] ?? kind;
+  return {
+    supplier: 'Bulk Epin',
+    offerId: o.sku,
+    name,
+    category: o.platform ? `${cat} (${o.platform})` : cat,
+    value: money ? `${money[0]} ${money[1]}` : '',
+    country: /^[A-Z]{2}$/.test(area.code) ? area.code : '',
+    region: o.region ?? area.ar,
+    priceUsd: price,
+    feeUsd: null,
+    feePercent: null,
+    availability: o.inStock ? 'متوفر' : 'غير متوفر',
+    delivery: kind === 'topups' ? DELIVERY.direct : DELIVERY.code,
+    source: SOURCE_LIVE,
+    pricedAt: at,
+    linked: linked ?? '',
+    notes: joinNotes(notes),
+  };
+}
+
 // ─── Reloadly: البطاقات ───
 
 /** مفتاح ربط بطاقة: gc:<productId>:<القيمة> بلا وسم (نفس صيغة giftSku). */

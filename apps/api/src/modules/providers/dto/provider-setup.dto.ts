@@ -5,7 +5,7 @@ import {
 } from 'class-validator';
 
 /** Suppliers the owner can connect from the dashboard (each has an adapter). */
-export const CONNECTABLE = ['gamesdrop', 'reloadly'] as const;
+export const CONNECTABLE = ['gamesdrop', 'reloadly', 'bulkepin'] as const;
 
 /** المورّدون الذين يحتاجون مفتاحًا سريًا مع المعرّف (OAuth2 client credentials). */
 export const NEEDS_SECRET: ReadonlySet<string> = new Set(['reloadly']);

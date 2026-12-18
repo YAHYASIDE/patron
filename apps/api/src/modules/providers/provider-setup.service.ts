@@ -15,6 +15,7 @@ import { ProviderHttpError } from './adapters/base-http.adapter';
 import { BULK_CATEGORIES } from './bulk-catalog.service';
 import { ConnectProviderDto, LinkProductDto, NEEDS_SECRET, ProviderLimitsDto, SECRET_REQUIRED_MESSAGE } from './dto/provider-setup.dto';
 import { GIFT_PREFIX, RELOADLY_TOPUPS_URL } from './adapters/reloadly.adapter';
+import { BULKEPIN_BASE_URL } from './adapters/bulkepin.adapter';
 import { rememberUnlinked } from './reloadly-giftcards.service';
 import { currencyStepsOf, usdRatesOf } from './price-context';
 import { priceLockOf } from './price-follow';
@@ -22,6 +23,7 @@ import { priceLockOf } from './price-follow';
 const DEFAULTS: Record<string, { name: string; baseUrl: string }> = {
   gamesdrop: { name: 'GamesDrop', baseUrl: 'https://partner.gamesdrop.io' },
   reloadly: { name: 'Reloadly', baseUrl: RELOADLY_TOPUPS_URL },
+  bulkepin: { name: 'Bulk Epin', baseUrl: BULKEPIN_BASE_URL },
 };
 
 /** Why a supplier did not answer, as a short code the dashboard explains. */
@@ -186,7 +188,11 @@ export class ProviderSetupService {
       select: { providerSku: true, productId: true },
     });
     const bySku = new Map(linked.map((l) => [l.providerSku, l.productId]));
-    return { total: res.total, offers: res.offers.map((o) => ({ ...o, linkedProductId: bySku.get(o.sku) ?? null })) };
+    return {
+      total: res.total,
+      ...(res.hasMore !== undefined && { hasMore: res.hasMore }),
+      offers: res.offers.map((o) => ({ ...o, linkedProductId: bySku.get(o.sku) ?? null })),
+    };
   }
 
   /** منتجاتنا المرتبطة بهذا المورّد، مجمّعة بالعلامة كما يجمّعها المتجر. */

@@ -129,6 +129,25 @@ describe('ProviderSetupService', () => {
     expect(prisma.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'providers.connect' }) });
   });
 
+  it('Bulk Epin: مفتاح واحد مشفّر، عنوان الـAPI الموثّق، ولا سر ولا علامة تجربة', async () => {
+    prisma.provider.findUnique.mockResolvedValueOnce(null);
+    const res = await service.connect({ code: 'bulkepin', apiKey: ` ${token} `, dailyLimit: 20, lowBalanceAlert: 10 }, 'owner');
+    expect(crypto.encrypt).toHaveBeenCalledWith(token);
+    const data = prisma.provider.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({
+      code: 'bulkepin', name: 'Bulk Epin', baseUrl: 'https://bulkepin.com/api/public/v1', apiKeyEnc: `enc(${token.length})`,
+      extraConfig: { dailyLimit: 20 }, lowBalanceAlert: 10,
+    });
+    expect(data).not.toHaveProperty('apiSecretEnc');
+    expect(data.extraConfig).not.toHaveProperty('sandbox');
+    expect(JSON.stringify(res)).not.toContain(token);
+  });
+
+  it('catalog passes the supplier paging flag through (Bulk Epin counts products, not offers)', async () => {
+    adapter.searchCatalog.mockResolvedValueOnce({ total: 30, offers: [], hasMore: true });
+    expect(await service.catalog('prov-1', { category: 'giftcards', page: 1 })).toEqual({ total: 30, hasMore: true, offers: [] });
+  });
+
   describe('ربط Reloadly (معرّف + مفتاح سري)', () => {
     const secret = `sec-${randomUUID()}`;
 

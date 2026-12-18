@@ -9,6 +9,7 @@ import type { Readable } from 'stream';
 import { GzipCsvWriter, PriceExportService, type ExportStatus } from '../../src/modules/providers/price-export.service';
 import { GamesDropAdapter } from '../../src/modules/providers/adapters/gamesdrop.adapter';
 import { ReloadlyAdapter } from '../../src/modules/providers/adapters/reloadly.adapter';
+import { BulkEpinAdapter } from '../../src/modules/providers/adapters/bulkepin.adapter';
 import { COLUMNS, PRICE_EXPORT_KEY, STORED_NOTE } from '../../src/modules/providers/price-export';
 
 /** خطوة غير متزامنة صغيرة: الدوال المزيّفة تتصرف كطلب حقيقي. */
@@ -180,6 +181,55 @@ describe('PriceExportService', () => {
     const order = events.filter((e) => e.startsWith('gd:') || e.startsWith('write:'));
     expect(order.slice(0, 7)).toEqual(['write:1', 'gd:Top Up:1', 'write:1000', 'gd:Top Up:2', 'write:500', 'gd:Gift Cards:1', 'write:2']);
     expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'providers.price_export.start', userId: 'admin-1' }) }));
+  });
+
+  it('exports the Bulk Epin catalog read-only, kind by kind, with linked SKUs and recipient fields', async () => {
+    await tick();
+    const BE_SECRET = 'be-secret-key-789';
+    const be = new BulkEpinAdapter();
+    for (const m of forbidden) {
+      if (typeof (be as any)[m] === 'function') jest.spyOn(be as any, m).mockRejectedValue(new Error(`purchase path ${m} must not be called`));
+    }
+    const read = jest.spyOn(be, 'readProducts').mockImplementation(async (_c, kind) => {
+      await tick();
+      return kind === 'topups'
+        ? { total: 1, items: [{ category_id: 'pubg', name: 'PUBG Mobile' }] }
+        : kind === 'giftcards' ? { total: 1, items: [{ category_id: 'itunes_us', name: 'iTunes US' }] } : { total: 0, items: [] };
+    });
+    jest.spyOn(be, 'productOffers').mockImplementation(async (_c, kind) => {
+      await tick();
+      return kind === 'topups'
+        ? [{ sku: 'topups:pubg:uc60', productName: 'PUBG Mobile', offerName: '60 UC', price: 0.88, currency: 'USD', inStock: true,
+          needsPlayerId: true, needsServer: false, requiredFields: ['player_id'] }]
+        : [{ sku: 'giftcards:itunes_us:c10', productName: 'iTunes US', offerName: 'iTunes 10 USD', price: 9.4, currency: 'USD', inStock: true,
+          needsPlayerId: false, needsServer: false }];
+    });
+    providers.bulkepin = { id: 'be-1', isActive: true, isHealthy: true };
+    const credentialsFor = (service as any).registry.credentialsFor as jest.Mock;
+    const base = credentialsFor.getMockImplementation()!;
+    credentialsFor.mockImplementation((id: string) => (id === 'be-1'
+      ? Promise.resolve({ adapter: be, creds: { baseUrl: 'x', apiKey: BE_SECRET }, code: 'bulkepin' })
+      : base(id)));
+    const findMany = prisma.productProvider.findMany.getMockImplementation();
+    prisma.productProvider.findMany.mockImplementation(async (args: any) => {
+      await tick();
+      if (args.where.providerId === 'be-1') return args.where.providerSku.in.includes('topups:pubg:uc60') ? [{ providerSku: 'topups:pubg:uc60', product: { sku: 'PUBG-60' } }] : [];
+      return findMany(args);
+    });
+    service.bulkEpinPaceMs = 0;
+
+    const s = await runToEnd();
+    expect(s.suppliers['Bulk Epin']).toEqual({ state: 'done', rows: 2 });
+    expect(read.mock.calls.map((c) => c[1])).toEqual(['topups', 'giftcards', 'gamekeys']);
+    const csv = gunzipSync(readFileSync(join(dir, s.fileName!))).toString('utf8');
+    const top = csv.split('\r\n').find((l) => l.startsWith('Bulk Epin,topups:pubg:uc60,'))!;
+    expect(top).toContain('PUBG-60');
+    expect(top).toContain('شحن مباشر');
+    expect(top).toContain('player_id');
+    expect(csv.split('\r\n').find((l) => l.startsWith('Bulk Epin,giftcards:itunes_us:c10,'))).toContain('9.4');
+    expect(csv).not.toContain(BE_SECRET);
+    for (const m of forbidden) if ((be as any)[m]?.mock) expect((be as any)[m]).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('writes stored legacy links with their saved cost when the legacy supplier is connected', async () => {

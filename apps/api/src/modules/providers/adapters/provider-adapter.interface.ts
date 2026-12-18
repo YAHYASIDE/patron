@@ -133,11 +133,16 @@ export interface CatalogOffer {
   countryCompatibility?: string;
   /** المنصة كما يسمّيها المورّد (Steam، PlayStation، Mobile…). */
   platform?: string;
+  /** مفاتيح حقول المستلم المطلوبة كما يسمّيها المورّد (Bulk Epin: player_id، server…). */
+  requiredFields?: string[];
 }
 
 export interface ProviderAdapterCatalog {
   /** Search the supplier's catalog (read-only: buys nothing). */
-  searchCatalog(creds: ProviderCredentials, q: { search?: string; category?: string; page?: number }): Promise<{ total: number; offers: CatalogOffer[] }>;
+  searchCatalog(
+    creds: ProviderCredentials,
+    q: { search?: string; category?: string; page?: number },
+  ): Promise<{ total: number; offers: CatalogOffer[]; /** صفحة تالية (حين لا يعدّ `total` العروض نفسها). */ hasMore?: boolean }>;
   /**
    * A purchase the supplier documents as a test (no real stock, no real money),
    * proving the key and the order flow end to end.
