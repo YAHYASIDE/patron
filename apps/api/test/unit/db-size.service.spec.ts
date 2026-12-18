@@ -116,7 +116,7 @@ describe('حساب النسبة والمستوى', () => {
     expect(t.title).toBe('قاعدة البيانات ممتلئة بنسبة 72% (2.9 من 4 غ.ب)');
     expect(t.body).toContain('المرفقات والإيصالات 1.2 غ.ب، الطلبات 300 م.ب، x_table 100 م.ب');
     expect(t.body).not.toContain('fourth');
-    expect(t.body).toContain('زد مساحة القرص من Northflank أو احذف المرفقات القديمة');
+    expect(t.body).toContain('زد مساحة القرص من Northflank، ثم حدّث السعة');
     expect(dbSizeText(90, 0, 4096, [], 'urgent').body).toContain('يتوقف المتجر عن قبول الطلبات');
     expect(dbSizeText(90, 0, 4096, [], 'urgent').body).not.toContain('أكبر الجداول');
   });

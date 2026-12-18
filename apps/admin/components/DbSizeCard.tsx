@@ -82,7 +82,7 @@ export default function DbSizeCard() {
             {d.level !== 'ok' && (
               <Notice
                 tone={d.level === 'urgent' ? 'bad' : 'warn'}
-                text="زد مساحة القرص من Northflank أو احذف المرفقات القديمة، ثم حدّث السعة هنا."
+                text="زد مساحة القرص من Northflank، ثم حدّث السعة هنا. الإيصالات لا تُحذف أبدًا."
               />
             )}
           </div>
