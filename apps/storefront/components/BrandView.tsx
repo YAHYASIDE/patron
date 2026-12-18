@@ -475,7 +475,7 @@ export default function BrandView({
                 disabled={unavailable}
                 className="btn-brand flex-1 rounded-xl py-3.5 text-[15px] font-bold disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {unavailable ? t('غير متوفّر') : t('اشترِ الآن')}
+                {unavailable ? t('غير متوفّر حاليًا') : t('اشترِ الآن')}
               </button>
               <button
                 onClick={onAdd}
@@ -537,7 +537,7 @@ export default function BrandView({
             disabled={unavailable}
             className="btn-brand min-h-11 whitespace-nowrap rounded-xl px-4 text-[15px] font-bold disabled:opacity-45 min-[360px]:px-6"
           >
-            {unavailable ? t('غير متوفّر') : t('اشترِ الآن')}
+            {unavailable ? t('غير متوفّر حاليًا') : t('اشترِ الآن')}
           </button>
         </div>
       </div>
