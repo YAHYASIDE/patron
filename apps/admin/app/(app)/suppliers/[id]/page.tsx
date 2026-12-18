@@ -12,6 +12,7 @@ import {
 import {
   ActivateAvailable, CatalogImport, DraftImport, Fact, LinksSection, ReloadlyStatus, StatusCard,
 } from '@/components/suppliers/SupplierTools';
+import { BULKEPIN_KINDS, BulkEpinStatus } from '@/components/suppliers/BulkEpinTools';
 
 type Tab = 'status' | 'catalog' | 'products' | 'orders';
 const TABS: ReadonlyArray<[Tab, string]> = [
@@ -142,7 +143,8 @@ function StatusTab({ data, status, onStatus, onRetry }: {
       )}
       {status && code === 'gamesdrop' && <StatusCard s={status} onChange={onStatus} />}
       {status && code === 'reloadly' && <ReloadlyStatus s={status} onChange={onStatus} />}
-      {status && code !== 'gamesdrop' && code !== 'reloadly' && (
+      {status && code === 'bulkepin' && <BulkEpinStatus s={status} onChange={onStatus} />}
+      {status && code !== 'gamesdrop' && code !== 'reloadly' && code !== 'bulkepin' && (
         <section className="surface flex flex-col gap-3 p-5">
           <p className="text-sm text-muted">مورّد قديم: لا يُربط ولا يُعدَّل من اللوحة. هذه حالته كما يراها الخادم.</p>
           <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
@@ -185,6 +187,14 @@ function CatalogTab({ data, active }: { data: SupplierOverview; active: boolean 
     );
   }
   if (c.kind === 'reloadly') return <ReloadlyCatalogCard c={c} />;
+  if (data.provider.code === 'bulkepin') {
+    return (
+      <Empty>
+        لا إحصاء محفوظ لكتالوج Bulk Epin. تصفّحه من «ما نبيعه منه» ← «ربط منتج» (شحن، بطاقات، مفاتيح)، أو صدّر كل أسعاره من صفحة المورّدين
+        («تصدير أسعار الشراء»).
+      </Empty>
+    );
+  }
   return <Empty>لا يوجد إحصاء لكتالوج هذا المورّد.</Empty>;
 }
 
@@ -380,6 +390,9 @@ function ProductsTab({ data, active, dailyLimit }: { data: SupplierOverview; act
           <ActivateAvailable providerId={data.provider.id} active={active} dailyLimit={dailyLimit} />
           <LinksSection providerId={data.provider.id} active={active} />
         </>
+      )}
+      {data.provider.code === 'bulkepin' && (
+        <LinksSection providerId={data.provider.id} active={active} supplier="Bulk Epin" kinds={BULKEPIN_KINDS} />
       )}
     </div>
   );

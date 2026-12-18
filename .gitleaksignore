@@ -17,3 +17,6 @@ c7aba28e893db4b430d5dc05b4fb70a2360d7e64:apps/api/test/e2e/money-flows.e2e-spec.
 745d94e83ac5cab9c032b241e2645c62e1f99d18:apps/api/test/unit/auth-accounts.service.spec.ts:generic-api-key:227
 745d94e83ac5cab9c032b241e2645c62e1f99d18:apps/api/test/unit/auth.controller.spec.ts:generic-api-key:138
 745d94e83ac5cab9c032b241e2645c62e1f99d18:apps/api/test/unit/auth.controller.spec.ts:generic-api-key:140
+
+# مفتاح وهمي في اختبار DTO لـ Bulk Epin (ليس سرًّا)، استُبدل لاحقًا بـ x.repeat(16)
+60074811356fdebd775244fcab815aa898663b39:apps/api/test/unit/provider-setup.dto.spec.ts:generic-api-key:33

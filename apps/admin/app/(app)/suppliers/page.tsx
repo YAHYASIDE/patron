@@ -8,6 +8,7 @@ import { Chip, Empty, Skeleton } from '@/components/IntelBits';
 import { money, SUPPLIER_ABOUT, type SupplierCard } from '@/lib/suppliers';
 import { ConnectCard, PriceWatch, ReloadlyConnect } from '@/components/suppliers/SupplierTools';
 import { PriceExport } from '@/components/suppliers/PriceExport';
+import { BulkEpinConnect } from '@/components/suppliers/BulkEpinTools';
 
 /**
  * «المورّدون» (طلب المالك، 18 ديسمبر 2026): بطاقة لكل مورّد تفتح صفحته الكاملة، ورابط لمقارنة الأسعار.
@@ -34,7 +35,7 @@ export default function SuppliersPage() {
 
       {error && <Notice text={error} />}
       {loading && !data && <Skeleton rows={2} h="h-40" />}
-      {data && rows.length === 0 && <Empty>لا يوجد مورّد بعد. اربط حسابك عند GamesDrop أو Reloadly من الأسفل.</Empty>}
+      {data && rows.length === 0 && <Empty>لا يوجد مورّد بعد. اربط حسابك عند GamesDrop أو Reloadly أو Bulk Epin من الأسفل.</Empty>}
 
       {rows.length > 0 && (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -44,6 +45,7 @@ export default function SuppliersPage() {
 
       {data && !has('gamesdrop') && <ConnectCard onDone={() => reload()} />}
       {data && !has('reloadly') && <ReloadlyConnect onDone={() => reload()} />}
+      {data && !has('bulkepin') && <BulkEpinConnect onDone={() => reload()} />}
 
       <PriceExport />
 

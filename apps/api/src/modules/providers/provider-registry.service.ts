@@ -7,6 +7,7 @@ import { FazerCardsAdapter } from './adapters/fazercards.adapter';
 import { FoxReloadAdapter } from './adapters/foxreload.adapter';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { ReloadlyAdapter } from './adapters/reloadly.adapter';
+import { BulkEpinAdapter } from './adapters/bulkepin.adapter';
 
 /**
  * Maps a provider row to its adapter implementation and decrypts credentials
@@ -24,7 +25,7 @@ export class ProviderRegistry implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    for (const type of [FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter]) {
+    for (const type of [FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter, BulkEpinAdapter]) {
       const adapter = this.moduleRef.get(type, { strict: false });
       this.adapters.set(adapter.code, adapter);
     }

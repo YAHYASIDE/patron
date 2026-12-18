@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { ProviderSetupService, connectionProblem } from '../../src/modules/providers/provider-setup.service';
+import { ProviderSetupService, connectionProblem, hiddenOnlyByCapStop } from '../../src/modules/providers/provider-setup.service';
 import { Prisma } from '@prisma/client';
 import { GamesDropAdapter } from '../../src/modules/providers/adapters/gamesdrop.adapter';
 import { ProviderHttpError } from '../../src/modules/providers/adapters/base-http.adapter';
@@ -44,6 +44,7 @@ describe('ProviderSetupService', () => {
       },
       auditLog: { create: jest.fn() },
       $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
+      $executeRaw: jest.fn().mockResolvedValue(1),
     };
     registry = {
       getAdapter: jest.fn().mockReturnValue(adapter),
@@ -127,6 +128,25 @@ describe('ProviderSetupService', () => {
     expect(JSON.stringify(res)).not.toContain(token);
     expect(res).toMatchObject({ connected: true, balance: { balance: 50, currency: 'USD' }, spentToday: 12.5 });
     expect(prisma.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'providers.connect' }) });
+  });
+
+  it('Bulk Epin: مفتاح واحد مشفّر، عنوان الـAPI الموثّق، ولا سر ولا علامة تجربة', async () => {
+    prisma.provider.findUnique.mockResolvedValueOnce(null);
+    const res = await service.connect({ code: 'bulkepin', apiKey: ` ${token} `, dailyLimit: 20, lowBalanceAlert: 10 }, 'owner');
+    expect(crypto.encrypt).toHaveBeenCalledWith(token);
+    const data = prisma.provider.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({
+      code: 'bulkepin', name: 'Bulk Epin', baseUrl: 'https://bulkepin.com/api/public/v1', apiKeyEnc: `enc(${token.length})`,
+      extraConfig: { dailyLimit: 20 }, lowBalanceAlert: 10,
+    });
+    expect(data).not.toHaveProperty('apiSecretEnc');
+    expect(data.extraConfig).not.toHaveProperty('sandbox');
+    expect(JSON.stringify(res)).not.toContain(token);
+  });
+
+  it('catalog passes the supplier paging flag through (Bulk Epin counts products, not offers)', async () => {
+    adapter.searchCatalog.mockResolvedValueOnce({ total: 30, offers: [], hasMore: true });
+    expect(await service.catalog('prov-1', { category: 'giftcards', page: 1 })).toEqual({ total: 30, hasMore: true, offers: [] });
   });
 
   describe('ربط Reloadly (معرّف + مفتاح سري)', () => {
@@ -236,6 +256,48 @@ describe('ProviderSetupService', () => {
     prisma.productProvider.count.mockResolvedValueOnce(0);
     await service.setAuto('link-1', false, 'owner');
     expect(prisma.product.update).toHaveBeenLastCalledWith({ where: { id: 'p1' }, data: { delivery: 'MANUAL' } });
+  });
+
+  it('re-enabling auto delivery clears the «charged above the cap» stop for that supplier only', async () => {
+    prisma.productProvider.findUnique.mockResolvedValue({ id: 'link-1', productId: 'p1', providerId: 'prov-1', provider: { isActive: true } });
+    await service.setAuto('link-1', true, 'owner');
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.$executeRaw.mock.calls[0].slice(1)).toEqual(['supplierCapStop', 'prov-1', 'p1', 'supplierCapStop']);
+    prisma.$executeRaw.mockClear();
+    await service.setAuto('link-1', false, 'owner');
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('re-enabling shows the product again only when this stop alone hid it', async () => {
+    prisma.productProvider.findUnique.mockResolvedValue({ id: 'link-1', productId: 'p1', providerId: 'prov-1', provider: { isActive: true } });
+    prisma.productProvider.count.mockResolvedValue(1);
+    prisma.product.findUnique.mockResolvedValueOnce({ isActive: false, metadata: { supplierCapStop: { 'prov-1': { hidProduct: true } } } });
+    await service.setAuto('link-1', true, 'owner');
+    expect(prisma.product.update).toHaveBeenLastCalledWith({ where: { id: 'p1' }, data: { delivery: 'AUTO_PROVIDER', isActive: true } });
+
+    // أخفاه المالك بنفسه أيضًا: يبقى مخفيًا
+    prisma.product.findUnique.mockResolvedValueOnce({ isActive: false, metadata: { supplierCapStop: { 'prov-1': { hidProduct: true } }, ownerHidden: true } });
+    await service.setAuto('link-1', true, 'owner');
+    expect(prisma.product.update).toHaveBeenLastCalledWith({ where: { id: 'p1' }, data: { delivery: 'AUTO_PROVIDER' } });
+  });
+
+  it('hiddenOnlyByCapStop: only this supplier\'s hiding mark, no other stop', () => {
+    const mark = { hidProduct: true };
+    expect(hiddenOnlyByCapStop({ supplierCapStop: { p: mark } }, 'p')).toBe(true);
+    expect(hiddenOnlyByCapStop({ supplierCapStop: { p: { cap: 1 } } }, 'p')).toBe(false);
+    expect(hiddenOnlyByCapStop({ supplierCapStop: { p: mark, q: mark } }, 'p')).toBe(false);
+    expect(hiddenOnlyByCapStop({ supplierCapStop: { p: mark }, priceJumpStop: { at: 'x' } }, 'p')).toBe(false);
+    expect(hiddenOnlyByCapStop(null, 'p')).toBe(false);
+  });
+
+  it('links show why the engine stopped a link (charged above the cap)', async () => {
+    prisma.productProvider.findMany.mockResolvedValueOnce([{
+      id: 'l1', productId: 'p1', providerSku: 'topups:a:b', providerCost: '8', isActive: false,
+      product: { id: 'p1', nameAr: 'ببجي', sku: 'PUBG-60', sellPrice: '10', currency: 'USD', delivery: 'MANUAL',
+        metadata: { supplierCapStop: { 'prov-1': { at: '2026-12-18T10:00:00Z', orderNumber: 'PTN-1', unitPrice: 9.5, cap: 8 }, other: { cap: 1 } } } },
+    }]);
+    const [l] = await service.links('prov-1');
+    expect(l.capStop).toEqual({ at: '2026-12-18T10:00:00Z', orderNumber: 'PTN-1', unitPrice: 9.5, cap: 8, hidProduct: false });
   });
 
   it('auto delivery cannot be switched on while the supplier is off', async () => {

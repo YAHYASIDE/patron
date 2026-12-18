@@ -340,6 +340,38 @@ second purchase. Test offer 999 proves the token without real stock.
   (BOM, one Arabic header row, formula-injection guard, only the latest file kept; lost on restart). Pure
   mappers in `price-export.ts`; non-USD prices stay empty with the original in «ملاحظات». Card «تصدير أسعار
   الشراء (CSV)» on `/suppliers` (`components/suppliers/PriceExport.tsx`) polls every 5 s while running.
+- **Bulk Epin** (18 Dec 2026, code `bulkepin`, `BulkEpinAdapter`), connected from «المورّدون» with one API key
+  (encrypted; owner copies it from Bulk Epin → API & Keys). Docs: https://bulkepin.com/reseller-api and the
+  contract https://bulkepin.com/api/public/v1/openapi.json. Base `https://bulkepin.com/api/public/v1`,
+  `Authorization: Bearer <key>`, prepaid USD balance (`GET /balance`). No sandbox and no test order:
+  «جرّب الربط» only pings. `providerSku` = `<kind>:<productId>:<offerId>` for `topups` (category_id:offer_id),
+  `giftcards` (category_id:card_id), `gamekeys` (game_id:key_id); other kinds (Steam, Telegram, manual) are not
+  bought. Purchase: `GET /offers` (recipient `ui.fields`, mapped from our inputs: exact key, then account/server
+  aliases) → `POST /quote` (price now, no charge) → `price_above_cost` / `below_sale_price` guards →
+  `POST /orders` with `idempotency_key` = our 40-hex key and `title` = `Patron <key>`. Create order re-prices
+  with no cap: a charge above the cap is delivered and flagged `raw.priceAboveCap` (+ `unitPrice`, `cap`).
+  **Generic engine rule (any adapter):** `ProviderEngine.apply` on `priceAboveCap` turns that product↔supplier
+  link off; with no other active link the product is **hidden** (`isActive=false`, never switched to MANUAL:
+  owner's rule «لا شيء يدويًا»). Writes `metadata.supplierCapStop[<providerId>]` {at, orderNumber, unitPrice,
+  cap, hidProduct?} (shown on the link in «المورّدون»). Re-enabling auto delivery clears it and shows the product
+  again only if this mark alone hid it (`hiddenOnlyByCapStop`); the owner's hand show/hide clears it too
+  (`AUTO_STOP_KEYS`), audits `providers.link_stopped_above_cap` and raises URGENT `supplier.cap_breach:<productId>:<day>`.
+  `raw.needsStaff` (Arabic text) on a PENDING outcome raises one HIGH `supplier.stuck:<itemId>` notice per item.
+  A FAILED outcome with `raw.accountRefusal: true` (Bulk Epin sets it for 401 key refused / 403 wallet blocked)
+  marks the provider unhealthy and raises URGENT `supplier.account:<providerId>` (the walk still fails over);
+  a plain 401/403 from GamesDrop/Reloadly does not. Timeout,
+  5xx, an undocumented status or a reply without an order id → `unconfirmed:` PENDING; `lookupByKey` scans
+  the last 500 orders (`GET /orders`) for that title, never re-posts; not found stays unconfirmed for staff
+  (there is no documented lookup by idempotency key, and the docs give no lifetime for the key, so we never
+  re-POST: a re-POST of a lost order would buy at an unguarded price); not found → `needsStaff`. Top-ups
+  deliver a receipt; cards/keys only with one code item per unit (`codes` strings, or objects:
+  code/key/pin → code, serial/card_number → serial); fewer → PENDING + `needsStaff`. Topups quantity 1 only, cards/keys ≤ 10. Limits: 120 reads/min/key, 60
+  purchases/min/account, 429 Retry-After 60 s. `quote()`: cards/keys use `POST /quote` (same source as the
+  purchase guard); top-ups read `price_usd` from `/offers` because `/quote` needs the player id.
+  Catalog browse: 8 products per page (`hasMore`), kind chosen in the link sheet. Price export section
+  «Bulk Epin» reads every product's offers paced at 700 ms (≤ 1500 products per kind). Nothing is linked or
+  created automatically; Bulk Epin also documents optional webhooks (`/webhook`, HMAC `X-BulkEpin-Signature`)
+  that we do not use (polling only).
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another

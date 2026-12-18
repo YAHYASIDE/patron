@@ -6,6 +6,7 @@ import { FazerCardsAdapter } from './adapters/fazercards.adapter';
 import { FoxReloadAdapter } from './adapters/foxreload.adapter';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { ReloadlyAdapter } from './adapters/reloadly.adapter';
+import { BulkEpinAdapter } from './adapters/bulkepin.adapter';
 import { ProvidersController } from './providers.controller';
 import { PriceWatchService } from './price-watch.service';
 import { CatalogCensusService } from './catalog-census.service';
@@ -27,7 +28,7 @@ import { PriceExportService } from './price-export.service';
 @Module({
   imports: [OrdersModule], // إعادة احتساب حالة الطلب بعد «إعادة المحاولة» اليدوية
   controllers: [PriceExportController, ProvidersController, SupplierBoardController],
-  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, ReloadlyGiftcardsService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, PriceExportService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter],
+  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, ReloadlyGiftcardsService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, PriceExportService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter, BulkEpinAdapter],
   exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, BulkCatalogService, IntlAirtimeService, ReloadlyGiftcardsService, LiveQuoteService, SupplyFeasibilityService],
 })
 export class ProvidersModule {}

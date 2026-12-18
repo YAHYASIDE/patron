@@ -27,3 +27,13 @@ describe('ConnectProviderDto: ربط Reloadly', () => {
     expect(await props({ code: 'other', apiKey: 'client-id-123' })).toEqual(['code']);
   });
 });
+
+describe('ConnectProviderDto: ربط Bulk Epin', () => {
+  it('يقبل مفتاحًا واحدًا بلا سري', async () => {
+    expect(await props({ code: 'bulkepin', apiKey: 'x'.repeat(16), dailyLimit: 20, lowBalanceAlert: 10 })).toEqual([]);
+  });
+
+  it('يرفض مفتاحًا قصيرًا', async () => {
+    expect(await props({ code: 'bulkepin', apiKey: 'short' })).toEqual(['apiKey']);
+  });
+});

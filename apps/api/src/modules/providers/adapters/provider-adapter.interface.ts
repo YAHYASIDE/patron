@@ -51,6 +51,15 @@ export interface FulfilRequest {
   saleCeiling?: number;
 }
 
+/**
+ * حقول اختيارية في `raw` يقرؤها المحرّك من أي مورّد:
+ * - `unitPrice`: ما خصمه المورّد فعلًا في القطعة (لحساب صرف اليوم).
+ * - `priceAboveCap: true`: خُصم أكثر من الحد بعد قبول الطلب (السعر ارتفع بين التسعير والشراء). يُسلَّم
+ *   الطلب، ثم يوقف المحرّك ربط هذا المنتج بالمورّد وينبّه المالك تنبيهًا عاجلًا.
+ * - `accountRefusal: true` (مع FAILED): المفتاح أو المحفظة مرفوضان للحساب كله؛ يعلّم المحرّك المورّد متعثّرًا وينبّه.
+ * - `needsStaff`: نص عربي لحالة عالقة تحتاج موظفًا (اكتمل بلا رموز، أو لم يُعثر على طلب غير مؤكد)؛ ينبّه
+ *   المحرّك مرة واحدة لكل بند.
+ */
 export type FulfilOutcome =
   | { status: 'DELIVERED'; providerRef: string; results: DeliveredResult[]; raw: unknown }
   /** Accepted but not yet complete — the engine will poll or await a webhook. */
@@ -133,11 +142,16 @@ export interface CatalogOffer {
   countryCompatibility?: string;
   /** المنصة كما يسمّيها المورّد (Steam، PlayStation، Mobile…). */
   platform?: string;
+  /** مفاتيح حقول المستلم المطلوبة كما يسمّيها المورّد (Bulk Epin: player_id، server…). */
+  requiredFields?: string[];
 }
 
 export interface ProviderAdapterCatalog {
   /** Search the supplier's catalog (read-only: buys nothing). */
-  searchCatalog(creds: ProviderCredentials, q: { search?: string; category?: string; page?: number }): Promise<{ total: number; offers: CatalogOffer[] }>;
+  searchCatalog(
+    creds: ProviderCredentials,
+    q: { search?: string; category?: string; page?: number },
+  ): Promise<{ total: number; offers: CatalogOffer[]; /** صفحة تالية (حين لا يعدّ `total` العروض نفسها). */ hasMore?: boolean }>;
   /**
    * A purchase the supplier documents as a test (no real stock, no real money),
    * proving the key and the order flow end to end.
