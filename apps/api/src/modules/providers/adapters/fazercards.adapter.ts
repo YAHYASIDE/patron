@@ -88,7 +88,8 @@ interface FazerOrder {
   failReason?: string | null;
   price_usd_per_unit?: string;
   price_usd_per_key?: string;
-  price_usd?: string;
+  total_usd?: string;
+  quantity?: unknown;
 }
 
 const CATEGORY_PATH: Record<FazerKind, string> = { gc: '/giftcards', tu: '/topups', gk: '/gamekeys' };
@@ -245,29 +246,60 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
   // ─────────────── الشراء ───────────────
 
   async fulfil(req: FulfilRequest, creds: ProviderCredentials): Promise<FulfilOutcome> {
-    const sku = parseFazerSku(req.providerSku);
-    if (!sku) return fail('bad_sku', `FazerCards offer must look like gc|tu|gk:<category>:<offer>, got "${req.providerSku}"`, false);
-    // طلب الشحن عند المورّد بلا كمية: عرض واحد لكل طلب
-    if (sku.kind === 'tu' && req.quantity !== 1) return fail('quantity_unsupported', 'FazerCards top-ups are one offer per order', false);
+    // المفتاح المرسل إلى المورّد بلا لاحقة وقت الإرسال الأول؛ وجود اللاحقة = إعادة إرسال طلب «غير مؤكد»
+    const { key, firstSentAt } = splitKey(req.idempotencyKey);
+    const resend = firstSentAt !== undefined;
+    const refKey = `${key}${SENT_MARK}${firstSentAt ?? Date.now()}`;
+    // إعادة الإرسال لا تُرجع رفضًا أبدًا: الطلب الأول ربما نُفِّذ، فيبقى «غير مؤكد» حتى يحسمه المورّد أو الموظف
+    const hold = (note: string, needsStaff?: string) => unconfirmed(refKey, note, needsStaff);
 
-    // كل رفض من هنا حتى الإرسال مصدره كتالوج المورّد الآن: retryable (انظر تعليق الصنف)
-    let read: FazerOffers;
+    if (resend && Date.now() - firstSentAt > RESEND_WINDOW_MS) {
+      // بعد المهلة قد يكون المورّد نسي المفتاح، فإعادة الإرسال قد تُنشئ طلبًا ثانيًا: لا إرسال بعد الآن
+      return hold('resend window over', STAFF_UNCONFIRMED);
+    }
+
+    const sku = parseFazerSku(req.providerSku);
+    if (!sku) {
+      return resend
+        ? hold('offer id changed while unconfirmed', STAFF_UNCONFIRMED)
+        : fail('bad_sku', `FazerCards offer must look like gc|tu|gk:<category>:<offer>, got "${req.providerSku}"`, false);
+    }
+    // طلب الشحن عند المورّد بلا كمية: عرض واحد لكل طلب
+    if (sku.kind === 'tu' && req.quantity !== 1) {
+      return resend ? hold('quantity changed while unconfirmed', STAFF_UNCONFIRMED) : fail('quantity_unsupported', 'FazerCards top-ups are one offer per order', false);
+    }
+
+    // قراءة الكتالوج الآن. في المحاولة الأولى كل رفض منه retryable (انظر تعليق الصنف). في إعادة الإرسال لا يُفحص
+    // المخزون (ربما استهلكه طلبنا الأول نفسه)، ويُفحص السعر فقط حين يُعرف، فلا شراء جديد فوق الحد.
+    let read: FazerOffers | null = null;
     try {
       read = await this.readOffers(creds, sku.kind, sku.category);
     } catch (err) {
       const e = err as ProviderHttpError;
-      return fail(e?.status === 404 ? 'offer_not_found' : 'catalog_unavailable', e?.message ?? 'catalog read failed', true, { httpStatus: e?.status ?? null });
+      if (!resend) {
+        return fail(e?.status === 404 ? 'offer_not_found' : 'catalog_unavailable', e?.message ?? 'catalog read failed', true, {
+          httpStatus: e?.status ?? null, ...accountRefusal(e),
+        });
+      }
+      // حقول الشحن لا تُعرف بلا الكتالوج؛ البطاقة والمفتاح يُعاد إرسالهما بلا سعر (المفتاح نفسه لا يخصم مرتين)
+      if (sku.kind === 'tu') return hold('catalog unavailable on resend');
     }
-    const offer = read.offers.find((o) => o.id === sku.offer);
-    if (!offer) return fail('offer_not_found', 'FazerCards no longer lists this offer', true);
-    if (!stockFits(offer, req.quantity)) return fail('out_of_stock', 'Not enough stock at FazerCards for this quantity', true, { stock: offer.stock ?? null });
-    const tooDear = priceCheck(offer.price, req);
-    if (tooDear) return tooDear;
+    const offer = read?.offers.find((o) => o.id === sku.offer);
+    if (!resend) {
+      if (!offer) return fail('offer_not_found', 'FazerCards no longer lists this offer', true);
+      if (!stockFits(offer, req.quantity)) return fail('out_of_stock', 'Not enough stock at FazerCards for this quantity', true, { stock: offer.stock ?? null });
+    }
+    if (offer) {
+      const tooDear = priceCheck(offer.price, req);
+      if (tooDear) return resend ? hold(`price check on resend: ${tooDear.status === 'FAILED' ? tooDear.errorCode : ''}`) : tooDear;
+    }
 
     let body: Record<string, unknown>;
     if (sku.kind === 'tu') {
-      const fields = fieldValues(read.fields, req.inputs);
-      if ('missing' in fields) return fail('missing_input', `This top-up needs the field "${fields.missing}"`, true);
+      const fields = fieldValues(read?.fields ?? [], req.inputs);
+      if ('missing' in fields) {
+        return resend ? hold(`top-up field ${fields.missing} missing on resend`) : fail('missing_input', `This top-up needs the field "${fields.missing}"`, true);
+      }
       body = { category_id: sku.category, offer_id: sku.offer, fields: fields.values };
     } else if (sku.kind === 'gc') {
       body = { category_id: sku.category, card_id: sku.offer, quantity: req.quantity };
@@ -279,32 +311,46 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
     try {
       res = await this.request(this.api(creds), ORDER_PATH[sku.kind], {
         body,
-        headers: this.headers(creds, { 'idempotency-key': req.idempotencyKey }),
+        headers: this.headers(creds, { 'idempotency-key': key }),
       });
     } catch (err) {
       const e = err as ProviderHttpError;
       // 409 = تعارض (مثلًا الطلب نفسه بالمفتاح نفسه قيد التنفيذ): ربما نُفِّذ، فلا شراء من غيره
-      if (e instanceof ProviderHttpError && e.status === 409) return unconfirmed(req.idempotencyKey, 'HTTP 409 on order');
+      if (e instanceof ProviderHttpError && e.status === 409) return hold('HTTP 409 on order');
       if (e instanceof ProviderHttpError && e.status !== null && e.status < 500) {
+        if (resend) return hold(`HTTP ${e.status} on resend`);
         // رفض صريح لم يُشترَ فيه شيء (400 رصيد أو حقل، 401/403 مفتاح أو اشتراك، 404، 429)
-        return fail(errorCodeOf(e), e.message, true, { httpStatus: e.status, code: supplierCode(e.body) });
+        const refusal = accountRefusal(e);
+        return fail(refusal.accountRefusal && e.status === 403 ? 'wallet_blocked' : errorCodeOf(e), e.message, true, {
+          httpStatus: e.status, code: supplierCode(e.body), ...refusal,
+        });
       }
-      return this.toSubmitFailure(err, req.idempotencyKey);
+      const out = this.toSubmitFailure(err, refKey);
+      return resend && out.status === 'FAILED' ? hold(`transport failure on resend: ${out.errorCode}`) : out;
     }
     const order = res?.order;
     if (res?.ok !== true || !order || !orderIdOf(order)) {
       // 2xx بلا طلب واضح: لا يُعرف هل خُصم الرصيد، فيُعامل «غير مؤكد» ويُعاد بالمفتاح نفسه
-      return unconfirmed(req.idempotencyKey, 'order response without an order id');
+      return hold('order response without an order id');
     }
-    return this.toOutcome(order, sku.kind, unitPriceOf(order, req.quantity) ?? offer.price);
+    const unitPrice = unitPriceOf(order, req.quantity);
+    const extra: Record<string, unknown> = { unitPrice: unitPrice ?? offer?.price };
+    const cap = capOf(req);
+    if (unitPrice !== undefined && cap !== undefined && unitPrice > cap * 1.005) {
+      // السعر ارتفع بين قراءة الكتالوج والطلب: الطلب قائم، فيُسلَّم ويوقف المحرّك الربط وينبّه المالك
+      extra.priceAboveCap = true;
+      extra.cap = cap;
+    }
+    return this.toOutcome(order, { kind: sku.kind, quantity: req.quantity }, extra);
   }
 
   async checkStatus(providerRef: string, creds: ProviderCredentials): Promise<FulfilOutcome> {
-    if (!/^ord-\d+$/.test(providerRef)) return this.lookupFailed(providerRef, new Error('not a FazerCards order id'));
+    const ref = parseOrderRef(providerRef);
+    if (!ref) return this.lookupFailed(providerRef, new Error('not a FazerCards order id'));
     try {
-      const res = await this.get<{ ok?: unknown; order?: FazerOrder }>(creds, `/orders/${providerRef}`);
+      const res = await this.get<{ ok?: unknown; order?: FazerOrder }>(creds, `/orders/${ref.id}`);
       if (res?.ok !== true || !res.order) return this.lookupFailed(providerRef, new Error('order response without an order'));
-      return this.toOutcome({ ...res.order, id: providerRef });
+      return this.toOutcome({ ...res.order, id: ref.id }, { kind: ref.kind, quantity: ref.quantity });
     } catch (err) {
       return this.lookupFailed(providerRef, err);
     }
@@ -328,26 +374,41 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
     }
   }
 
-  /** `unitPrice` (ما دفعناه في القطعة) يبقى في raw لحساب صرف اليوم. الرموز لا تدخل raw أبدًا. */
-  private toOutcome(order: FazerOrder, skuKind?: FazerKind, unitPrice?: number): FulfilOutcome {
-    const ref = orderIdOf(order) ?? 'unknown';
+  /**
+   * `unitPrice` (ما دفعناه في القطعة) يبقى في raw لحساب صرف اليوم. الرموز لا تدخل raw أبدًا. المرجع يحمل نوع
+   * الطلب وكميته (`ord-9001:gc:q2`) ليعرف الاستعلام الدوري هل ينتظر رموزًا وكم رمزًا.
+   */
+  private toOutcome(order: FazerOrder, ctx: { kind?: FazerKind; quantity?: number }, extra: Record<string, unknown> = {}): FulfilOutcome {
+    const id = orderIdOf(order) ?? 'unknown';
+    const kind = ctx.kind ?? KIND_OF_ORDER[str(order.kind)];
+    const quantity = Math.max(ctx.quantity ?? 0, num(order.quantity) ?? 0, 1);
+    const ref = kind ? orderRef(id, kind, quantity) : id;
     const status = str(order.status).toLowerCase();
-    const kind = str(order.kind) || (skuKind === 'gc' ? 'gift_card' : skuKind === 'gk' ? 'game_key' : skuKind === 'tu' ? 'topup' : '');
     const failReason = order.fail_reason ?? order.failReason ?? null;
-    const raw = {
-      order_id: ref, status, kind,
+    const raw: Record<string, unknown> = {
+      order_id: ref, status, kind: str(order.kind) || kind || '',
       ...(failReason && { fail_reason: String(failReason).slice(0, 300) }),
-      ...(unitPrice !== undefined && Number.isFinite(unitPrice) && { unitPrice }),
+      ...Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== undefined && !(typeof v === 'number' && !Number.isFinite(v)))),
     };
     switch (status) {
       case 'completed': {
-        const codes = [...codesOf(order.cards), ...codesOf(order.keys)];
-        if (codes.length) {
-          return { status: 'DELIVERED', providerRef: ref, results: codes.map((value): DeliveredResult => ({ resultType: 'code', value })), raw };
+        const items = [...listOf(order.cards), ...listOf(order.keys)].map(codeItem).filter((r) => r.length > 0);
+        if (kind === 'tu') {
+          return { status: 'DELIVERED', providerRef: ref, results: [...items.flat(), { resultType: 'message', value: 'تم الشحن مباشرة إلى الحساب.' }], raw };
         }
-        // بطاقة أو مفتاح (أو نوع غير معروف) «مكتمل» بلا رمز: لا تسليم بلا رمز؛ يُسأل عنه لاحقًا
-        if (kind !== 'topup') return { status: 'PENDING', providerRef: ref, raw };
-        return { status: 'DELIVERED', providerRef: ref, results: [{ resultType: 'message', value: 'تم الشحن مباشرة إلى الحساب.' }], raw };
+        // بطاقة أو مفتاح (أو نوع غير معروف): لا تسليم قبل أن تصل رموز كل القطع، ويُنبَّه الموظف مرة واحدة
+        if (items.length < quantity) {
+          return {
+            status: 'PENDING',
+            providerRef: ref,
+            raw: {
+              ...raw,
+              note: `completed with ${items.length}/${quantity} codes`,
+              needsStaff: `أكمل FazerCards الطلب ${id} لكنه أرسل ${items.length} من ${quantity} رموز. راجع الطلب في لوحة FazerCards وسلّم الزبون يدويًا.`,
+            },
+          };
+        }
+        return { status: 'DELIVERED', providerRef: ref, results: items.flat(), raw };
       }
       case 'failed':
       case 'refund':
@@ -363,6 +424,50 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
         return { status: 'PENDING', providerRef: ref, raw };
     }
   }
+}
+
+/** لاحقة وقت الإرسال الأول في مرجع «غير مؤكد» (`unconfirmed:<key>~t<ms>`)، وتُحذف قبل الإرسال إلى المورّد. */
+const SENT_MARK = '~t';
+/** مدة إعادة إرسال طلب «غير مؤكد» بالمفتاح نفسه. مدة حفظ المفتاح عند FazerCards غير موثّقة، فتبقى قصيرة. */
+export const RESEND_WINDOW_MS = 60 * 60_000;
+const STAFF_UNCONFIRMED =
+  'انقطع الاتصال أثناء طلب شراء من FazerCards ولم يتأكد مصيره خلال ساعة، فأوقفنا إعادة إرساله حتى لا يُشترى مرتين. '
+  + 'راجع «الطلبات» في لوحة FazerCards: إن لم يُنفَّذ فاضغط «المورّد أكّد عدم التنفيذ»، وإن نُفّذ فسلّم الزبون يدويًا.';
+
+export function splitKey(k: string): { key: string; firstSentAt?: number } {
+  const m = /^(.+)~t(\d{10,16})$/.exec(k);
+  return m ? { key: m[1], firstSentAt: Number(m[2]) } : { key: k };
+}
+
+const KIND_OF_ORDER: Record<string, FazerKind> = { gift_card: 'gc', topup: 'tu', game_key: 'gk' };
+
+function orderRef(id: string, kind: FazerKind, quantity: number) {
+  return `${id}:${kind}:q${quantity}`;
+}
+
+/** `ord-9001` (قديم) أو `ord-9001:gc:q2`. */
+export function parseOrderRef(ref: string): { id: string; kind?: FazerKind; quantity?: number } | null {
+  const m = /^(ord-\d+)(?::(gc|tu|gk):q(\d{1,3}))?$/.exec(ref);
+  if (!m) return null;
+  return { id: m[1], ...(m[2] && { kind: m[2] as FazerKind, quantity: Number(m[3]) }) };
+}
+
+/** أدنى الحدّين بالدولار للقطعة: التكلفة المتفق عليها، وما دفعه الزبون. */
+function capOf(req: FulfilRequest): number | undefined {
+  const caps = [req.maxUnitCost, req.saleCeiling].filter((n): n is number => typeof n === 'number' && n > 0);
+  return caps.length ? Math.min(...caps) : undefined;
+}
+
+/**
+ * رفض للحساب كله لا لهذا المنتج: 401 (المفتاح مرفوض)، أو 403 باشتراك غير مفعّل أو حساب محظور (blockReason).
+ * 403 آخر قد يعني أن هذا النوع غير مفعّل لخطتك فقط (الوثائق)، فلا يوقف المورّد كله.
+ */
+function accountRefusal(e: ProviderHttpError | undefined): { accountRefusal?: true } {
+  if (!(e instanceof ProviderHttpError)) return {};
+  if (e.status === 401) return { accountRefusal: true };
+  const b = (e.body && typeof e.body === 'object' ? e.body : {}) as { code?: unknown; blockReason?: unknown };
+  if (e.status === 403 && (b.code === 'subscription_inactive' || (typeof b.blockReason === 'string' && b.blockReason))) return { accountRefusal: true };
+  return {};
 }
 
 const KIND_BY_NAME: Record<string, FazerKind> = { giftcards: 'gc', gc: 'gc', topups: 'tu', tu: 'tu', gamekeys: 'gk', gk: 'gk' };
@@ -461,19 +566,29 @@ function pick(inputs: Record<string, string>, keys: string[]) {
   return undefined;
 }
 
-/** الرموز المسلّمة: `cards` للبطاقات و`keys` للمفاتيح، مصفوفة نصوص (وتُقبل كائنات فيها code/key/pin احتياطًا). */
-function codesOf(v: unknown): string[] {
-  if (!Array.isArray(v)) return [];
-  const out: string[] = [];
-  for (const x of v) {
-    if (typeof x === 'string' && x.trim()) out.push(x.trim());
-    else if (x && typeof x === 'object') {
-      const o = x as Record<string, unknown>;
-      const c = [o.code, o.key, o.pin, o.value].find((y): y is string => typeof y === 'string' && y.trim() !== '');
-      if (c) out.push(c.trim());
-    }
+function listOf(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
+/** حقول الرمز في عنصر كائن (الوثائق تقول نصوصًا فقط): رمز/PIN/مفتاح ← code، رقم البطاقة/التسلسلي ← serial. */
+const CODE_FIELDS = ['code', 'key', 'pin', 'activation_code', 'redeem_code', 'password', 'value'];
+const SERIAL_FIELDS = ['serial', 'serial_number', 'card_number', 'number'];
+
+/** عنصر واحد من cards/keys = قطعة واحدة ← نتائجها. فارغ = لا رمز فيه (رقم تسلسلي وحده لا يكفي). */
+function codeItem(c: unknown): DeliveredResult[] {
+  if (typeof c === 'string') return c.trim() ? [{ resultType: 'code', value: c.trim() }] : [];
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return [];
+  const o = c as Record<string, unknown>;
+  const out: DeliveredResult[] = [];
+  for (const k of SERIAL_FIELDS) {
+    const v = str(o[k]).trim();
+    if (v) out.push({ resultType: 'serial', value: v });
   }
-  return out;
+  for (const k of CODE_FIELDS) {
+    const v = str(o[k]).trim();
+    if (v) out.push({ resultType: 'code', value: v });
+  }
+  return out.some((r) => r.resultType === 'code') ? out : [];
 }
 
 function orderIdOf(o: FazerOrder): string | undefined {
@@ -482,9 +597,10 @@ function orderIdOf(o: FazerOrder): string | undefined {
 }
 
 function unitPriceOf(o: FazerOrder, quantity: number): number | undefined {
+  // ما خُصم فعلًا في القطعة: الحقل الصريح، وإلا الإجمالي ÷ الكمية. price_usd وحده غامض (قطعة أم إجمالي؟) فلا يُستعمل
   const per = num(o.price_usd_per_unit) ?? num(o.price_usd_per_key);
   if (per !== undefined && per > 0) return per;
-  const total = num(o.price_usd);
+  const total = num(o.total_usd);
   return total !== undefined && total > 0 && quantity > 0 ? total / quantity : undefined;
 }
 
@@ -499,9 +615,9 @@ function errorCodeOf(e: ProviderHttpError): string {
   return c ? `fazer_${c}` : `http_${e.status}`;
 }
 
-function unconfirmed(idempotencyKey: string, note: string): FulfilOutcome {
-  const ref = `${UNCONFIRMED_REF_PREFIX}${idempotencyKey}`;
-  return { status: 'PENDING', providerRef: ref, raw: { order_id: ref, note } };
+function unconfirmed(refKey: string, note: string, needsStaff?: string): FulfilOutcome {
+  const ref = `${UNCONFIRMED_REF_PREFIX}${refKey}`;
+  return { status: 'PENDING', providerRef: ref, raw: { order_id: ref, note, ...(needsStaff && { needsStaff }) } };
 }
 
 function fail(errorCode: string, errorMessage: string, retryable: boolean, raw: unknown = null): FulfilOutcome {

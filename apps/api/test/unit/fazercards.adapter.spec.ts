@@ -1,5 +1,5 @@
 import {
-  FAZERCARDS_API_URL, FazerCardsAdapter, fazerSku, parseFazerSku,
+  FAZERCARDS_API_URL, FazerCardsAdapter, fazerSku, parseFazerSku, parseOrderRef, RESEND_WINDOW_MS, splitKey,
 } from '../../src/modules/providers/adapters/fazercards.adapter';
 import { FulfilRequest, ProviderCredentials } from '../../src/modules/providers/adapters/provider-adapter.interface';
 
@@ -9,6 +9,7 @@ const creds: ProviderCredentials = { baseUrl: 'https://api.fazercards.com/v1', a
 const GC = fazerSku('gc', 'gc_steam_1', 'card_10usd');
 const TU = fazerSku('tu', 'cat_pubgm_1', 'offer_60uc');
 const GK = fazerSku('gk', 'gk_example_1', 'key_sku_1');
+const UNCONF = /^unconfirmed:idem-1~t\d+$/;
 
 const req = (over: Partial<FulfilRequest> = {}): FulfilRequest => ({
   idempotencyKey: 'idem-1',
@@ -82,9 +83,9 @@ describe('FazerCardsAdapter', () => {
 
       expect(out).toMatchObject({
         status: 'DELIVERED',
-        providerRef: 'ord-9001',
+        providerRef: 'ord-9001:gc:q2',
         results: [{ resultType: 'code', value: 'AAAA-BBBB' }, { resultType: 'code', value: 'CCCC-DDDD' }],
-        raw: { order_id: 'ord-9001', unitPrice: 10.5 },
+        raw: { order_id: 'ord-9001:gc:q2', unitPrice: 10.5 },
       });
       // الرموز لا تدخل raw (يُحفظ في provider_calls)
       expect(JSON.stringify((out as { raw: unknown }).raw)).not.toContain('AAAA');
@@ -102,7 +103,7 @@ describe('FazerCardsAdapter', () => {
         '/topups/order': [{ body: { ok: true, order: { id: 'ord-9002', kind: 'topup', status: 'processing' } } }],
       });
       const out = await adapter.fulfil(req({ providerSku: TU, inputs: { player_id: ' 5123456789 ' }, maxUnitCost: 1 }), creds);
-      expect(out).toMatchObject({ status: 'PENDING', providerRef: 'ord-9002', raw: { order_id: 'ord-9002', unitPrice: 0.99 } });
+      expect(out).toMatchObject({ status: 'PENDING', providerRef: 'ord-9002:tu:q1', raw: { order_id: 'ord-9002:tu:q1', unitPrice: 0.99 } });
       const body = JSON.parse((calls(fn, '/topups/order')[0][1] as { body: string }).body);
       expect(body).toEqual({ category_id: 'cat_pubgm_1', offer_id: 'offer_60uc', fields: { player_id: '5123456789' } });
     });
@@ -148,18 +149,21 @@ describe('FazerCardsAdapter', () => {
       for (const reply of [new Error('ETIMEDOUT'), { status: 503, body: { ok: false, error: 'busy' } }, { status: 409, body: { ok: false, error: 'conflict' } }] as Reply[]) {
         mockApi({ '/giftcards/cards?category_id=gc_steam_1': [giftOffers()], '/giftcards/order': [reply] });
         const out = await adapter.fulfil(req(), creds);
-        expect(out).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1', raw: { order_id: 'unconfirmed:idem-1' } });
+        expect(out).toMatchObject({ status: 'PENDING', providerRef: expect.stringMatching(UNCONF) });
+        expect((out as { raw: { order_id: string } }).raw.order_id).toBe(out.status === 'PENDING' && out.providerRef);
       }
     });
 
     it('a 2xx without an order id is unconfirmed too (we cannot tell whether the balance was charged)', async () => {
       mockApi({ '/giftcards/cards?category_id=gc_steam_1': [giftOffers()], '/giftcards/order': [{ body: { ok: true } }] });
-      expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
+      expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'PENDING', providerRef: expect.stringMatching(UNCONF) });
     });
 
     it('a 4xx refusal bought nothing: a failure carrying the supplier code', async () => {
-      mockApi({ '/giftcards/cards?category_id=gc_steam_1': [giftOffers()], '/giftcards/order': [{ status: 403, body: { ok: false, error: 'Subscription inactive', code: 'subscription_inactive' } }] });
-      expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'FAILED', errorCode: 'fazer_subscription_inactive', retryable: true });
+      mockApi({ '/giftcards/cards?category_id=gc_steam_1': [giftOffers()], '/giftcards/order': [{ status: 400, body: { ok: false, error: 'Insufficient balance', code: 'insufficient_balance' } }] });
+      const out = await adapter.fulfil(req(), creds);
+      expect(out).toMatchObject({ status: 'FAILED', errorCode: 'fazer_insufficient_balance', retryable: true });
+      expect((out as { raw: object }).raw).not.toHaveProperty('accountRefusal');
     });
 
     it('a refused connection on the order never reached the supplier', async () => {
@@ -170,20 +174,101 @@ describe('FazerCardsAdapter', () => {
       expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'FAILED', errorCode: 'transport_error', retryable: true });
     });
 
-    it('a replay with the same key returns the original order (the supplier dedupes by Idempotency-Key)', async () => {
+    it('a resend of an unconfirmed order strips the time mark, skips the stock check and returns the original order', async () => {
       const fn = mockApi({
-        '/giftcards/cards?category_id=gc_steam_1': [giftOffers()],
+        '/giftcards/cards?category_id=gc_steam_1': [giftOffers(), giftOffers({ stock: 0 })],
         '/giftcards/order': [new Error('ETIMEDOUT'), { body: { ok: true, order: { id: 'ord-5', kind: 'gift_card', status: 'completed', cards: ['X'] } } }],
       });
-      expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
-      expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'DELIVERED', providerRef: 'ord-5' });
+      const first = await adapter.fulfil(req(), creds);
+      expect(first).toMatchObject({ status: 'PENDING', providerRef: expect.stringMatching(UNCONF) });
+      // المحرّك يعيد الإرسال بما بعد البادئة: المفتاح مع وقت الإرسال الأول
+      const resendKey = (first as { providerRef: string }).providerRef.slice('unconfirmed:'.length);
+      expect(splitKey(resendKey)).toEqual({ key: 'idem-1', firstSentAt: expect.any(Number) });
+      // نفد المخزون الآن (ربما بطلبنا نفسه): لا يمنع إعادة الإرسال
+      expect(await adapter.fulfil(req({ idempotencyKey: resendKey }), creds)).toMatchObject({ status: 'DELIVERED', providerRef: 'ord-5:gc:q1' });
       const keys = calls(fn, '/giftcards/order').map(([, o]) => (o as { headers: Record<string, string> }).headers['idempotency-key']);
       expect(keys).toEqual(['idem-1', 'idem-1']);
     });
 
+    it('a resend keeps the first send time, and holds (no order) when the price is now above the cap', async () => {
+      const sentAt = Date.now() - 5 * 60_000;
+      const fn = mockApi({ '/giftcards/cards?category_id=gc_steam_1': [giftOffers({ price_usd: '30' })], '/giftcards/order': [{ body: {} }] });
+      const out = await adapter.fulfil(req({ idempotencyKey: `idem-1~t${sentAt}` }), creds);
+      expect(out).toMatchObject({ status: 'PENDING', providerRef: `unconfirmed:idem-1~t${sentAt}` });
+      expect((out as { raw: object }).raw).not.toHaveProperty('needsStaff');
+      expect(calls(fn, '/giftcards/order')).toHaveLength(0);
+    });
+
+    it('a resend never turns into a failure: a 4xx or a refused connection keeps it unconfirmed', async () => {
+      const sentAt = Date.now() - 60_000;
+      for (const reply of [{ status: 404, body: { ok: false, error: 'gone' } }, Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })] as Reply[]) {
+        mockApi({ '/giftcards/cards?category_id=gc_steam_1': [giftOffers()], '/giftcards/order': [reply] });
+        expect(await adapter.fulfil(req({ idempotencyKey: `idem-1~t${sentAt}` }), creds)).toMatchObject({ status: 'PENDING', providerRef: `unconfirmed:idem-1~t${sentAt}` });
+      }
+    });
+
+    it('after the resend window nothing is sent again: the item waits for staff (needsStaff)', async () => {
+      const sentAt = Date.now() - RESEND_WINDOW_MS - 1000;
+      const fn = mockApi({});
+      const out = await adapter.fulfil(req({ idempotencyKey: `idem-1~t${sentAt}` }), creds);
+      expect(out).toMatchObject({ status: 'PENDING', providerRef: `unconfirmed:idem-1~t${sentAt}`, raw: { needsStaff: expect.stringContaining('FazerCards') } });
+      expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('flags priceAboveCap when the charged unit price is above the cap (the order stands)', async () => {
+      mockApi({
+        '/giftcards/cards?category_id=gc_steam_1': [giftOffers()],
+        '/giftcards/order': [{ body: { ok: true, order: { id: 'ord-8', kind: 'gift_card', status: 'completed', cards: ['A'], price_usd_per_unit: '11.50' } } }],
+      });
+      expect(await adapter.fulfil(req({ maxUnitCost: 11, saleCeiling: 12 }), creds)).toMatchObject({
+        status: 'DELIVERED', raw: { unitPrice: 11.5, priceAboveCap: true, cap: 11 },
+      });
+    });
+
+    it('a 401, an inactive subscription or a blocked account is an account refusal; another 403 is not', async () => {
+      const cases: Array<[Reply, string, boolean]> = [
+        [{ status: 401, body: { ok: false, error: 'bad key' } }, 'http_401', true],
+        [{ status: 403, body: { ok: false, error: 'Subscription inactive', code: 'subscription_inactive', blockReason: null } }, 'wallet_blocked', true],
+        [{ status: 403, body: { ok: false, error: 'Blocked', blockReason: 'fraud check' } }, 'wallet_blocked', true],
+        [{ status: 403, body: { ok: false, error: 'Game keys are not enabled for your plan' } }, 'http_403', false],
+      ];
+      for (const [reply, code, refusal] of cases) {
+        mockApi({ '/giftcards/cards?category_id=gc_steam_1': [giftOffers()], '/giftcards/order': [reply] });
+        const out = await adapter.fulfil(req(), creds);
+        expect(out).toMatchObject({ status: 'FAILED', errorCode: code });
+        expect((out as { raw: { accountRefusal?: boolean } }).raw.accountRefusal === true).toBe(refusal);
+      }
+      // مفتاح مرفوض عند قراءة الكتالوج قبل الشراء أيضًا
+      mockApi({ '/giftcards/cards?category_id=gc_steam_1': [{ status: 401, body: { ok: false, error: 'bad key' } }] });
+      expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'FAILED', raw: { accountRefusal: true } });
+    });
+
     it('a completed gift card without codes is never DELIVERED', async () => {
       mockApi({ '/giftcards/cards?category_id=gc_steam_1': [giftOffers()], '/giftcards/order': [{ body: { ok: true, order: { id: 'ord-3', kind: 'gift_card', status: 'completed', cards: [] } } }] });
-      expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'PENDING', providerRef: 'ord-3' });
+      expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'PENDING', providerRef: 'ord-3:gc:q1', raw: { needsStaff: expect.stringContaining('0 من 1') } });
+    });
+
+    it('fewer codes than the quantity is not a delivery: PENDING with one staff notice', async () => {
+      mockApi({ '/giftcards/cards?category_id=gc_steam_1': [giftOffers()], '/giftcards/order': [{ body: { ok: true, order: { id: 'ord-6', kind: 'gift_card', status: 'completed', cards: ['ONLY-ONE'] } } }] });
+      const out = await adapter.fulfil(req({ quantity: 3 }), creds);
+      expect(out).toMatchObject({ status: 'PENDING', providerRef: 'ord-6:gc:q3', raw: { needsStaff: expect.stringContaining('1 من 3') } });
+      expect(JSON.stringify(out)).not.toContain('ONLY-ONE');
+    });
+
+    it('keeps the card number (serial) with its PIN when codes come as objects', async () => {
+      mockApi({
+        '/giftcards/cards?category_id=gc_steam_1': [giftOffers()],
+        '/giftcards/order': [{ body: { ok: true, order: { id: 'ord-9', kind: 'gift_card', status: 'completed', cards: [{ card_number: '5555', pin: '1234' }, { serial: 'S-only' }] } } }],
+      });
+      // العنصر الثاني رقم تسلسلي بلا رمز: لا يُعدّ قطعة، فالقطعتان لم تكتملا
+      expect(await adapter.fulfil(req({ quantity: 2 }), creds)).toMatchObject({ status: 'PENDING' });
+      mockApi({
+        '/giftcards/cards?category_id=gc_steam_1': [giftOffers()],
+        '/giftcards/order': [{ body: { ok: true, order: { id: 'ord-9', kind: 'gift_card', status: 'completed', cards: [{ card_number: '5555', pin: '1234' }] } } }],
+      });
+      expect(await adapter.fulfil(req(), creds)).toMatchObject({
+        status: 'DELIVERED', results: [{ resultType: 'serial', value: '5555' }, { resultType: 'code', value: '1234' }],
+      });
     });
 
     it('a failed or refunded order is a definitive failure', async () => {
@@ -194,15 +279,33 @@ describe('FazerCardsAdapter', () => {
 
   describe('checkStatus', () => {
     it('GETs the order and maps a completed top-up to a delivery message', async () => {
-      const fn = mockApi({ '/orders/ord-9002': [{ body: { ok: true, order: { id: 'ord-9002', kind: 'topup', status: 'completed' } } }] });
-      expect(await adapter.checkStatus('ord-9002', creds)).toMatchObject({ status: 'DELIVERED', results: [{ resultType: 'message' }] });
+      const fn = mockApi({ '/orders/ord-9002': [{ body: { ok: true, order: { id: 'ord-9002', status: 'completed' } } }] });
+      // النوع من المرجع: شحن بلا رموز يُسلَّم برسالة
+      expect(await adapter.checkStatus('ord-9002:tu:q1', creds)).toMatchObject({ status: 'DELIVERED', results: [{ resultType: 'message' }] });
       expect((fn.mock.calls[0] as unknown[])[0]).toBe(`${FAZERCARDS_API_URL}/orders/ord-9002`);
     });
 
     it('maps refund to FAILED and processing to PENDING', async () => {
       mockApi({ '/orders/ord-1': [{ body: { ok: true, order: { kind: 'gift_card', status: 'refund' } } }, { body: { ok: true, order: { kind: 'gift_card', status: 'processing' } } }] });
       expect(await adapter.checkStatus('ord-1', creds)).toMatchObject({ status: 'FAILED', errorCode: 'supplier_refund', retryable: false });
-      expect(await adapter.checkStatus('ord-1', creds)).toMatchObject({ status: 'PENDING', providerRef: 'ord-1' });
+      // مرجع قديم بلا نوع: يُؤخذ النوع من الطلب نفسه ويُكتب في المرجع
+      expect(await adapter.checkStatus('ord-1', creds)).toMatchObject({ status: 'PENDING', providerRef: 'ord-1:gc:q1' });
+    });
+
+    it('uses the quantity in the ref: no delivery until every code arrived', async () => {
+      mockApi({ '/orders/ord-2': [
+        { body: { ok: true, order: { kind: 'gift_card', status: 'completed', cards: ['A'] } } },
+        { body: { ok: true, order: { kind: 'gift_card', status: 'completed', cards: ['A', 'B'] } } },
+      ] });
+      expect(await adapter.checkStatus('ord-2:gc:q2', creds)).toMatchObject({ status: 'PENDING', raw: { needsStaff: expect.any(String) } });
+      expect(await adapter.checkStatus('ord-2:gc:q2', creds)).toMatchObject({ status: 'DELIVERED', providerRef: 'ord-2:gc:q2', results: [{ value: 'A' }, { value: 'B' }] });
+    });
+
+    it('a ref that says code product never delivers a code-less completion, whatever the order kind says', async () => {
+      mockApi({ '/orders/ord-3': [{ body: { ok: true, order: { kind: 'topup', status: 'completed' } } }] });
+      expect(await adapter.checkStatus('ord-3:gk:q1', creds)).toMatchObject({ status: 'PENDING' });
+      expect(parseOrderRef('ord-3:gk:q1')).toEqual({ id: 'ord-3', kind: 'gk', quantity: 1 });
+      expect(parseOrderRef('unconfirmed:x')).toBeNull();
     });
 
     it('a failed lookup or a foreign ref proves nothing: the order stays pending', async () => {

@@ -387,10 +387,15 @@ key only (no secret), never the MCP link. providerSku = `gc|tu|gk:<category>:<of
 Purchase: read the category's offers (live `price_usd`, stock, min/max) → guards
 `price_above_cost`/`below_sale_price` → POST `/giftcards|topups|gamekeys/order` with header
 `Idempotency-Key` = our key (FazerCards returns the original order on a repeat). Timeout/5xx/409/2xx
-without `ord-` id → `unconfirmed:` PENDING, replayed with the same key. No lookup by our key exists,
-so every pre-POST refusal from the catalog is `retryable` (a replay must never close an item that may
-have been bought). `completed` needs `cards`/`keys` for codes; top-ups get a message; `failed`/`refund`
-= FAILED. Top-ups are one offer per order (qty > 1 refused). No test product (testOrder sends nothing);
+without `ord-` id → PENDING `unconfirmed:<key>~t<first send ms>`. The engine resends with that suffix;
+the adapter strips it before sending, skips the stock check (only the price check), never turns a
+resend into FAILED, and after `RESEND_WINDOW_MS` (60 min; key retention at FazerCards is undocumented)
+sends nothing more and returns `raw.needsStaff`. No lookup by our key exists, so every first-attempt
+refusal from the catalog is `retryable`. Accepted orders get ref `ord-N:<gc|tu|gk>:q<qty>`: codes are
+delivered only when every unit has one (`cards`/`keys`, objects keep serial + PIN), else PENDING +
+`needsStaff`; top-ups get a message; `failed`/`refund` = FAILED. A charged unit price above the cap →
+`raw.priceAboveCap` (+`cap`). 401, or 403 with `subscription_inactive`/`blockReason` →
+`raw.accountRefusal` (a plain 403 = service not in the plan, not account-wide). Top-ups are one offer per order (qty > 1 refused). No test product (testOrder sends nothing);
 webhooks unused (poll). Price export reads the whole catalog live (`fazercards-export.ts`, 600 ms gap).
 Needs a paid monthly plan at FazerCards (Bronze/Silver/Gold, 5-day Gold trial).
 

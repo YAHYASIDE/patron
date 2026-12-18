@@ -32,7 +32,7 @@ describe('Provider adapters under failure', () => {
     it('treats a 500 as an unconfirmed order (pending), not a failover: the supplier may have bought', async () => {
       offers();
       nock(FZ).post('/api/v2/giftcards/order').reply(500, { ok: false, error: 'boom' });
-      expect(await adapter.fulfil(fzReq, creds)).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
+      expect(await adapter.fulfil(fzReq, creds)).toMatchObject({ status: 'PENDING', providerRef: expect.stringMatching(/^unconfirmed:idem-1~t\d+$/) });
     });
 
     it('treats a rate limit on the order as a failure where nothing was bought', async () => {
@@ -44,7 +44,7 @@ describe('Provider adapters under failure', () => {
     it('times out rather than holding a worker slot forever, and leaves the order unconfirmed', async () => {
       offers();
       nock(FZ).post('/api/v2/giftcards/order').delay(2000).reply(200, {});
-      expect(await adapter.fulfil(fzReq, creds)).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
+      expect(await adapter.fulfil(fzReq, creds)).toMatchObject({ status: 'PENDING', providerRef: expect.stringMatching(/^unconfirmed:idem-1~t\d+$/) });
     });
 
     it('survives a socket hang-up (unconfirmed: it may have been received)', async () => {
@@ -56,7 +56,7 @@ describe('Provider adapters under failure', () => {
     it('does not choke on a malformed body (unconfirmed, never DELIVERED)', async () => {
       offers();
       nock(FZ).post('/api/v2/giftcards/order').reply(200, 'not json at all');
-      expect(await adapter.fulfil(fzReq, creds)).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
+      expect(await adapter.fulfil(fzReq, creds)).toMatchObject({ status: 'PENDING', providerRef: expect.stringMatching(/^unconfirmed:idem-1~t\d+$/) });
     });
 
     it('sends our idempotency key in the Idempotency-Key header so a retry is not a second purchase', async () => {
