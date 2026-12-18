@@ -53,6 +53,8 @@ export const NOTICE_TYPES: Record<string, string> = {
   'bank.match': 'إشعار بنكي يطابق طلبًا',
   'bank.unmatched': 'إشعار بنكي بلا طلب',
   'backup.failed': 'فشل النسخ الاحتياطي',
+  'ops.db_size': 'مساحة قاعدة البيانات تقترب من الامتلاء',
+  'ops.db_size_check': 'تعذّر فحص مساحة قاعدة البيانات',
   'usdt.new': 'طلب USDT',
   'recovery.request': 'طلب استعادة حساب',
   'supplier.price_rose': 'ارتفع سعر المورّد',
