@@ -16,13 +16,27 @@ import { availabilityMap } from './availability';
  * Naming it makes the rule explicit: provider cost is never exposed publicly,
  * and how the owner delivers (`selfDelivery`) only reaches customers as `inStock`.
  */
-function withoutCost<T extends { costPrice?: unknown; selfDelivery?: unknown }>(
+function withoutCost<T extends { costPrice?: unknown; selfDelivery?: unknown; metadata?: unknown }>(
   product: T,
 ): Omit<T, 'costPrice' | 'selfDelivery'> {
   const rest = { ...product };
   delete rest.costPrice;
   delete rest.selfDelivery;
+  if ('metadata' in rest) (rest as { metadata?: unknown }).metadata = publicMetadata(rest.metadata);
   return rest;
+}
+
+/**
+ * ما يصل الزبون من metadata فقط: دليل الاستعمال والعلامة والمنطقة. الباقي داخلي (سعر المورّد
+ * والهامش في autoFrozen، ومعرّفات المورّد في gamesdrop*، وعلامات الإيقاف).
+ */
+export const PUBLIC_METADATA_KEYS = ['guide', 'cardBrand', 'area'] as const;
+export function publicMetadata(metadata: unknown): Record<string, unknown> | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  const src = metadata as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const k of PUBLIC_METADATA_KEYS) if (src[k] !== undefined) out[k] = src[k];
+  return Object.keys(out).length ? out : null;
 }
 
 @Injectable()

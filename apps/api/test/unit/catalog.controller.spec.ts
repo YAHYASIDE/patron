@@ -38,7 +38,7 @@ describe('CatalogPublicController', () => {
 
   it('resolves a single game', () => {
     expect(controller.game('valorant')).toBe('game');
-    expect(games.findOne).toHaveBeenCalledWith('valorant');
+    expect(games.findOne).toHaveBeenCalledWith('valorant', true);
   });
 
   it('lists products (public, priced) with the query', () => {

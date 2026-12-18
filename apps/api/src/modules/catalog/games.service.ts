@@ -41,9 +41,10 @@ export class GamesService {
     return paginate(data, total, query);
   }
 
-  async findOne(idOrSlug: string) {
+  /** `publicOnly`: المسار العام لا يعرض لعبة أخفاها المالك. */
+  async findOne(idOrSlug: string, publicOnly = false) {
     const game = await this.prisma.game.findFirst({
-      where: { deletedAt: null, OR: [...(isUUID(idOrSlug) ? [{ id: idOrSlug }] : []), { slug: idOrSlug }] },
+      where: { deletedAt: null, ...(publicOnly ? { isActive: true } : {}), OR: [...(isUUID(idOrSlug) ? [{ id: idOrSlug }] : []), { slug: idOrSlug }] },
       include: { category: true },
     });
     if (!game) throw new NotFoundException('Game not found');

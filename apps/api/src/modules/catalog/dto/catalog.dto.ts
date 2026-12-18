@@ -2,7 +2,7 @@ import { PartialType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsEnum, IsInt, IsNumber, IsObject, IsOptional,
-  IsPositive, IsString, IsUUID, Length, Matches, Max, Min, ValidateNested,
+  IsPositive, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateNested, ValidationOptions, registerDecorator,
 } from 'class-validator';
 import { DeliveryMode, ProductType } from '@prisma/client';
 import { PaginationDto } from '../../../common/dto/pagination.dto';
@@ -25,13 +25,37 @@ export class UpdateCategoryDto extends CreateCategoryDto {}
 
 // ── Games ──
 
+/**
+ * نمط يطبَّق على ما يكتبه الزبون: يجب أن يكون صالحًا، وبلا مكرِّر داخل مجموعة مكرَّرة مثل
+ * `(a+)+` الذي قد يجمّد الخادم بإدخال طويل (ReDoS).
+ */
+export function isSafeRegex(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length > 200) return false;
+  try {
+    new RegExp(value);
+  } catch {
+    return false;
+  }
+  return !/\((?:[^()\\]|\\.)*[+*}](?:[^()\\]|\\.)*\)\s*[+*{?]/.test(value) && !/\\[1-9]/.test(value);
+}
+function IsSafeRegex(options?: ValidationOptions) {
+  return (object: object, propertyName: string) =>
+    registerDecorator({
+      name: 'isSafeRegex',
+      target: object.constructor,
+      propertyName,
+      options: { message: `${propertyName} must be a simple, valid pattern`, ...options },
+      validator: { validate: isSafeRegex },
+    });
+}
+
 export class GameInputFieldDto {
   @IsString() key!: string;
   @IsString() labelAr!: string;
   @IsString() labelEn!: string;
   @IsString() type!: string;
   @IsBoolean() required!: boolean;
-  @IsOptional() @IsString() regex?: string;
+  @IsOptional() @IsString() @MaxLength(200) @IsSafeRegex() regex?: string;
   @IsOptional() @IsBoolean() sensitive?: boolean;
 }
 
