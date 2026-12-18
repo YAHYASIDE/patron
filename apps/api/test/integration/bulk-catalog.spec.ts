@@ -123,6 +123,26 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     expect(await prisma.systemSetting.findUnique({ where: { key: 'supplier.bulk_catalog.attempt' } })).toBeNull();
   });
 
+  it('a graceful shutdown mid-run (a new deploy) clears the marker, so the next boot does not wait 6 hours', async () => {
+    const { svc, census } = service();
+    let markedBefore: unknown = null;
+    census.readCatalog.mockImplementationOnce(async () => {
+      markedBefore = await prisma.systemSetting.findUnique({ where: { key: 'supplier.bulk_catalog.attempt' } });
+      // النشر الجديد يوقف العملية بانتظام أثناء القراءة
+      await svc.onModuleDestroy();
+      throw new Error('shutting down');
+    });
+    await expect(svc.run('boot')).rejects.toThrow('shutting down');
+    expect(markedBefore).not.toBeNull();
+    expect(await prisma.systemSetting.findUnique({ where: { key: 'supplier.bulk_catalog.attempt' } })).toBeNull();
+    // لا محاولة جارية: الإيقاف لا يلمس علامة كتبتها عملية أخرى
+    await prisma.systemSetting.create({
+      data: { key: 'supplier.bulk_catalog.attempt', group: 'providers', value: { at: new Date().toISOString(), source: 'boot' } },
+    });
+    await svc.onModuleDestroy();
+    expect(await prisma.systemSetting.findUnique({ where: { key: 'supplier.bulk_catalog.attempt' } })).not.toBeNull();
+  });
+
   it('groups other-country cards under their brand, also for cards added before grouping', async () => {
     rows = [
       key('21', 'Google Play USD 10 US', { productName: 'Google Play US', category: 'Gift Cards', platform: undefined, region: 'US' }),

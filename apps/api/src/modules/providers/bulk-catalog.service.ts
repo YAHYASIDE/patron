@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { DeliveryMode, Prisma, ProductType } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -50,9 +50,11 @@ type NewProduct = {
  * السعر الحي قبله.
  */
 @Injectable()
-export class BulkCatalogService implements OnApplicationBootstrap {
+export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly log = new Logger(BulkCatalogService.name);
   private running = false;
+  /** علامة محاولة كتبتها هذه العملية ولم تُحذف بعد. */
+  private attemptOpen = false;
 
   constructor(
     private prisma: PrismaService,
@@ -66,6 +68,20 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     setTimeout(() => {
       void this.run('boot').catch((e) => this.log.error(`bulk catalog failed: ${(e as Error).message}`));
     }, 8 * 60_000).unref();
+  }
+
+  /**
+   * إيقاف منظّم (نشر جديد يرسل SIGTERM): المحاولة لم تمت بنفاد الذاكرة، فلا داعي
+   * لحجب الدفعة التالية ست ساعات. موت العملية الفعلي (SIGKILL) لا يصل هنا فتبقى العلامة.
+   */
+  async onModuleDestroy() {
+    if (!this.attemptOpen) return;
+    try {
+      await this.prisma.systemSetting.deleteMany({ where: { key: BULK_ATTEMPT_KEY } });
+      this.attemptOpen = false;
+    } catch (e) {
+      this.log.warn(`bulk catalog attempt marker not cleared on shutdown: ${(e as Error).message}`);
+    }
   }
 
   async run(source: 'boot' | 'schedule', limits = { keys: KEYS_PER_DAY, intl: INTL_PER_DAY }) {
@@ -120,10 +136,12 @@ export class BulkCatalogService implements OnApplicationBootstrap {
       create: { key: BULK_ATTEMPT_KEY, group: 'providers', value, description: 'محاولة جارية لأقسام المورّد الكبيرة' },
       update: { value },
     });
+    this.attemptOpen = true;
     try {
       return await work();
     } finally {
       await this.prisma.systemSetting.deleteMany({ where: { key: BULK_ATTEMPT_KEY } });
+      this.attemptOpen = false;
     }
   }
 
