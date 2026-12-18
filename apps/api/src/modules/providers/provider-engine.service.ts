@@ -453,12 +453,20 @@ export class ProviderEngine {
     const last = await this.prisma.providerCall.findFirst({
       where: { orderItemId },
       orderBy: { createdAt: 'desc' },
-      select: { providerId: true, endpoint: true, success: true, idempotencyKey: true, requestBody: true },
+      select: { providerId: true, endpoint: true, success: true, idempotencyKey: true, requestBody: true, responseBody: true },
     });
     if (last?.endpoint !== 'fulfil' || !last.success) return null;
     // المفتاح الذي أُرسل به ذلك الطلب، ليعيد المورّد الطلب نفسه (حتى للمفاتيح القديمة)
     const sent = (last.requestBody as { idempotencyKey?: unknown } | null)?.idempotencyKey;
-    return { providerId: last.providerId, key: last.idempotencyKey ?? (typeof sent === 'string' ? sent : null) };
+    const key = last.idempotencyKey ?? (typeof sent === 'string' ? sent : null);
+    // طلب «غير مؤكد»: يُعاد بالمرجع المحفوظ كما كتبه المحوّل (قد يحمل وقت الإرسال الأول `~t<ms>`)،
+    // فلا يُعامل كإرسال أول وتبقى مهلة إعادة الإرسال محسوبة من الطلب الأصلي
+    const ref = (last.responseBody as { order_id?: unknown } | null)?.order_id;
+    if (key && typeof ref === 'string' && ref.startsWith(UNCONFIRMED_REF_PREFIX)) {
+      const stored = ref.slice(UNCONFIRMED_REF_PREFIX.length);
+      if (stored.startsWith(`${key}~t`)) return { providerId: last.providerId, key: stored };
+    }
+    return { providerId: last.providerId, key };
   }
 
   /**
