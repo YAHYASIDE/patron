@@ -330,6 +330,16 @@ second purchase. Test offer 999 proves the token without real stock.
   sell prices, costPrice, delivery or the GamesDrop link). Owner deleting a `gc:` link records the
   product in `supplier.reloadly_giftcards.unlinked` (never relinked); a link switched off stays off.
   Summary `supplier.reloadly_giftcards.v1`, one notice per run that linked something.
+- Purchase-price export (owner, 18 Dec 2026, read only): `PriceExportService` + `PriceExportController`
+  (`POST|GET /admin/providers/price-export`, `GET .../file[?plain=1]`, all providers.read, start and download
+  audited `providers.price_export.*`). Background run in the API process, one at a time: lock = atomic UPDATE
+  on `system_settings` `supplier.price_export` (stale after 10 min without heartbeat). Streams page by page
+  (GamesDrop 1000/page: Top Up, Gift Cards, then all = «أخرى»; Reloadly gift cards and `/operators` 200/page,
+  GET only; FoxReload/FazerCards: stored `providerCost` per linked product, «سعر محفوظ، لا يوجد كتالوج حي», or
+  skipped «غير متصل») into `$PRICE_EXPORT_DIR` or `os.tmpdir()/patron-exports/supplier-prices-<ts>.csv.gz`
+  (BOM, one Arabic header row, formula-injection guard, only the latest file kept; lost on restart). Pure
+  mappers in `price-export.ts`; non-USD prices stay empty with the original in «ملاحظات». Card «تصدير أسعار
+  الشراء (CSV)» on `/suppliers` (`components/suppliers/PriceExport.tsx`) polls every 5 s while running.
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another
