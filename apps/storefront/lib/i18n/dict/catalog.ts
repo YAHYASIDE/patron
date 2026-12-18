@@ -7,6 +7,7 @@ const dict: Dict = {
     'اختر…': 'Choisir…',
     // brand tiles and grid
     'غير متوفّر': 'Indisponible',
+    'غير متوفّر حاليًا': 'Indisponible pour le moment',
     'من': 'dès',
     'الكل': 'Tout',
     // sections (lib/sections.ts)
@@ -175,6 +176,7 @@ const dict: Dict = {
     'اختر…': 'Choose…',
     // brand tiles and grid
     'غير متوفّر': 'Unavailable',
+    'غير متوفّر حاليًا': 'Currently unavailable',
     'من': 'from',
     'الكل': 'All',
     // sections (lib/sections.ts)

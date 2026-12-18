@@ -11,6 +11,7 @@ import { PriceWatchService } from './price-watch.service';
 import { CatalogCensusService } from './catalog-census.service';
 import { CatalogImportService } from './catalog-import.service';
 import { BulkCatalogService } from './bulk-catalog.service';
+import { TrialCatalogService } from './trial-catalog.service';
 import { ProviderSetupService } from './provider-setup.service';
 import { ReloadlyCensusService } from './reloadly-census.service';
 import { IntlAirtimeService } from './intl-airtime.service';
@@ -23,7 +24,7 @@ import { SupplyFeasibilityService } from './supply-feasibility.service';
 @Module({
   imports: [OrdersModule], // إعادة احتساب حالة الطلب بعد «إعادة المحاولة» اليدوية
   controllers: [ProvidersController, SupplierBoardController],
-  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter],
+  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter],
   exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, BulkCatalogService, IntlAirtimeService, LiveQuoteService, SupplyFeasibilityService],
 })
 export class ProvidersModule {}

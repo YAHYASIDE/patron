@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy, Optional } from '@nestjs/common';
 import { DeliveryMode, Prisma, ProductType } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -15,6 +15,7 @@ import {
 import { hasMetaKey, priceLockOf, usd, type FollowContext } from './price-follow';
 import { currencyStepsOf, usdRatesOf } from './price-context';
 import { PRICE_WATCH_KEY, readSettings } from './price-watch';
+import { TrialModeService } from '../catalog/trial-mode.service';
 
 export const BULK_KEY = 'supplier.bulk_catalog';
 /** أقسام آلاف المنتجات: تُفحص أسعارها من الكتالوج يوميًا، ولا يحمّلها المتجر كاملة. */
@@ -32,6 +33,11 @@ const MIN_GAP_MS = 20 * 3600_000;
  */
 export const BULK_ATTEMPT_KEY = 'supplier.bulk_catalog.attempt';
 const ATTEMPT_GAP_MS = 6 * 3600_000;
+/**
+ * في وضع التجربة (إظهار كل منتجات الموردين) لا سقف يومي: يُضاف كل ما بقي في تشغيل واحد. هي نفسها
+ * المنتجات التي كانت ستُضاف ظاهرة في الأيام التالية (طلب المالك 17 ديسمبر: «أضف أكثر ما يمكن»)، فلا تُخفى بإطفاء الوضع.
+ */
+export const TRIAL_PER_RUN = 100_000;
 /** أول فحص لجودة المفاتيح (يُخفي ما أُضيف قبله دون انتظار التشغيل اليومي). */
 const QUALITY_KEY = 'supplier.keys_quality.v1';
 /** أول تجميع للبطاقات تحت علاماتها وللمفاتيح تحت ألعابها (metadata.cardBrand) لما أُضيف قبله. */
@@ -65,6 +71,7 @@ export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestr
     private prisma: PrismaService,
     private census: CatalogCensusService,
     private staff: StaffNotificationsService,
+    @Optional() private trial?: TrialModeService,
   ) {}
 
   /** أول دفعة بعد النشر دون انتظار المهمة اليومية، بعد إحصاء الكتالوج والإضافات الأخرى. */
@@ -118,7 +125,9 @@ export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestr
         return { skipped: 'recent' as const };
       }
       if (await this.recentAttempt()) return { skipped: 'recent_attempt' as const };
-      return await this.attempt(source, () => this.runOnce(source, limits));
+      const all = (await this.trial?.enabled()) ?? false;
+      const caps = all ? { keys: Math.max(limits.keys, TRIAL_PER_RUN), intl: Math.max(limits.intl, TRIAL_PER_RUN) } : limits;
+      return await this.attempt(source, () => this.runOnce(source, caps));
     } finally {
       this.running = false;
     }

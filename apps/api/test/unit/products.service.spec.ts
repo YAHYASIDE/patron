@@ -473,9 +473,24 @@ describe('ProductsService', () => {
     it('the owner showing or hiding a product by hand clears the automatic stop marks (the lock stays)', () => {
       const meta = { priceLocked: { at: 'x' }, lockedStop: { at: 'y' }, autoFrozen: {}, keyPaused: true, priceJumpStop: {}, guide: 1 };
       expect(ownerMetadata({ metadata: meta, isActive: false }, { isActive: true })).toEqual({ priceLocked: { at: 'x' }, guide: 1 });
-      expect(ownerMetadata({ metadata: { keyPaused: true }, isActive: true }, { isActive: false })).toEqual({});
+      // إخفاء المالك بيده يُعلَّم ownerHidden: وضع التجربة لا يُظهره أبدًا
+      expect(ownerMetadata({ metadata: { keyPaused: true }, isActive: true }, { isActive: false })).toEqual({ ownerHidden: true });
       // الظهور لم يتغيّر: لا شيء يُمحى
       expect(ownerMetadata({ metadata: meta, isActive: false }, { isActive: false })).toBeUndefined();
+    });
+
+    it('marks a hand-hidden product for trial mode, and showing it again lifts the mark (and trialOnly)', () => {
+      expect(ownerMetadata({ metadata: null, isActive: true }, { isActive: false })).toEqual({ ownerHidden: true });
+      // قرار المالك بيده يحسم المسودة والمفتاح المخفي آليًا
+      expect(ownerMetadata({ metadata: { gamesdropDraft: { brand: 'x' }, keyPruned: true }, isActive: true }, { isActive: false }))
+        .toEqual({ ownerHidden: true });
+      expect(ownerMetadata({ metadata: { gamesdropDraft: { brand: 'x' }, guide: 1 }, isActive: false }, { isActive: true })).toEqual({ guide: 1 });
+      expect(ownerMetadata({ metadata: { ownerHidden: true, guide: 1 }, isActive: false }, { isActive: true })).toEqual({ guide: 1 });
+      expect(ownerMetadata({ metadata: { trialOnly: { at: 'x' } }, isActive: false }, { isActive: true })).toEqual({});
+      // نفس الظهور ولا علامة: لا تغيير في البيانات
+      expect(ownerMetadata({ metadata: { guide: 1 }, isActive: false }, { isActive: true })).toBeUndefined();
+      // تعديل عادي يرسل metadata لا يمحو العلامة
+      expect(keepInternalMetadata({ ownerHidden: true }, { guide: 2 })).toEqual({ guide: 2, ownerHidden: true });
     });
 
     it('a deleted or unknown product is a 404', async () => {

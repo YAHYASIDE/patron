@@ -43,6 +43,7 @@ import { RefundsModule } from './modules/refunds/refunds.module';
 import { WalletModule } from './modules/wallet/wallet.module';
 import { ProvidersModule } from './modules/providers/providers.module';
 import { SupplyCheckModule } from './modules/providers/supply-check.module';
+import { TrialModeModule } from './modules/catalog/trial-mode.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { FxModule } from './modules/fx/fx.module';
 import { QueuesModule } from './modules/queues/queues.module';
@@ -102,6 +103,7 @@ import { optInTier } from './common/guards/throttle-tiers';
     AdminToolsModule,
     ProvidersModule,
     SupplyCheckModule, // فحص أسعار المورّدين قبل قبول الطلب (QuotesService)
+    TrialModeModule, // وضع التجربة: إظهار كل منتجات الموردين (المتجر والسلة ومحرّك الشراء)
     NotificationsModule,
     FxModule,
     ReportsModule,
