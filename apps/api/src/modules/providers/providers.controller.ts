@@ -7,6 +7,7 @@ import { ProviderSetupService } from './provider-setup.service';
 import { PriceWatchService } from './price-watch.service';
 import { CatalogImportService } from './catalog-import.service';
 import { ReloadlyCensusService } from './reloadly-census.service';
+import { ReloadlyGiftcardsService } from './reloadly-giftcards.service';
 import { OrdersService } from '../orders/orders.service';
 import {
   AutoDeliveryDto, CatalogQueryDto, ConnectProviderDto, LinkProductDto, ProviderLimitsDto, SaveGamesDropDraftsDto, DraftBrandQueryDto, ActivateAvailableDto, PriceWatchDto,
@@ -26,6 +27,7 @@ export class ProvidersController {
     private priceWatch: PriceWatchService,
     private catalogImport: CatalogImportService,
     private reloadlyCensus: ReloadlyCensusService,
+    private reloadlyGiftcards: ReloadlyGiftcardsService,
   ) {}
 
   @RequirePermissions('providers.read') @Get()
@@ -158,6 +160,15 @@ export class ProvidersController {
   @RequirePermissions('providers.read') @HttpCode(200) @Post('reloadly/census')
   runReloadlyCensus() {
     return this.reloadlyCensus.run();
+  }
+
+  /**
+   * يربط الآن بطاقات Reloadly المطابقة (الدولة والعملة والقيمة نفسها) بمنتجات GamesDrop كمورّد ثانٍ، ويحدّث
+   * حدّ الشراء للروابط الموجودة. لا يشتري شيئًا ولا يغيّر سعرًا ولا يعيد ربط ما فكّه المالك.
+   */
+  @RequirePermissions('providers.write') @HttpCode(200) @Post('reloadly/link-giftcards')
+  linkReloadlyGiftcards() {
+    return this.reloadlyGiftcards.run('manual');
   }
 
   /** The supplier's documented test purchase (GamesDrop offer 999): no real stock, no real money. */

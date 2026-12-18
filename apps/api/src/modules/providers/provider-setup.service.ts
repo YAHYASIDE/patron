@@ -14,7 +14,8 @@ import { hasCatalog, type CatalogOffer } from './adapters/provider-adapter.inter
 import { ProviderHttpError } from './adapters/base-http.adapter';
 import { BULK_CATEGORIES } from './bulk-catalog.service';
 import { ConnectProviderDto, LinkProductDto, NEEDS_SECRET, ProviderLimitsDto, SECRET_REQUIRED_MESSAGE } from './dto/provider-setup.dto';
-import { RELOADLY_TOPUPS_URL } from './adapters/reloadly.adapter';
+import { GIFT_PREFIX, RELOADLY_TOPUPS_URL } from './adapters/reloadly.adapter';
+import { rememberUnlinked } from './reloadly-giftcards.service';
 import { currencyStepsOf, usdRatesOf } from './price-context';
 import { priceLockOf } from './price-follow';
 
@@ -577,6 +578,11 @@ export class ProviderSetupService {
     const row = await this.prisma.productProvider.findUnique({ where: { id: linkId } });
     if (!row) throw new NotFoundException({ error: 'LINK_NOT_FOUND', message: 'Unknown link' });
     await this.setAuto(linkId, false, actorId);
+    // ربط بطاقة Reloadly حذفه المالك: لا يعيده الربط اليومي أبدًا
+    if (row.providerSku.startsWith(GIFT_PREFIX)) {
+      const provider = await this.prisma.provider.findUnique({ where: { id: row.providerId }, select: { code: true } });
+      if (provider?.code === 'reloadly') await rememberUnlinked(this.prisma, row.productId);
+    }
     await this.prisma.productProvider.delete({ where: { id: linkId } });
     await this.audit(actorId, 'providers.unlink_product', linkId);
     return { ok: true };

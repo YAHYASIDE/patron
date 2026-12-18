@@ -139,13 +139,20 @@ describe('SupplierCatalogProcessor (طابور مهام المورّد الطو�
   let priceWatch: any;
   let bulk: any;
   let airtime: any;
+  let giftcards: any;
   let processor: SupplierCatalogProcessor;
 
   beforeEach(() => {
     priceWatch = { run: jest.fn().mockResolvedValue({ checked: 5, frozen: 1 }) };
     bulk = { run: jest.fn().mockResolvedValue({ created: 3 }) };
     airtime = { run: jest.fn().mockResolvedValue({ created: 7 }), gate: jest.fn().mockResolvedValue({ changed: 0 }) };
-    processor = new SupplierCatalogProcessor(priceWatch, bulk, airtime);
+    giftcards = { run: jest.fn().mockResolvedValue({ created: 2 }) };
+    processor = new SupplierCatalogProcessor(priceWatch, bulk, airtime, giftcards);
+  });
+
+  it('runs the daily Reloadly gift card linking as a scheduled run', async () => {
+    expect(await processor.process(job(JOBS.RELOADLY_GIFTCARDS))).toEqual({ created: 2 });
+    expect(giftcards.run).toHaveBeenCalledWith('schedule');
   });
 
   it('runs the daily international airtime sync and the half-hourly visibility gate', async () => {
@@ -189,5 +196,6 @@ describe('SupplierCatalogProcessor (طابور مهام المورّد الطو�
     expect(supplier.add).toHaveBeenCalledWith(JOBS.PRICE_WATCH, {}, expect.objectContaining({ repeat: { pattern: '43 5 * * *' } }));
     expect(supplier.add).toHaveBeenCalledWith(JOBS.INTL_AIRTIME, {}, expect.objectContaining({ repeat: { pattern: '13 4 * * *' } }));
     expect(supplier.add).toHaveBeenCalledWith(JOBS.INTL_AIRTIME_GATE, {}, expect.objectContaining({ repeat: { pattern: '7,37 * * * *' } }));
+    expect(supplier.add).toHaveBeenCalledWith(JOBS.RELOADLY_GIFTCARDS, {}, expect.objectContaining({ repeat: { pattern: '53 4 * * *' } }));
   });
 });

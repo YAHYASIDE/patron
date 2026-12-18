@@ -15,6 +15,7 @@ import { TrialCatalogService } from './trial-catalog.service';
 import { ProviderSetupService } from './provider-setup.service';
 import { ReloadlyCensusService } from './reloadly-census.service';
 import { IntlAirtimeService } from './intl-airtime.service';
+import { ReloadlyGiftcardsService } from './reloadly-giftcards.service';
 import { SupplierBoardController } from './supplier-board.controller';
 import { SupplierBoardService } from './supplier-board.service';
 import { OrdersModule } from '../orders/orders.module';
@@ -24,7 +25,7 @@ import { SupplyFeasibilityService } from './supply-feasibility.service';
 @Module({
   imports: [OrdersModule], // إعادة احتساب حالة الطلب بعد «إعادة المحاولة» اليدوية
   controllers: [ProvidersController, SupplierBoardController],
-  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter],
-  exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, BulkCatalogService, IntlAirtimeService, LiveQuoteService, SupplyFeasibilityService],
+  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, ReloadlyGiftcardsService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter],
+  exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, BulkCatalogService, IntlAirtimeService, ReloadlyGiftcardsService, LiveQuoteService, SupplyFeasibilityService],
 })
 export class ProvidersModule {}
