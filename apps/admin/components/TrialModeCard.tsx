@@ -11,6 +11,7 @@ type TrialState = {
   opened: number;
   unavailable: number;
   ownerHidden: number;
+  addedStays: number;
   byFlag: Record<string, number>;
 };
 
@@ -21,6 +22,7 @@ const FLAG_AR: Record<string, string> = {
   airtimeStopped: 'رصيد هاتف متوقف',
   keyPaused: 'نفد عند المورّد',
   keyPruned: 'مفاتيح ألعاب أُخفيت لسعر شاذ',
+  giftGone: 'بطاقات Reloadly لم تعد تُعرض',
   autoFrozen: 'أُخفي بقاعدة الربح القديمة',
   lockedStop: 'سعر مجمّد بلغته التكلفة',
   priceJumpStop: 'قفز سعر المورّد',
@@ -39,7 +41,13 @@ export default function TrialModeCard() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   async function toggle(enabled: boolean) {
-    if (!enabled && !window.confirm('إطفاء وضع التجربة يُخفي من المتجر كل ما أظهره هذا الوضع. هل تتابع؟')) return;
+    if (
+      !enabled &&
+      !window.confirm(
+        'إطفاء وضع التجربة يُخفي ما أظهره هذا الوضع (المخفي تلقائيًا وبطاقات Reloadly المضافة له). ما أُضيف من GamesDrop أثناءه يبقى ظاهرًا. هل تتابع؟',
+      )
+    )
+      return;
     setBusy(true);
     setMsg(null);
     try {
@@ -49,7 +57,7 @@ export default function TrialModeCard() {
         ok: true,
         text: enabled
           ? 'شُغّل وضع التجربة. تظهر المنتجات في المتجر خلال دقيقة، وتُضاف منتجات الموردين الناقصة في الخلفية.'
-          : 'أُطفئ وضع التجربة. عاد المتجر كما كان خلال دقيقة.',
+          : 'أُطفئ وضع التجربة. خلال دقيقة يختفي ما أظهره الوضع، ويبقى ما أُضيف من GamesDrop أثناءه ظاهرًا (يمكنك إخفاؤه من صفحة المنتجات).',
       });
     } catch (e) {
       setMsg({ ok: false, text: e instanceof ApiError ? e.message : 'تعذّر الحفظ. حاول مجددًا.' });
@@ -67,7 +75,8 @@ export default function TrialModeCard() {
           <h2 className="text-base font-bold">وضع التجربة: إظهار كل منتجات الموردين</h2>
           <p className="mt-1 text-sm text-muted">
             يُظهر في المتجر كل ما عند الموردين، حتى ما يخفيه النظام تلقائيًا (رصيد مورّد منخفض، تكلفة أعلى من حصة الرصيد، مسودات لم
-            تُفعَّل، منتجات نفدت). ما نفد عند المورّد يظهر «غير متوفّر حاليًا» ولا يُباع. ما أخفيته أنت بيدك يبقى مخفيًا دائمًا.
+            تُفعَّل، منتجات نفدت). ما نفد عند المورّد، أو لا تُعرف تكلفته، أو تبلغ تكلفته سعر البيع، يظهر «غير متوفّر حاليًا» ولا
+            يُباع. ما أخفيته أنت بيدك يبقى مخفيًا دائمًا.
           </p>
         </div>
         <label className="flex min-h-11 items-center gap-2 font-semibold">
@@ -110,8 +119,15 @@ export default function TrialModeCard() {
               ))}
             </ul>
           )}
+          {on && (
+            <p>
+              أُضيف من GamesDrop منذ تشغيله <b>{n(data.addedStays)}</b> منتجًا (دفعات الاستيراد والأقسام الكبيرة بلا سقف يومي). هذه{' '}
+              <b>تبقى ظاهرة بعد إطفاء الوضع</b> كمنتجات عادية، كما كانت ستُضاف في الأيام التالية؛ أخفِ ما لا تريده من صفحة المنتجات.
+            </p>
+          )}
           <p className="text-muted">
-            لإخفاء منتج أظهره هذا الوضع: أظهره من صفحته ثم أخفِه، فيُعلَّم «أخفاه المالك» ولا يظهر بعدها.
+            إطفاء الوضع يُخفي فقط ما أظهره بقراءته (المخفي تلقائيًا) وبطاقات Reloadly المضافة له. لإخفاء منتج أظهره هذا الوضع: أظهره من
+            صفحته ثم أخفِه، فيُعلَّم «أخفاه المالك» ولا يظهر بعدها.
           </p>
         </div>
       )}
