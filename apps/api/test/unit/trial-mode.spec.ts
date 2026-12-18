@@ -1,5 +1,5 @@
 import {
-  forAvailability, readTrial, trialOpens, trialUnavailable, visibleToCustomers, visibleWhere, TRIAL_FLAGS,
+  baseSellAfterDiscount, forAvailability, readTrial, trialOpens, trialSellable, trialUnavailable, visibleToCustomers, visibleWhere, TRIAL_FLAGS,
 } from '../../src/modules/catalog/trial-mode';
 import { TrialModeService } from '../../src/modules/catalog/trial-mode.service';
 
@@ -26,15 +26,32 @@ describe('trial mode (show every supplier product)', () => {
   });
 
   it('shows out-of-stock and price-stopped products as unavailable rather than hiding them', () => {
-    for (const k of ['keyPaused', 'airtimeGone', 'airtimeStopped', 'lockedStop', 'priceJumpStop']) {
+    for (const k of ['keyPaused', 'airtimeGone', 'airtimeStopped', 'lockedStop', 'priceJumpStop', 'autoFrozen', 'keyPruned', 'giftGone']) {
       expect(trialUnavailable({ [k]: true })).toBe(true);
     }
     expect(trialUnavailable({ airtimeHeld: { reason: 'low_balance' } })).toBe(false);
-    expect(forAvailability({ isActive: false, metadata: { keyPaused: true } }, true).isActive).toBe(false);
-    expect(forAvailability({ isActive: false, metadata: { airtimeHeld: {} } }, true).isActive).toBe(true);
+    // رمز PIN لم يُجرَّب: يظهر ولا يُشترى بمال حقيقي
+    expect(trialUnavailable({ airtimeHeld: { reason: 'pin_unverified' } })).toBe(true);
+    const priced = { costPrice: 4, sellPrice: 5, discountPercent: null };
+    expect(forAvailability({ isActive: false, metadata: { keyPaused: true }, ...priced }, true).isActive).toBe(false);
+    expect(forAvailability({ isActive: false, metadata: { airtimeHeld: {} }, ...priced }, true).isActive).toBe(true);
     // off: nothing changes
-    expect(forAvailability({ isActive: false, metadata: { airtimeHeld: {} } }, false).isActive).toBe(false);
-    expect(forAvailability({ isActive: false, metadata: { ownerHidden: true, airtimeHeld: {} } }, true).isActive).toBe(false);
+    expect(forAvailability({ isActive: false, metadata: { airtimeHeld: {} }, ...priced }, false).isActive).toBe(false);
+    expect(forAvailability({ isActive: false, metadata: { ownerHidden: true, airtimeHeld: {} }, ...priced }, true).isActive).toBe(false);
+  });
+
+  it('sells a trial-opened product only with a known cost below its price after discount', () => {
+    const m = { airtimeHeld: { reason: 'low_balance' } };
+    expect(trialSellable({ metadata: m, costPrice: 4 }, 5)).toBe(true);
+    expect(trialSellable({ metadata: m, costPrice: null }, 5)).toBe(false);
+    expect(trialSellable({ metadata: m, costPrice: 0 }, 5)).toBe(false);
+    expect(trialSellable({ metadata: m, costPrice: 5 }, 5)).toBe(false);
+    expect(trialSellable({ metadata: m, costPrice: 6 }, 5)).toBe(false);
+    expect(trialSellable({ metadata: m, costPrice: 4 }, null)).toBe(false);
+    // the discount counts: 5 − 20% = 4 is not above a cost of 4
+    expect(baseSellAfterDiscount({ sellPrice: 5, discountPercent: 20 })).toBe(4);
+    expect(forAvailability({ isActive: false, metadata: m, costPrice: 4, sellPrice: 5, discountPercent: 20 }, true).isActive).toBe(false);
+    expect(baseSellAfterDiscount({})).toBeNull();
   });
 
   it('visibility is the plain isActive filter when off, and adds only flagged rows when on', () => {

@@ -9,15 +9,27 @@ import { floorPrice, maxCost } from '../../bootstrap/supplier-pack';
 import { EXCLUDED } from './catalog-import';
 import { cardBrand } from './intl-cards';
 import { rangeLadder } from './intl-airtime';
-import { fixedPairs, isPrepaidCard, unitCost, type RlGiftProduct } from './reloadly-census';
+import { isPrepaidCard, unitCost, type RlGiftProduct } from './reloadly-census';
 
 export const GIFT_SKU_PREFIX = 'RLG-';
 /** أغلى بطاقة تُعرض (كما في بطاقات الدول الأخرى من GamesDrop). */
 const MAX_CARD_USD = 1000;
 const ADULT = /\b(hentai|nsfw|porn\S*|sex\S*|erotic\S*|xxx|dating|adult)\b/i;
 
-/** أسباب عدم العرض، تُعدّ وتُذكر للمالك. */
-export type GiftSkip = 'excluded' | 'currency' | 'no_amounts' | 'no_cost' | 'too_expensive' | 'taken' | 'bad_row';
+/** فرق مسموح بين سعر الصرف المعلن ونسبة أقل مبلغين (بعملة الحساب ÷ بعملة البطاقة) في البطاقات ذات المدى. */
+export const MAX_FX_GAP = 0.05;
+
+/**
+ * أسباب عدم العرض، تُعدّ وتُذكر للمالك.
+ * unmapped: فئات ثابتة بلا خريطة «قيمة البطاقة ← المبلغ بعملة الحساب» (لا يُقرن بالترتيب: قد لا يتطابق).
+ * fx_mismatch: بطاقة بالمدى سعر صرفها لا يطابق أقل مبلغيها (أو لا يُتحقق منه).
+ */
+export type GiftSkip =
+  | 'excluded' | 'currency' | 'no_amounts' | 'unmapped' | 'fx_mismatch' | 'no_cost' | 'too_expensive' | 'taken' | 'bad_row';
+
+export const emptySkips = (): Record<GiftSkip, number> => ({
+  excluded: 0, currency: 0, no_amounts: 0, unmapped: 0, fx_mismatch: 0, no_cost: 0, too_expensive: 0, taken: 0, bad_row: 0,
+});
 
 export type GiftOffer = {
   sku: string;
@@ -38,27 +50,49 @@ const faceText = (n: number) => String(Number(n.toFixed(2)));
 /** رمز المنتج: RLG-<رقم المنتج عند Reloadly>-<القيمة> (النقطة العشرية شرطة سفلية). */
 export const giftSku = (productId: number, face: number) => `${GIFT_SKU_PREFIX}${productId}-${faceText(face).replace('.', '_')}`;
 
+type Amounts = { amounts: Array<{ face: number; sender: number }>; reason?: GiftSkip };
+
 /**
- * فئات بطاقة واحدة: الثابتة كما هي، وذات المدى بقيم مستديرة تعادل 1–50 دولارًا تقريبًا (كرصيد الدول).
- * sender = المبلغ بعملة حسابنا (الدولار) قبل الخصم والرسوم.
+ * فئات بطاقة واحدة. sender = المبلغ بعملة حسابنا (الدولار) قبل الخصم والرسوم.
+ * - الثابتة: من خريطة Reloadly «قيمة البطاقة ← المبلغ بعملة الحساب» وحدها؛ بلا خريطة لا تُعرض (unmapped).
+ * - ذات المدى: قيم مستديرة تعادل 1–50 دولارًا تقريبًا (كرصيد الدول)، فقط إن طابق سعر الصرف المعلن نسبة
+ *   أقل مبلغيها بفرق لا يتجاوز 5% (وإلا fx_mismatch: السعر المحسوب لا يُوثق به).
  */
-export function giftAmounts(p: RlGiftProduct): Array<{ face: number; sender: number }> {
-  const fixed = fixedPairs(p);
-  if (fixed.length) return fixed;
+export function giftAmounts(p: RlGiftProduct): Amounts {
+  const map = p.fixedRecipientToSenderDenominationsMap;
+  if (map && typeof map === 'object' && !Array.isArray(map) && Object.keys(map).length) {
+    const amounts: Array<{ face: number; sender: number }> = [];
+    for (const [k, v] of Object.entries(map)) {
+      const face = Number(k);
+      const sender = num(v);
+      if (Number.isFinite(face) && face > 0 && sender !== null && sender > 0) amounts.push({ face, sender });
+    }
+    return amounts.length ? { amounts: amounts.sort((a, b) => a.face - b.face) } : { amounts, reason: 'unmapped' };
+  }
+  const fixed = Array.isArray(p.fixedRecipientDenominations) && p.fixedRecipientDenominations.length > 0;
+  if (fixed) return { amounts: [], reason: 'unmapped' };
   const fx = num(p.recipientCurrencyToSenderCurrencyExchangeRate);
-  if (!fx || fx <= 0) return [];
-  return rangeLadder(num(p.minRecipientDenomination), num(p.maxRecipientDenomination), 1 / fx)
+  if (!fx || fx <= 0) return { amounts: [], reason: 'no_amounts' };
+  const minSender = num(p.minSenderDenomination);
+  const minRecipient = num(p.minRecipientDenomination);
+  if (!minSender || !minRecipient || minSender <= 0 || minRecipient <= 0 || Math.abs(minSender / minRecipient - fx) / fx > MAX_FX_GAP) {
+    return { amounts: [], reason: 'fx_mismatch' };
+  }
+  const amounts = rangeLadder(minRecipient, num(p.maxRecipientDenomination), 1 / fx)
     .map((face) => ({ face, sender: Math.round(face * fx * 10_000) / 10_000 }));
+  return amounts.length ? { amounts } : { amounts, reason: 'no_amounts' };
 }
 
 /**
- * من صفحة منتجات Reloadly: ما يُضاف (غير موجود من قبل، ولو حُذف) وما لا يُضاف مع سببه.
+ * من صفحة منتجات Reloadly: ما يُضاف (غير موجود من قبل، ولو حُذف)، وما هو موجود بسعره المحسوب الآن
+ * (existing، لإعادة تسعيره)، وما لا يُضاف مع سببه.
  * المستبعد هو نفسه المستبعد من GamesDrop: قسائم الدفع وتحويل المال والعملات الرقمية والبالغين،
  * وبطاقات Visa وMastercard المسبقة الدفع (أدوات دفع، لا منتجات).
  */
 export function giftPlan(rows: RlGiftProduct[], taken: ReadonlySet<string>, at: string) {
   const offers: GiftOffer[] = [];
-  const skipped: Record<GiftSkip, number> = { excluded: 0, currency: 0, no_amounts: 0, no_cost: 0, too_expensive: 0, taken: 0, bad_row: 0 };
+  const existing: GiftOffer[] = [];
+  const skipped = emptySkips();
   for (const p of rows) {
     const id = num(p.productId);
     const label = (p.brand?.brandName ?? p.productName ?? '').trim();
@@ -76,9 +110,9 @@ export function giftPlan(rows: RlGiftProduct[], taken: ReadonlySet<string>, at: 
       skipped.currency++;
       continue;
     }
-    const amounts = giftAmounts(p);
+    const { amounts, reason } = giftAmounts(p);
     if (!amounts.length) {
-      skipped.no_amounts++;
+      skipped[reason ?? 'no_amounts']++;
       continue;
     }
     const iso = (p.country?.isoName ?? '').trim().toUpperCase();
@@ -88,10 +122,6 @@ export function giftPlan(rows: RlGiftProduct[], taken: ReadonlySet<string>, at: 
     const currency = (p.recipientCurrencyCode ?? '').toUpperCase();
     for (const a of amounts) {
       const sku = giftSku(id, a.face);
-      if (taken.has(sku)) {
-        skipped.taken++;
-        continue;
-      }
       const cost = unitCost(a.sender, p);
       if (!(cost > 0)) {
         skipped.no_cost++;
@@ -102,6 +132,11 @@ export function giftPlan(rows: RlGiftProduct[], taken: ReadonlySet<string>, at: 
         continue;
       }
       const sell = floorPrice(cost);
+      if (taken.has(sku)) {
+        skipped.taken++;
+        existing.push({ sku, providerSku: `gift:${id}:${faceText(a.face)}`, nameAr: '', nameEn: '', description: '', cost, sell, maxCost: maxCost(cost, sell), brandSlug: null, metadata: {} });
+        continue;
+      }
       const names = supplierNames(known, label, `${label} ${faceText(a.face)} ${currency}`.trim());
       const where = area.rank === 0 ? '' : ` (${area.ar})`;
       const whereEn = area.rank === 0 ? '' : ` (${area.en})`;
@@ -119,12 +154,13 @@ export function giftPlan(rows: RlGiftProduct[], taken: ReadonlySet<string>, at: 
         brandSlug: known?.slug ?? null,
         metadata: {
           trialOnly: { at, source: 'reloadly-giftcards' },
-          reloadlyGift: { productId: id, face: a.face, currency, country: iso || null },
+          // sell: السعر الذي وضعه الاستيراد؛ إعادة التسعير لا تلمس منتجًا غيّر المالك سعره عنه
+          reloadlyGift: { productId: id, face: a.face, currency, country: iso || null, sell },
           cardBrand: brand,
           area,
         },
       });
     }
   }
-  return { offers, skipped };
+  return { offers, existing, skipped };
 }

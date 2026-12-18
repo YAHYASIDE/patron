@@ -10,7 +10,7 @@ import { ZERO, sum } from '../../common/money/money';
 import { currencyNotOffered, servedMarkets } from '../markets/served-markets';
 import { CreateQuoteDto, CreateQuoteItemDto } from './dto/order.dto';
 import { SUPPLY_CHECK, SupplyCheck } from './supply-check';
-import { trialUnavailable, visibleWhere } from '../catalog/trial-mode';
+import { trialSellable, trialUnavailable, visibleWhere } from '../catalog/trial-mode';
 import { TrialModeService } from '../catalog/trial-mode.service';
 
 /** The shape `present()` reads; see the note on PresentableOrder. */
@@ -232,7 +232,7 @@ export class QuotesService {
       },
     });
     // ما أظهره وضع التجربة وهو نافد عند المورّد أو بلغ سعر شرائه سعر بيعنا: يُعرض «غير متوفّر» ولا يُباع
-    if (!product || (!product.isActive && trialUnavailable(product.metadata))) {
+    if (!product || (product.isActive === false && trialUnavailable(product.metadata))) {
       throw new BadRequestException({ message: `Product ${item.productId} is unavailable`, error: 'PRODUCT_UNAVAILABLE' });
     }
     const named = { productNameAr: product.nameAr };
@@ -251,6 +251,10 @@ export class QuotesService {
     }
 
     const price = await this.pricing.priceProduct(product.id, currency);
+    // ما أظهره وضع التجربة وحده (غير مفعّل): لا يُباع بلا تكلفة معروفة، ولا بتكلفة تبلغ سعر البيع بعملة الأساس
+    if (product.isActive === false && !trialSellable(product, price.baseAmount)) {
+      throw new BadRequestException({ message: `Product ${item.productId} is unavailable`, error: 'PRODUCT_UNAVAILABLE', ...named });
+    }
     let inputs: ReturnType<QuotesService['validateInputs']>;
     try {
       inputs = this.validateInputs(product.game?.inputSchema as unknown as GameInputField[] | null, item.inputs);

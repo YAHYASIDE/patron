@@ -120,8 +120,27 @@ describe('Trial mode: show every supplier product', () => {
     expect(await snapshot()).toEqual(before);
 
     const state = await trial.state();
-    expect(state).toMatchObject({ enabled: true, opened: 4, unavailable: 1, ownerHidden: 2 });
+    expect(state).toMatchObject({ enabled: true, opened: 4, unavailable: 1, ownerHidden: 2, addedStays: 0 });
     expect(state.byFlag).toMatchObject({ airtimeHeld: 2, keyPaused: 1, gamesdropDraft: 1 });
+  });
+
+  it('on: a trial-opened product is not sold at a loss, without a known cost, or as an untested PIN', async () => {
+    await trial.set(true, ownerId);
+    // تكلفة تبلغ سعر البيع (بعد الخصم): يظهر غير متوفّر ولا يُباع
+    await prisma.product.update({ where: { id: ids['AIR-LOW'] }, data: { costPrice: 5 } });
+    await prisma.product.update({ where: { id: ids['AIR-COST'] }, data: { costPrice: 0 } });
+    expect(await listed()).toMatchObject({ 'AIR-LOW': false, 'AIR-COST': false });
+    await expect(quote('AIR-LOW')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'PRODUCT_UNAVAILABLE' }) });
+    await expect(quote('AIR-COST')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'PRODUCT_UNAVAILABLE' }) });
+    // خصم يجعل السعر 4 وتكلفته 4.5: لا يُباع
+    await prisma.product.update({ where: { id: ids['AIR-LOW'] }, data: { costPrice: 4.5, discountPercent: 20 } });
+    await expect(quote('AIR-LOW')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'PRODUCT_UNAVAILABLE' }) });
+    // رمز PIN لم يُجرَّب: يظهر ولا يُشترى آليًا بمال حقيقي
+    await prisma.product.update({ where: { id: ids['AIR-COST'] }, data: { costPrice: 4, metadata: { airtimeHeld: { reason: 'pin_unverified' } } } });
+    expect((await listed())['AIR-COST']).toBe(false);
+    await expect(quote('AIR-COST')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'PRODUCT_UNAVAILABLE' }) });
+    // المنتج الظاهر العادي لا تمسّه هذه القاعدة
+    expect((await quote('AIR-OK')).items[0].productId).toBe(ids['AIR-OK']);
   });
 
   it('owner-hidden products stay hidden in trial mode, including one the owner hides during the trial', async () => {
@@ -131,11 +150,11 @@ describe('Trial mode: show every supplier product', () => {
     expect(shown['OWNER-FLAGGED']).toBeUndefined();
     await expect(quote('OWNER-FLAGGED')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'PRODUCT_UNAVAILABLE' }) });
 
-    // المالك يُظهر المسودة ثم يخفيها بيده: تبقى مخفية ولو بقيت عليها علامة المسودة
+    // المالك يُظهر المسودة ثم يخفيها بيده: تبقى مخفية (قراره يمحو علامة المسودة ويكتب ownerHidden)
     await products.update(ids['GD-DRAFT'], { isActive: true } as any, ownerId);
     await products.update(ids['GD-DRAFT'], { isActive: false } as any, ownerId);
     const draft = await prisma.product.findUniqueOrThrow({ where: { id: ids['GD-DRAFT'] } });
-    expect(draft.metadata).toMatchObject({ gamesdropDraft: { reviewRequired: true }, ownerHidden: true });
+    expect(draft.metadata).toEqual({ ownerHidden: true });
     expect((await listed())['GD-DRAFT']).toBeUndefined();
   });
 
@@ -169,22 +188,22 @@ describe('Trial mode: show every supplier product', () => {
     await trial.set(true, ownerId);
     // سقف يومي 1 لكل قسم: الوضع يرفعه فيُضاف الكل
     expect(await bulk.run('boot', { keys: 1, intl: 1 })).toMatchObject({ keys: { created: 3, remaining: 0 }, intl: { created: 2, remaining: 0 } });
+    // تبقى بعد الإطفاء (منتجات عادية ظاهرة)، ولوحة الإدارة تعرض عددها
+    expect((await trial.state()).addedStays).toBe(5);
+    await trial.set(false, ownerId);
+    expect(await prisma.product.count({ where: { isActive: true, OR: [{ sku: { startsWith: 'KEY-' } }, { sku: { startsWith: 'GD-' } }] } })).toBe(5);
   });
 
   it('on: Reloadly gift cards are added hidden, manual delivery, visible and buyable only while trial mode is on', async () => {
     const reloadly = await prisma.provider.findUniqueOrThrow({ where: { code: 'reloadly' } });
     const adapter = Object.create(ReloadlyAdapter.prototype) as ReloadlyAdapter;
-    const read = jest.fn().mockResolvedValue({
-      totalPages: 1,
-      content: [
-        {
-          productId: 120, productName: 'Amazon US', senderCurrencyCode: 'USD', recipientCurrencyCode: 'USD',
-          fixedRecipientToSenderDenominationsMap: { '25': 25 }, discountPercentage: 0, senderFee: 0.5,
-          brand: { brandName: 'Amazon' }, country: { isoName: 'US' },
-        },
-        { productId: 121, productName: 'Visa Prepaid Card', senderCurrencyCode: 'USD', fixedRecipientToSenderDenominationsMap: { '50': 50 }, brand: { brandName: 'Visa' } },
-      ],
+    const amazon = (fee: number) => ({
+      productId: 120, productName: 'Amazon US', senderCurrencyCode: 'USD', recipientCurrencyCode: 'USD',
+      fixedRecipientToSenderDenominationsMap: { '25': 25, '50': 50 }, discountPercentage: 0, senderFee: fee,
+      brand: { brandName: 'Amazon' }, country: { isoName: 'US' },
     });
+    const visa = { productId: 121, productName: 'Visa Prepaid Card', senderCurrencyCode: 'USD', fixedRecipientToSenderDenominationsMap: { '50': 50 }, brand: { brandName: 'Visa' } };
+    const read = jest.fn().mockResolvedValue({ totalPages: 1, content: [amazon(0.5), visa] });
     (adapter as any).read = read;
     (adapter as any).isSandbox = () => false;
     const registry = { credentialsFor: jest.fn().mockResolvedValue({ adapter, creds: {}, code: 'reloadly' }) };
@@ -196,8 +215,8 @@ describe('Trial mode: show every supplier product', () => {
     expect(read).not.toHaveBeenCalled();
 
     await trial.set(true, ownerId);
-    const res: any = await svc.fill('test');
-    expect(res.reloadly).toMatchObject({ created: 1, skipped: { excluded: 1 } });
+    const res: any = await svc.fill('boot');
+    expect(res.reloadly).toMatchObject({ created: 2, skipped: { excluded: 1 } });
     const card = await prisma.product.findUniqueOrThrow({ where: { sku: 'RLG-120-25' }, include: { providers: true, category: true } });
     expect(card).toMatchObject({ isActive: false, delivery: 'MANUAL', category: { slug: 'intl-cards' } });
     expect(card.providers[0]).toMatchObject({ providerId: reloadly.id, providerSku: 'gift:120:25', isActive: false });
@@ -208,8 +227,39 @@ describe('Trial mode: show every supplier product', () => {
     const bought = (await quote('RLG-120-25')).items[0];
     expect(bought.productId).toBe(card.id);
     expect(Number(bought.unitPrice)).toBe(28.05);
-    // مرة ثانية: لا يُكرَّر
-    expect(((await svc.fill('again')) as any).reloadly).toMatchObject({ created: 0, skipped: { taken: 1 } });
+    // التشغيل التلقائي التالي خلال 20 ساعة لا يعمل (الخادم والعامل، أو الإقلاع والمؤقّت اليومي)
+    expect(await svc.fill('daily')).toEqual({ skipped: 'recent' });
+
+    // المالك غيّر سعر بطاقة الـ50 بيده: لا تلمسها إعادة التسعير ولا علامة «لم تعد تُعرض»
+    const fifty = await prisma.product.findUniqueOrThrow({ where: { sku: 'RLG-120-50' } });
+    await prisma.product.update({ where: { id: fifty.id }, data: { sellPrice: 99 } });
+
+    // رسوم Reloadly ارتفعت: يُعاد تسعير ما أضافه الوضع (التكلفة + 10%)، ولا يُكرَّر
+    read.mockResolvedValue({ totalPages: 1, content: [amazon(1.5), visa] });
+    const again: any = await svc.fill('switch');
+    expect(again.reloadly).toMatchObject({ created: 0, repriced: 1, gone: 0, skipped: { taken: 2 } });
+    const repriced = await prisma.product.findUniqueOrThrow({ where: { id: card.id }, include: { providers: true } });
+    expect(Number(repriced.sellPrice)).toBe(29.15); // (25 + 1.5) × 1.10
+    expect(Number(repriced.costPrice)).toBe(26.5);
+    expect(Number(repriced.providers[0].providerCost)).toBeLessThan(29.15);
+    expect(Number((await prisma.product.findUniqueOrThrow({ where: { id: fifty.id } })).sellPrice)).toBe(99);
+
+    // البطاقة لم تعد تُعرض: «غير متوفّر حاليًا» (تظهر ولا تُباع)، وصف المالك لا يُمسّ
+    read.mockResolvedValue({ totalPages: 1, content: [visa] });
+    expect(((await svc.fill('switch')) as any).reloadly).toMatchObject({ gone: 1 });
+    expect((await prisma.product.findUniqueOrThrow({ where: { id: card.id } })).metadata).toHaveProperty('giftGone');
+    expect((await prisma.product.findUniqueOrThrow({ where: { id: fifty.id } })).metadata).not.toHaveProperty('giftGone');
+    expect((await listed())['RLG-120-25']).toBe(false);
+    await expect(quote('RLG-120-25')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'PRODUCT_UNAVAILABLE' }) });
+    // عادت: تُباع من جديد
+    read.mockResolvedValue({ totalPages: 1, content: [amazon(1.5)] });
+    expect(((await svc.fill('switch')) as any).reloadly).toMatchObject({ repriced: 1 });
+    expect((await listed())['RLG-120-25']).toBe(true);
+
+    // كل تشغيل في سجل التدقيق بفاعل النظام
+    const runs = await prisma.auditLog.findMany({ where: { action: 'store.trial_fill' } });
+    expect(runs).toHaveLength(4);
+    expect(runs.every((r) => r.userId === null)).toBe(true);
 
     await trial.set(false, ownerId);
     expect((await listed())['RLG-120-25']).toBeUndefined();

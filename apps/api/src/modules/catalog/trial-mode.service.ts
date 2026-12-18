@@ -4,6 +4,9 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { OWNER_HIDDEN, readTrial, TRIAL_FLAGS, TRIAL_KEY, UNAVAILABLE_FLAGS } from './trial-mode';
 
+/** ملخص آخر إضافة لمنتجات الموردين (TrialCatalogService). */
+export const TRIAL_FILL_KEY = 'store.trial_show_all.fill';
+
 /** مدة حفظ قيمة الإعداد في الذاكرة: كل صفحة متجر وكل سلة تسأل عنه. */
 const CACHE_MS = 10_000;
 
@@ -32,9 +35,25 @@ export class TrialModeService {
     this.listeners.push(fn);
   }
 
-  /** الإعداد وعدد ما يفتحه الآن، لكل علامة، وكم منها يظهر «غير متوفّر حاليًا». */
+  /**
+   * الإعداد وعدد ما يفتحه الآن، لكل علامة، وكم منها يظهر «غير متوفّر حاليًا»، وكم منتجًا أُضيف من GamesDrop
+   * منذ تشغيله (منتجات عادية ظاهرة تبقى بعد الإطفاء)، وآخر تشغيل للإضافة.
+   */
   async state() {
-    const row = await this.prisma.systemSetting.findUnique({ where: { key: TRIAL_KEY } });
+    const [row, fill] = await Promise.all([
+      this.prisma.systemSetting.findUnique({ where: { key: TRIAL_KEY } }),
+      this.prisma.systemSetting.findUnique({ where: { key: TRIAL_FILL_KEY } }),
+    ]);
+    const setting = readTrial(row?.value);
+    // GD-… (استيراد وبطاقات الدول)، …-GD… (انضمت لعلامة)، KEY-… (مفاتيح الألعاب)؛ لا trialOnly
+    const since = setting.enabled && setting.at ? new Date(setting.at) : null;
+    const added = since && !Number.isNaN(since.getTime())
+      ? await this.prisma.$queryRaw<Array<{ count: number }>>`
+          SELECT count(*)::int AS count FROM products p
+          WHERE p."deletedAt" IS NULL AND p."createdAt" >= ${since}
+            AND (p.sku LIKE 'GD-%' OR p.sku LIKE '%-GD%' OR p.sku LIKE 'KEY-%')
+            AND NOT (COALESCE(p.metadata, '{}'::jsonb) ? 'trialOnly')`
+      : [];
     const flags = [...TRIAL_FLAGS];
     const [byFlag, totals] = await Promise.all([
       this.prisma.$queryRaw<Array<{ flag: string; count: number }>>`
@@ -57,7 +76,10 @@ export class TrialModeService {
     ]);
     const t = totals[0] ?? { opened: 0, unavailable: 0, ownerHidden: 0 };
     return {
-      ...readTrial(row?.value),
+      ...setting,
+      /** أُضيف من GamesDrop منذ تشغيل الوضع: ظاهر ويبقى بعد الإطفاء. */
+      addedStays: added[0]?.count ?? 0,
+      lastFill: fill?.value ?? null,
       /** مخفية آليًا يُظهرها الوضع (وهو مفعّل) أو سيُظهرها (إن شُغّل). */
       opened: t.opened,
       /** منها تظهر «غير متوفّرة حاليًا» (نفدت أو بلغ سعر شرائها سعر البيع). */

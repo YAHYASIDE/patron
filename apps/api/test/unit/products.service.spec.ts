@@ -481,8 +481,10 @@ describe('ProductsService', () => {
 
     it('marks a hand-hidden product for trial mode, and showing it again lifts the mark (and trialOnly)', () => {
       expect(ownerMetadata({ metadata: null, isActive: true }, { isActive: false })).toEqual({ ownerHidden: true });
-      expect(ownerMetadata({ metadata: { gamesdropDraft: { brand: 'x' } }, isActive: true }, { isActive: false }))
-        .toEqual({ gamesdropDraft: { brand: 'x' }, ownerHidden: true });
+      // قرار المالك بيده يحسم المسودة والمفتاح المخفي آليًا
+      expect(ownerMetadata({ metadata: { gamesdropDraft: { brand: 'x' }, keyPruned: true }, isActive: true }, { isActive: false }))
+        .toEqual({ ownerHidden: true });
+      expect(ownerMetadata({ metadata: { gamesdropDraft: { brand: 'x' }, guide: 1 }, isActive: false }, { isActive: true })).toEqual({ guide: 1 });
       expect(ownerMetadata({ metadata: { ownerHidden: true, guide: 1 }, isActive: false }, { isActive: true })).toEqual({ guide: 1 });
       expect(ownerMetadata({ metadata: { trialOnly: { at: 'x' } }, isActive: false }, { isActive: true })).toEqual({});
       // نفس الظهور ولا علامة: لا تغيير في البيانات

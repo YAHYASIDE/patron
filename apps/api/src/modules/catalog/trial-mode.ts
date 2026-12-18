@@ -4,8 +4,10 @@ import { Prisma } from '@prisma/client';
  * «وضع التجربة: إظهار كل منتجات الموردين» (طلب المالك، 18 ديسمبر 2026: «أريد أن تكون كل المنتجات لدى
  * الموردين ظاهرة على متجرنا، كل شيء بدون استثناء» والمتجر ما زال قيد التجربة قبل طرحه).
  *
- * لا يغيّر هذا الوضع أي صف في قاعدة البيانات: الأنظمة الآلية تبقى تضع علاماتها وتُخفي كما كانت، والمتجر
- * وحده يقرأ الظهور بطريقة أخرى ما دام الوضع مفعّلًا. فإيقافه يعيد كل شيء كما كان فورًا، ولا يمسّ إلا ما فتحه.
+ * الإظهار نفسه لا يغيّر أي صف: الأنظمة الآلية تبقى تضع علاماتها وتُخفي كما كانت، والمتجر وحده يقرأ الظهور
+ * بطريقة أخرى ما دام الوضع مفعّلًا، فإطفاؤه يُخفي فورًا كل ما أظهره بهذه القراءة، ومعه بطاقات Reloadly (trialOnly).
+ * لكن ما أُضيف أثناء الوضع من GamesDrop (دفعات الاستيراد والأقسام الكبيرة بلا سقف يومي) منتجات عادية ظاهرة
+ * تبقى بعد الإطفاء، كما كانت ستُضاف في الأيام التالية (TrialCatalogService و BulkCatalogService).
  * دوال صافية؛ القراءة والحفظ في TrialModeService.
  */
 export const TRIAL_KEY = 'store.trial_show_all';
@@ -29,10 +31,16 @@ export const TRIAL_FLAGS = [
 ] as const;
 
 /**
- * علامات تعني «لا يمكن شراؤه الآن» (نفد عند المورّد أو لم يعد يُعرض، أو سعر شرائه بلغ سعر بيعنا):
- * يظهر في وضع التجربة بعبارة «غير متوفّر حاليًا» ولا يُقبل في السلة، فلا يدفع زبون ثمن ما لا يُسلَّم.
+ * علامات تعني «لا يُباع الآن» (نفد عند المورّد أو لم يعد يُعرض، أو سعر شرائه بلغ سعر بيعنا أو قفز، أو أُخفي
+ * لربح ضعيف أو سعر شاذ، أو بطاقة Reloadly لم تعد تُعرض): يظهر في وضع التجربة بعبارة «غير متوفّر حاليًا»
+ * ولا يُقبل في السلة، فلا يدفع زبون ثمن ما لا يُسلَّم أو ما يُباع بخسارة.
  */
-export const UNAVAILABLE_FLAGS = ['keyPaused', 'airtimeStopped', 'airtimeGone', 'lockedStop', 'priceJumpStop'] as const;
+export const UNAVAILABLE_FLAGS = [
+  'keyPaused', 'airtimeStopped', 'airtimeGone', 'lockedStop', 'priceJumpStop', 'autoFrozen', 'keyPruned', 'giftGone',
+] as const;
+
+/** رمز PIN لم يُسلَّم منه رمز حقيقي بعد: يظهر ولا يُشترى بمال حقيقي آليًا. */
+const PIN_UNVERIFIED = 'pin_unverified';
 
 /** علامة يضعها إخفاء المالك بيده: لا يتجاوزها وضع التجربة أبدًا، ولو بقيت على المنتج علامة آلية قديمة. */
 export const OWNER_HIDDEN = 'ownerHidden';
@@ -63,7 +71,32 @@ export function trialOpens(metadata: unknown): boolean {
 /** هل المنتج «غير متوفّر حاليًا» بسبب علامة آلية (نفاد أو سعر)؟ */
 export function trialUnavailable(metadata: unknown): boolean {
   const m = objectOf(metadata);
-  return !!m && UNAVAILABLE_FLAGS.some((k) => has(m, k));
+  if (!m) return false;
+  if (UNAVAILABLE_FLAGS.some((k) => has(m, k))) return true;
+  const held = objectOf(m.airtimeHeld);
+  return held?.reason === PIN_UNVERIFIED;
+}
+
+type Num = { toString(): string } | number | string | null | undefined;
+const toNum = (v: Num) => (v === null || v === undefined ? null : Number(v));
+
+/**
+ * هل يُباع منتج فتحه وضع التجربة؟ لا علامة «غير متوفّر»، وتكلفته معروفة (> 0) وأقل من سعر بيعه بعملة الأساس
+ * بعد الخصم. منتج بلا تكلفة معروفة أو بتكلفة تبلغ سعره يظهر «غير متوفّر حاليًا» ولا يُباع.
+ */
+export function trialSellable(p: { metadata?: unknown; costPrice?: Num }, sellBase: Num): boolean {
+  if (trialUnavailable(p.metadata)) return false;
+  const cost = toNum(p.costPrice);
+  const sell = toNum(sellBase);
+  return cost !== null && Number.isFinite(cost) && cost > 0 && sell !== null && Number.isFinite(sell) && cost < sell;
+}
+
+/** سعر البيع بعملة الأساس بعد خصم المنتج. */
+export function baseSellAfterDiscount(p: { sellPrice?: Num; discountPercent?: number | null }): number | null {
+  const sell = toNum(p.sellPrice);
+  if (sell === null) return null;
+  const d = p.discountPercent && p.discountPercent > 0 ? p.discountPercent : 0;
+  return sell * (1 - d / 100);
 }
 
 /** ظهور منتج للزبائن: مفعّل، أو مخفي آليًا والوضع مفعّل. */
@@ -72,12 +105,14 @@ export function visibleToCustomers(p: { isActive: boolean; metadata?: unknown },
 }
 
 /**
- * ما يراه حساب التوفّر (catalog/availability.ts): المنتج الذي فتحه الوضع يُعامل مفعّلًا، إلا إن كان
- * نافدًا أو سعره بلغ سعر بيعنا فيبقى «غير متوفّر».
+ * ما يراه حساب التوفّر (catalog/availability.ts): المنتج الذي فتحه الوضع يُعامل مفعّلًا إن كان يُباع
+ * (trialSellable)، وإلا يبقى «غير متوفّر». القاعدة نفسها في السلة (QuotesService).
  */
-export function forAvailability<T extends { isActive: boolean; metadata?: unknown }>(p: T, trial: boolean): T {
+export function forAvailability<
+  T extends { isActive: boolean; metadata?: unknown; costPrice?: Num; sellPrice?: Num; discountPercent?: number | null },
+>(p: T, trial: boolean): T {
   if (p.isActive || !trial || !trialOpens(p.metadata)) return p;
-  return { ...p, isActive: !trialUnavailable(p.metadata) };
+  return { ...p, isActive: trialSellable(p, baseSellAfterDiscount(p)) };
 }
 
 const keyPresent = (k: string): Prisma.ProductWhereInput => ({ metadata: { path: [k], not: Prisma.AnyNull } });

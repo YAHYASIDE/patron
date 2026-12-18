@@ -6,7 +6,10 @@ describe('TrialCatalogService (what trial mode adds)', () => {
   const build = (over: { enabled?: boolean; reloadly?: unknown; sandbox?: boolean; runs?: unknown[] } = {}) => {
     const prisma = {
       provider: { findUnique: jest.fn().mockResolvedValue(over.reloadly === undefined ? null : over.reloadly) },
-      systemSetting: { upsert: jest.fn().mockResolvedValue({}) },
+      systemSetting: { update: jest.fn().mockResolvedValue({}) },
+      // حجز التشغيل في قاعدة البيانات: محجوز ما لم يُطلب غير ذلك
+      $queryRaw: jest.fn().mockResolvedValue([{ key: 'store.trial_show_all.fill' }]),
+      auditLog: { create: jest.fn().mockResolvedValue({}) },
       product: { findMany: jest.fn().mockResolvedValue([]), createMany: jest.fn() },
       category: { upsert: jest.fn().mockResolvedValue({ id: 'cat' }) },
       productProvider: { createMany: jest.fn() },
@@ -38,8 +41,26 @@ describe('TrialCatalogService (what trial mode adds)', () => {
     expect(catalogImport.run).toHaveBeenCalledTimes(3);
     expect(res.gamesdrop).toEqual({ created: 1200, remaining: 0 });
     expect(res.reloadly).toEqual({ skipped: 'no_provider' });
-    expect(prisma.systemSetting.upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { key: 'store.trial_show_all.fill' } }));
+    expect(prisma.systemSetting.update).toHaveBeenCalledWith(expect.objectContaining({ where: { key: 'store.trial_show_all.fill' } }));
+    // سجل تدقيق بفاعل النظام وأعداد التشغيل
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ userId: null, action: 'store.trial_fill', after: expect.objectContaining({ gamesdrop: { created: 1200, remaining: 0 } }) }),
+    });
     expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'store.trial_fill', title: expect.stringContaining('1200') }));
+  });
+
+  it('the automatic run (boot or daily) does nothing when another run happened in the last 20 hours', async () => {
+    const { svc, prisma, census } = build();
+    prisma.$queryRaw.mockResolvedValue([]);
+    expect(await svc.fill('daily')).toEqual({ skipped: 'recent' });
+    expect(census.readCatalog).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+    // the daily claim carries the 20-hour gap; switching the mode on does not
+    const daily = prisma.$queryRaw.mock.calls[0][0].join('?');
+    expect(daily).toContain('make_interval');
+    prisma.$queryRaw.mockResolvedValue([{ key: 'k' }]);
+    await svc.fill('switch');
+    expect(prisma.$queryRaw.mock.calls[1][0].join('?')).not.toContain('make_interval');
   });
 
   it('stops when the import is busy, and does not notify when nothing was added', async () => {

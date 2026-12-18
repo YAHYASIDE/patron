@@ -12,6 +12,8 @@ import {
 import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { ComparedQuote, LiveQuoteService } from './live-quote.service';
 import { TrialModeService } from '../catalog/trial-mode.service';
+import { trialOpens } from '../catalog/trial-mode';
+import { BALANCE_SHARE } from './intl-airtime';
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
 const OPEN_PAID_STATUSES: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
@@ -23,7 +25,13 @@ const PAID_ORDER: Prisma.OrderWhereInput = {
 /** أقصى انتظار لقراءة رصيد المورّد قبل الشراء في وضع التجربة. */
 const BALANCE_READ_MS = 5_000;
 /** عمر آخر رصيد محفوظ (فحص الصحة) يُقبل بدل القراءة الحية إن تعذّرت. */
-const STORED_BALANCE_MAX_AGE_MS = 6 * 3600_000;
+const STORED_BALANCE_MAX_AGE_MS = 30 * 60_000;
+
+/** منتج البند مخفي بعلامة آلية فتحه وضع التجربة (لا يُعرف من البنود القديمة في الاختبارات: يُعامل ظاهرًا). */
+const trialOpened = (item: object) => {
+  const product = (item as { product?: { isActive: boolean; metadata: unknown } | null }).product;
+  return !!product && !product.isActive && trialOpens(product.metadata);
+};
 
 /** هامش يبقى بين ما دفعه الزبون في القطعة وما يُدفع للمورّد (سنت بعملة الأساس). */
 const SALE_MARGIN = new Prisma.Decimal('0.01');
@@ -165,8 +173,9 @@ export class ProviderEngine {
       }
 
       // وضع التجربة (طلب المالك، 18 ديسمبر 2026) يُظهر منتجات حجبها رصيد المورّد: لا يُرسل طلب شراء تتجاوز
-      // أقصى تكلفته رصيد المورّد الآن (أو آخر رصيد معروف). يذهب البند إلى المورّد التالي أو إلى المعالجة اليدوية.
-      if (!open && (await this.trial?.enabled())) {
+      // أقصى تكلفته نصف رصيد المورّد الآن (كحصة بوابة رصيد الهاتف، فيتسع الرصيد لشراءين متزامنين). يعمل ما دام
+      // الوضع مفعّلًا، ولمنتج فتحه الوضع (مخفي بعلامة آلية) حتى بعد إطفائه. يذهب البند إلى المورّد التالي أو للمعالجة اليدوية.
+      if (!open && ((await this.trial?.enabled()) || trialOpened(item))) {
         const short = await this.balanceShortfall(candidate.provider, supplier, Number(candidate.providerCost) * item.quantity);
         if (short) {
           lastError = `balance_guard: ${code} ${short}`;
@@ -276,7 +285,7 @@ export class ProviderEngine {
    * وإن تعذّر فآخر رصيد حفظه فحص الصحة خلال 6 ساعات؛ رصيد مجهول أو بعملة أخرى = لا شراء آلي.
    */
   private async balanceShortfall(
-    provider: { balance: Prisma.Decimal.Value; lastHealthCheckAt: Date | null } | undefined,
+    provider: { balance: Prisma.Decimal.Value; lastHealthCheckAt: Date | null; extraConfig?: Prisma.JsonValue } | undefined,
     { adapter, creds }: Supplier,
     need: number,
   ): Promise<string | null> {
@@ -295,14 +304,20 @@ export class ProviderEngine {
       if (timer) clearTimeout(timer);
     }
     if (live && Number.isFinite(Number(live.balance)) && String(live.currency).toUpperCase() === 'USD') {
-      return Number(live.balance) >= need ? null : `balance ${Number(live.balance)} USD is below ${need}`;
+      const cap = Number(live.balance) * BALANCE_SHARE;
+      return need <= cap ? null : `need ${need} is above ${BALANCE_SHARE * 100}% of the balance ${Number(live.balance)} USD`;
     }
+    // آخر رصيد حفظه فحص الصحة: حديث (30 دقيقة) وبعملة الحساب المحفوظة نفسها (الدولار) فقط
     const fresh = !!provider?.lastHealthCheckAt && Date.now() - provider.lastHealthCheckAt.getTime() < STORED_BALANCE_MAX_AGE_MS;
-    if (!live && fresh) {
+    const extra = provider?.extraConfig && typeof provider.extraConfig === 'object' && !Array.isArray(provider.extraConfig)
+      ? (provider.extraConfig as Record<string, unknown>) : {};
+    const storedUsd = String(extra.currency ?? '').toUpperCase() === 'USD';
+    if (!live && fresh && storedUsd) {
       const stored = Number(provider!.balance);
-      return stored >= need ? null : `stored balance ${stored} is below ${need}`;
+      return need <= stored * BALANCE_SHARE ? null : `need ${need} is above ${BALANCE_SHARE * 100}% of the stored balance ${stored}`;
     }
-    return live ? `balance in ${live.currency}, not USD` : 'balance unknown';
+    if (live) return `balance in ${live.currency}, not USD`;
+    return fresh && !storedUsd ? 'stored balance currency unknown' : 'balance unknown';
   }
 
   /** سؤال المورّد بالمفتاح دون شراء؛ استثناء منه لا يثبت شيئًا فيبقى الطلب «غير مؤكد». */
@@ -499,7 +514,8 @@ export class ProviderEngine {
 
     return this.prisma.orderItem.findUniqueOrThrow({
       where: { id: orderItemId },
-      include: { inputs: true, order: { select: { fxRate: true } } },
+      // ظهور المنتج: ما فتحه وضع التجربة يُفحص رصيد مورّده قبل الشراء
+      include: { inputs: true, order: { select: { fxRate: true } }, product: { select: { isActive: true, metadata: true } } },
     });
   }
 

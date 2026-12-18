@@ -278,20 +278,29 @@ second purchase. Test offer 999 proves the token without real stock.
   /settings, `GET|PUT /admin/store/trial-mode` (catalog.read / catalog.write, audited `store.trial_on|off`).
   - READ-ONLY at the catalog: `catalog/trial-mode.ts` `visibleWhere`/`visibleSql` show `isActive` OR (inactive
     with a system flag in `TRIAL_FLAGS` — airtimeHeld/Stopped/Gone, keyPaused, keyPruned, autoFrozen, lockedStop,
-    priceJumpStop, gamesdropDraft, trialOnly — and no `ownerHidden`). Jobs keep writing their flags; nothing is
-    rewritten, so OFF restores at once. Used by findAllPublic/findOnePublic/cardBrands/brandAreas and quotes.
-  - `UNAVAILABLE_FLAGS` (keyPaused, airtime gone/stopped, lockedStop, priceJumpStop) show greyed «غير متوفّر حاليًا»
-    and quotes refuse them (PRODUCT_UNAVAILABLE).
-  - `ownerMetadata`: the owner hiding by hand writes `ownerHidden: true` (showing clears it, and clears `trialOnly`);
-    clones of a flagged product get `ownerHidden`. A product inactive with no flag is treated as owner-hidden.
-  - Purchase guard (`ProviderEngine.balanceShortfall`, trial ON only): no supplier order whose providerCost × qty is
-    above the supplier balance (live read 5 s, else the health-check balance < 6 h, else refuse) → next supplier or
-    FAILED `balance_guard` for manual handling.
+    priceJumpStop, gamesdropDraft, trialOnly — and no `ownerHidden`). Jobs keep writing their flags; the read is
+    not stored, so OFF hides what it opened at once. Used by findAllPublic/findOnePublic/cardBrands/brandAreas and quotes.
+  - Sellable only if `trialSellable`: no `UNAVAILABLE_FLAGS` (keyPaused, airtime gone/stopped, lockedStop,
+    priceJumpStop, autoFrozen, keyPruned, giftGone, airtimeHeld reason `pin_unverified`), cost known (> 0) and below
+    the base sell price after discount. Otherwise greyed «غير متوفّر حاليًا» and quotes refuse (PRODUCT_UNAVAILABLE).
+  - `ownerMetadata`: the owner hiding by hand writes `ownerHidden: true` (showing clears it), and any manual toggle
+    clears trialOnly/keyPruned/gamesdropDraft/giftGone with the other auto-stop flags; clones of a flagged product get
+    `ownerHidden`. The migration marks legacy hand-hidden drafts/pruned keys (last manual toggle in the audit log was
+    a hide). A product inactive with no flag is treated as owner-hidden.
+  - Purchase guard (`ProviderEngine.balanceShortfall`) while trial is ON, and always for a trial-opened (inactive,
+    flagged) product: no supplier order whose providerCost × qty is above 50% of the supplier balance (`BALANCE_SHARE`,
+    so two concurrent buys fit), live read 5 s, else the health-check balance < 30 min recorded in USD
+    (`extraConfig.currency`), else refuse → next supplier or FAILED `balance_guard` for manual handling.
   - Imports while ON: bulk sections lift the daily caps (`TRIAL_PER_RUN`, visible as usual), `TrialCatalogService`
     (boot +25 min and on switch-on) runs all remaining GamesDrop import batches and adds Reloadly gift cards
     (`trial-gift-cards.ts`, SKU `RLG-<productId>-<face>`, category intl-cards, MANUAL delivery, link inactive with
     providerSku `gift:<id>:<face>`, `isActive=false` + `trialOnly`: visible only in trial; prepaid Visa/Mastercard,
-    payment/crypto/adult, non-USD accounts and sandbox are skipped). Summary in `store.trial_show_all.fill`.
+    payment/crypto/adult, non-USD accounts and sandbox are skipped; fixed amounts only from
+    `fixedRecipientToSenderDenominationsMap`, range cards only if fx is within 5% of minSender/minRecipient).
+    Runs at boot +25 min, on switch-on (forced) and daily (6 h tick, 20 h gap claimed atomically in
+    `store.trial_show_all.fill`), audits `store.trial_fill` (system actor). Each run re-prices trialOnly RLG rows
+    whose price is still the one it recorded (`reloadlyGift.sell`) and flags `giftGone` on those no longer offered
+    (after a complete read). GamesDrop products added while ON stay visible after OFF (card shows `addedStays`).
 - Supplier pages (owner, 18 Dec 2026: «اعرض كل مورّد وحده وما عنده، وقارن الأسعار»), read only,
   `providers.read`, separate `SupplierBoardController` on `admin/providers` (ProvidersController untouched):
   `GET board` (cards from the DB only: stored balance/health, links, selling, today's spend/failures),
