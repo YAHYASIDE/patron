@@ -1,5 +1,5 @@
 import {
-  BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException,
+  BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException,
 } from '@nestjs/common';
 import { OrderStatus, PaymentStatus, Prisma, QuoteStatus } from '@prisma/client';
 
@@ -21,6 +21,12 @@ const DELIVERABLE: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED',
 
 /** بند «قيد المعالجة» عند المورّد أطول من هذا يظهر للمالك ليحسمه. */
 const STUCK_SUPPLIER_MINUTES = 30;
+
+/**
+ * لا يُغلق الشراء المعلّق عند المورّد قبل هذه المدة من إرساله إليه: ربما ما زال المورّد يجيب،
+ * وإغلاقه الآن ثم إعادة الشراء قد يدفع للمورّد مرتين.
+ */
+export const CLOSE_SUPPLIER_MIN_MINUTES = 10;
 
 /**
  * The shape `present()` reads. Declared structurally rather than pulled from a
@@ -309,6 +315,12 @@ export class OrdersService {
     });
     if (!order) throw new NotFoundException('Order not found');
     const presented = this.present(order, false);
+    // أي تحويل يدوي أُرفق إيصاله: «إيصال مرفوع دون مرجع» يُراجَع من هذه الصفحة أيضًا
+    const manualIds = order.payments.filter((p) => p.gateway === 'MANUAL').map((p) => p.id);
+    const proofs = manualIds.length
+      ? await this.prisma.upload.findMany({ where: { paymentId: { in: manualIds }, kind: 'payment_proof' }, select: { paymentId: true } })
+      : [];
+    const withProof = new Set(proofs.map((u) => u.paymentId));
     // what can still be refunded: the order total less every refund not rejected
     const settled = order.payments.find((p) => ['CAPTURED', 'PARTIALLY_REFUNDED'].includes(p.status));
     const committed = order.refunds
@@ -321,7 +333,7 @@ export class OrdersService {
       // only the transfer report and review, never a gateway's raw payload
       payments: order.payments.map(({ rawResponse, ...p }) => {
         const raw = (rawResponse ?? {}) as { transfer?: unknown; review?: unknown };
-        return { ...p, transfer: raw.transfer ?? null, review: raw.review ?? null };
+        return { ...p, transfer: raw.transfer ?? null, review: raw.review ?? null, hasProof: withProof.has(p.id) };
       }),
     };
   }
@@ -398,6 +410,13 @@ export class OrdersService {
         throw new BadRequestException({
           message: 'هذا البند ليس عند المورّد الآن، فلا شراء معلّقًا لإغلاقه',
           error: 'ITEM_NOT_IN_FLIGHT',
+        });
+      }
+      // آخر تغيير للبند تقريبٌ لوقت إرساله إلى المورّد (كما في قائمة «معلّق عند المورّد»)
+      if (item.updatedAt.getTime() > Date.now() - CLOSE_SUPPLIER_MIN_MINUTES * 60_000) {
+        throw new ConflictException({
+          message: `أُرسل هذا البند إلى المورّد منذ أقل من ${CLOSE_SUPPLIER_MIN_MINUTES} دقائق وربما ما زال يجيب؛ انتظر قليلًا ثم أعد المحاولة`,
+          error: 'ITEM_TOO_RECENT',
         });
       }
 
@@ -740,7 +759,8 @@ export class OrdersService {
     const stuckWhere: Prisma.OrderItemWhereInput = {
       status: 'PROCESSING',
       updatedAt: { lt: new Date(Date.now() - STUCK_SUPPLIER_MINUTES * 60_000) },
-      order: { is: { status: { in: DELIVERABLE } } },
+      // والطلب المسترجَع أيضًا: استرجاعٌ عبر البوابة سُوّي والبند ما زال عند المورّد يحسمه المالك معه
+      order: { is: { status: { in: [...DELIVERABLE, 'REFUNDED'] } } },
     };
     const lateWhere: Prisma.OrderWhereInput = {
       status: { in: ['PAID', 'PROCESSING'] },
@@ -748,7 +768,11 @@ export class OrdersService {
       // طلب فيه بند فاشل أو معلّق عند المورّد له قائمته، فلا يُعدّ هنا مرتين
       items: { none: { OR: [{ status: 'FAILED' }, { status: 'PROCESSING', updatedAt: stuckWhere.updatedAt }] } },
     };
-    const transferWhere: Prisma.PaymentWhereInput = { gateway: 'MANUAL', status: 'AUTHORIZED', updatedAt: { lt: late } };
+    // تحويلات قيد المراجعة بالشرط المشترك (transfer-review.ts): أبلغ عنها الزبون، أو أرفق إيصالها
+    // وما زالت INITIATED لم يُرسل مرجعها؛ كلاهما مال ربما خرج وينتظر قرار المالك
+    const reviewing = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT p."id" FROM "payments" p WHERE ${TRANSFER_UNDER_REVIEW_SQL} AND p."updatedAt" < ${late}`;
+    const transferWhere: Prisma.PaymentWhereInput = { id: { in: reviewing.map((r) => r.id) } };
     // Payments taken twice: the ones the payment service turned away, and any order that
     // was settled more than once before that guard existed (all but its first payment,
     // unless already refunded).
@@ -782,7 +806,7 @@ export class OrdersService {
       this.prisma.order.count({ where: lateWhere }),
       this.prisma.payment.findMany({
         where: transferWhere,
-        select: { id: true, amount: true, currency: true, updatedAt: true, order: { select: orderSelect } },
+        select: { id: true, status: true, amount: true, currency: true, updatedAt: true, order: { select: orderSelect } },
         orderBy: { updatedAt: 'asc' },
         take: 20,
       }),
@@ -817,7 +841,11 @@ export class OrdersService {
       lateDelivery: { count: lateCount, items: lateOrders.map((o) => ({ ...o, minutes: minutesSince(o.paidAt) })) },
       waitingTransfers: {
         count: transferCount,
-        items: transfers.map((p) => ({ paymentId: p.id, amount: p.amount, currency: p.currency, minutes: minutesSince(p.updatedAt), order: p.order })),
+        items: transfers.map((p) => ({
+          paymentId: p.id, amount: p.amount, currency: p.currency, minutes: minutesSince(p.updatedAt), order: p.order,
+          // «إيصال مرفوع دون مرجع»
+          awaitingReference: p.status === 'INITIATED',
+        })),
       },
       duplicatePayments: {
         count: duplicateCount,

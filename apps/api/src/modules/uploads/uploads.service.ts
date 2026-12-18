@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 
 export type UploadKind = 'payment_proof' | 'logo' | 'banner';
@@ -50,10 +51,20 @@ export class UploadsService {
     return { id: row.id, path: `/uploads/${row.id}` };
   }
 
-  /** The customer's receipt for a transfer; a new one replaces the previous. */
-  async saveProof(paymentId: string, file: IncomingFile | undefined, userId: string) {
+  /**
+   * The customer's receipt for a transfer; a new one replaces the previous.
+   * `guard` runs first inside the same transaction (locks and re-checks of the
+   * caller), so a refused receipt is never stored.
+   */
+  async saveProof(
+    paymentId: string,
+    file: IncomingFile | undefined,
+    userId: string,
+    guard?: (tx: Prisma.TransactionClient) => Promise<void>,
+  ) {
     const mime = this.check(file);
     const row = await this.prisma.$transaction(async (tx) => {
+      await guard?.(tx);
       await tx.upload.deleteMany({ where: { paymentId, kind: 'payment_proof' } });
       // إرفاق الإيصال نشاط على الدفعة: يمنح الزبون مهلة كاملة قبل أن يُعدّ طلبه متروكًا
       await tx.payment.updateMany({ where: { id: paymentId }, data: { updatedAt: new Date() } });

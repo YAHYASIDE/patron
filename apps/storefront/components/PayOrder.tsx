@@ -20,8 +20,14 @@ const field =
 function friendly(err: unknown, fallback: string) {
   if (!(err instanceof ApiError)) return fallback;
   if (err.code === 'INSUFFICIENT_FUNDS' || /funds/i.test(err.message)) return tNow('رصيد محفظتك غير كافٍ.');
+  // الطلب دُفع (من المحفظة مثلًا) أو أُلغي: لا حاجة لإيصال تحويل بعد الآن
+  if (err.code === 'ORDER_NOT_AWAITING_PAYMENT') {
+    return tNow('هذا الطلب لم يعد بانتظار الدفع (دُفع أو أُلغي)، فلا حاجة لإرسال تحويل له. حدّث الصفحة لترى حالته.');
+  }
   if (/not awaiting payment/i.test(err.message)) return tNow('انتهت مهلة الدفع لهذا الطلب. أنشئ طلبًا جديدًا.');
-  if (/already been reviewed/i.test(err.message)) return tNow('راجع المتجر هذا التحويل مسبقًا.');
+  if (err.code === 'PAYMENT_ALREADY_REVIEWED' || /already been reviewed/i.test(err.message)) {
+    return tNow('راجع المتجر هذا التحويل مسبقًا. حدّث الصفحة لترى حالة طلبك.');
+  }
   if (err.code === 'PROOF_REQUIRED') return tNow('أرفق صورة التحويل.');
   if (err.code === 'CURRENCY_NOT_OFFERED') return tNow('هذا الطلب بعملة لا نقبلها الآن. أنشئ طلبًا جديدًا من السلة.');
   return err.message;

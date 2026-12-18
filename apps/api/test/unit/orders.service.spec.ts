@@ -91,6 +91,8 @@ describe('OrdersService', () => {
       orderItem: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
       // دفعات يدوية أُرفق إيصالها (expireUnpaid)
       $queryRaw: jest.fn().mockResolvedValue([]),
+      // إيصالات التحويلات اليدوية (findOneAdmin)
+      upload: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn((cb: any) => cb(tx)),
     };
     crypto = { decrypt: jest.fn((v: string) => `dec:${v}`) };
@@ -527,8 +529,10 @@ describe('OrdersService', () => {
   });
 
   describe('closeSupplierOrder', () => {
+    // البند عند المورّد منذ ساعة: أقدم من مهلة الإغلاق
+    const hourAgo = () => new Date(Date.now() - 60 * 60_000);
     beforeEach(() => {
-      tx.order.findUnique = jest.fn().mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ id: 'i1', status: 'PROCESSING', attemptCount: 2, fulfilledByProviderId: 'prov-1' }] });
+      tx.order.findUnique = jest.fn().mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ id: 'i1', status: 'PROCESSING', attemptCount: 2, fulfilledByProviderId: 'prov-1', updatedAt: hourAgo() }] });
       tx.providerCall = {
         findFirst: jest.fn().mockResolvedValue({ providerId: 'prov-1', endpoint: 'fulfil', success: true }),
         create: jest.fn().mockResolvedValue({}),
@@ -558,11 +562,25 @@ describe('OrdersService', () => {
     });
 
     it('with no supplier call on record (worker crashed after the claim) it only fails the item', async () => {
-      tx.order.findUnique.mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ id: 'i1', status: 'PROCESSING', attemptCount: 1, fulfilledByProviderId: null }] });
+      tx.order.findUnique.mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ id: 'i1', status: 'PROCESSING', attemptCount: 1, fulfilledByProviderId: null, updatedAt: hourAgo() }] });
       tx.providerCall.findFirst.mockResolvedValue(null);
       await service.closeSupplierOrder('o1', 'i1', 'admin1');
       expect(tx.providerCall.create).not.toHaveBeenCalled();
       expect(tx.orderItem.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'FAILED', lastError: 'supplier_closed_by_staff' } }));
+    });
+
+    it('refuses (409 ITEM_TOO_RECENT) an item sent to the supplier less than 10 minutes ago: it may still answer', async () => {
+      tx.order.findUnique.mockResolvedValue({
+        id: 'o1', status: 'PROCESSING',
+        items: [{ id: 'i1', status: 'PROCESSING', attemptCount: 1, fulfilledByProviderId: 'prov-1', updatedAt: new Date(Date.now() - 4 * 60_000) }],
+      });
+      await expect(service.closeSupplierOrder('o1', 'i1', 'admin1')).rejects.toMatchObject({
+        status: 409,
+        response: expect.objectContaining({ error: 'ITEM_TOO_RECENT' }),
+      });
+      expect(tx.providerCall.create).not.toHaveBeenCalled();
+      expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
     });
 
     it('refuses an item that is not with the supplier, and an unknown order or item', async () => {
@@ -709,6 +727,9 @@ describe('OrdersService', () => {
         groupBy: jest.fn().mockResolvedValue([]),
       };
 
+      // التحويلات قيد المراجعة بالشرط المشترك (transfer-review.ts): مُبلغ عنها، أو INITIATED بإيصال
+      prisma.$queryRaw.mockResolvedValueOnce([{ id: 'p1' }]);
+
       const res = await service.attention(15);
 
       expect(res.total).toBe(4);
@@ -718,8 +739,34 @@ describe('OrdersService', () => {
       expect(res.duplicatePayments.items[0]).toEqual(expect.objectContaining({ paymentId: 'p2', gateway: 'STRIPE' }));
       // a waiting transfer counts only after the threshold
       const transferWhere = prisma.payment.findMany.mock.calls[0][0].where;
-      expect(transferWhere).toMatchObject({ gateway: 'MANUAL', status: 'AUTHORIZED' });
-      expect(transferWhere.updatedAt.lt.getTime()).toBeLessThanOrEqual(Date.now() - 15 * 60_000 + 1000);
+      expect(transferWhere).toEqual({ id: { in: ['p1'] } });
+      const [strings, ...values] = prisma.$queryRaw.mock.calls[0];
+      expect(strings.join('?')).toContain('"updatedAt" <');
+      const cutoff = values.find((v: unknown) => v instanceof Date) as Date;
+      expect(cutoff.getTime()).toBeLessThanOrEqual(Date.now() - 15 * 60_000 + 1000);
+      expect(JSON.stringify(values)).toContain('payment_proof');
+    });
+
+    it('marks a waiting transfer whose receipt was uploaded but whose reference never came', async () => {
+      const at = new Date(Date.now() - 20 * 60_000);
+      prisma.order.findMany = jest.fn().mockResolvedValue([]);
+      prisma.order.count = jest.fn().mockResolvedValue(0);
+      prisma.$queryRaw.mockResolvedValueOnce([{ id: 'p1' }, { id: 'p2' }]);
+      prisma.payment = {
+        findMany: jest.fn()
+          .mockResolvedValueOnce([
+            { id: 'p1', status: 'AUTHORIZED', amount: 40, currency: 'MRU', updatedAt: at, order: { id: 'o1' } },
+            { id: 'p2', status: 'INITIATED', amount: 40, currency: 'MRU', updatedAt: at, order: { id: 'o2' } },
+          ])
+          .mockResolvedValueOnce([]),
+        count: jest.fn().mockResolvedValueOnce(2).mockResolvedValueOnce(0),
+        groupBy: jest.fn().mockResolvedValue([]),
+      };
+
+      const res = await service.attention(15);
+
+      expect(res.waitingTransfers.count).toBe(2);
+      expect(res.waitingTransfers.items.map((p) => [p.paymentId, p.awaitingReference])).toEqual([['p1', false], ['p2', true]]);
     });
 
     it('lists items left with the supplier for over 30 minutes, flagging an unconfirmed purchase', async () => {
@@ -741,6 +788,8 @@ describe('OrdersService', () => {
       expect(res.stuckSupplier.items[1]).toEqual(expect.objectContaining({ itemId: 'i2', unconfirmed: false, provider: null }));
       const where = prisma.orderItem.findMany.mock.calls[0][0].where;
       expect(where.status).toBe('PROCESSING');
+      // ومنها بند بقي عند المورّد بعد استرجاع سُوّي عبر البوابة: لا يُنسى
+      expect(where.order.is.status.in).toEqual(expect.arrayContaining(['PAID', 'PROCESSING', 'REFUNDED']));
       expect(where.updatedAt.lt.getTime()).toBeLessThanOrEqual(Date.now() - 30 * 60_000 + 1000);
       // ولا يُعدّ الطلب نفسه مرتين في «تأخّر التسليم»
       const lateWhere = prisma.order.findMany.mock.calls[1][0].where;
@@ -786,6 +835,26 @@ describe('OrdersService', () => {
       expect(JSON.stringify(res)).not.toContain('secret');
       // not paid yet: nothing to refund
       expect(res.refundable).toBe('0');
+    });
+
+    it('says which manual payments carry a receipt, so a receipt uploaded without a reference can be reviewed', async () => {
+      prisma.order.findUnique.mockResolvedValue({
+        ...makeOrder(),
+        user: { id: 'u1', email: 'a@b.c', fullName: 'A', phone: null },
+        payments: [
+          { id: 'p1', gateway: 'MANUAL', status: 'INITIATED', rawResponse: null },
+          { id: 'p2', gateway: 'MANUAL', status: 'FAILED', rawResponse: null },
+          { id: 'p3', gateway: 'WALLET', status: 'FAILED', rawResponse: null },
+        ],
+        refunds: [],
+      });
+      prisma.upload.findMany.mockResolvedValue([{ paymentId: 'p1' }]);
+      const res: any = await service.findOneAdmin('o1');
+      expect(prisma.upload.findMany).toHaveBeenCalledWith({
+        where: { paymentId: { in: ['p1', 'p2'] }, kind: 'payment_proof' },
+        select: { paymentId: true },
+      });
+      expect(res.payments.map((p: any) => [p.id, p.hasProof])).toEqual([['p1', true], ['p2', false], ['p3', false]]);
     });
 
     it('says how much can still be refunded, after refunds that were not rejected', async () => {

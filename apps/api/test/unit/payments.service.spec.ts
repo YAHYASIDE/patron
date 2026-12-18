@@ -484,14 +484,48 @@ describe('PaymentsService', () => {
       );
     });
 
-    it('records the reported transfer and moves the payment to AUTHORIZED', async () => {
-      prisma.payment.findUnique.mockResolvedValue(manualPayment());
+    // قراءة الطلب والدفعة تحت القفل داخل معاملة الإبلاغ
+    const underLock = (order: any = { status: 'PENDING_PAYMENT' }, current: any = { rawResponse: null }) => {
+      tx.order.findUnique = jest.fn().mockResolvedValue(order);
+      tx.payment.findUnique = jest.fn().mockResolvedValue(current);
+    };
+
+    it('records the reported transfer and moves the payment to AUTHORIZED, conditionally and under the order lock', async () => {
+      prisma.payment.findUnique.mockResolvedValue(manualPayment({ orderId: 'ord1' }));
+      underLock();
       const res = await service.submitTransfer('pay1', 'u1', { accountId: 'acc1', reference: ' TX-998 ', payerPhone: '22244455' });
 
       expect(res).toEqual({ paymentId: 'pay1', status: 'AUTHORIZED' });
-      const data = prisma.payment.update.mock.calls[0][0].data;
-      expect(data.status).toBe('AUTHORIZED');
-      expect(data.rawResponse.transfer).toEqual(expect.objectContaining({ method: 'Bankily', reference: 'TX-998', payerPhone: '22244455' }));
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'ord1');
+      expect(tx.$queryRawUnsafe.mock.invocationCallOrder[0]).toBeLessThan(tx.order.findUnique.mock.invocationCallOrder[0]);
+      const call = tx.payment.updateMany.mock.calls[0][0];
+      expect(call.where).toEqual({ id: 'pay1', status: { in: ['INITIATED', 'AUTHORIZED'] } });
+      expect(call.data.status).toBe('AUTHORIZED');
+      expect(call.data.rawResponse.transfer).toEqual(expect.objectContaining({ method: 'Bankily', reference: 'TX-998', payerPhone: '22244455' }));
+      expect(prisma.payment.update).not.toHaveBeenCalled();
+    });
+
+    it('merges the report into what the payment already holds instead of overwriting it', async () => {
+      prisma.payment.findUnique.mockResolvedValue(manualPayment({ orderId: 'ord1' }));
+      underLock(undefined, { rawResponse: { review: { decision: 'note' }, gateway: { x: 1 } } });
+      await service.submitTransfer('pay1', 'u1', { accountId: 'acc1', payerPhone: '22244455' });
+      const raw = tx.payment.updateMany.mock.calls[0][0].data.rawResponse;
+      expect(raw).toEqual(expect.objectContaining({ review: { decision: 'note' }, gateway: { x: 1 }, transfer: expect.objectContaining({ method: 'Bankily' }) }));
+    });
+
+    it('refuses a report when, under the lock, the order is no longer awaiting payment or the payment was reviewed meanwhile', async () => {
+      prisma.payment.findUnique.mockResolvedValue(manualPayment({ orderId: 'ord1' }));
+      underLock({ status: 'PAID' });
+      await expect(service.submitTransfer('pay1', 'u1', { accountId: 'acc1', payerPhone: '22244455' })).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'ORDER_NOT_AWAITING_PAYMENT' }),
+      });
+      expect(tx.payment.updateMany).not.toHaveBeenCalled();
+
+      underLock();
+      tx.payment.updateMany.mockResolvedValueOnce({ count: 0 });
+      await expect(service.submitTransfer('pay1', 'u1', { accountId: 'acc1', payerPhone: '22244455' })).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'PAYMENT_ALREADY_REVIEWED' }),
+      });
     });
 
     it("refuses another customer's payment, a non-manual payment, a reviewed one and an unknown or switched-off account", async () => {
@@ -503,14 +537,16 @@ describe('PaymentsService', () => {
       await expect(service.submitTransfer('pay1', 'u1', dto())).rejects.toThrow('manual transfer');
 
       prisma.payment.findUnique.mockResolvedValueOnce(manualPayment({ status: 'CAPTURED' }));
-      await expect(service.submitTransfer('pay1', 'u1', dto())).rejects.toThrow('already been reviewed');
+      await expect(service.submitTransfer('pay1', 'u1', dto())).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'PAYMENT_ALREADY_REVIEWED' }),
+      });
 
       prisma.payment.findUnique.mockResolvedValueOnce(manualPayment());
       await expect(service.submitTransfer('pay1', 'u1', dto('nope'))).rejects.toThrow('Unknown transfer account');
 
       prisma.payment.findUnique.mockResolvedValueOnce(manualPayment());
       await expect(service.submitTransfer('pay1', 'u1', dto('off1'))).rejects.toThrow('Unknown transfer account');
-      expect(prisma.payment.update).not.toHaveBeenCalled();
+      expect(tx.payment.updateMany).not.toHaveBeenCalled();
     });
 
     it('needs a screenshot of the transfer before it can be reported', async () => {
@@ -519,14 +555,14 @@ describe('PaymentsService', () => {
       await expect(service.submitTransfer('pay1', 'u1', { accountId: 'acc1', payerPhone: '22244455' })).rejects.toMatchObject({
         response: expect.objectContaining({ error: 'PROOF_REQUIRED' }),
       });
-      expect(prisma.payment.update).not.toHaveBeenCalled();
+      expect(tx.payment.updateMany).not.toHaveBeenCalled();
     });
 
     it('takes a receipt only from the payer, for an unreviewed manual payment', async () => {
       prisma.payment.findUnique.mockResolvedValueOnce(manualPayment());
       const file = { buffer: Buffer.from([0xff, 0xd8, 0xff]), size: 3 };
       await expect(service.attachProof('pay1', 'u1', file)).resolves.toEqual({ proofId: 'up1' });
-      expect(uploads.saveProof).toHaveBeenCalledWith('pay1', file, 'u1');
+      expect(uploads.saveProof).toHaveBeenCalledWith('pay1', file, 'u1', expect.any(Function));
 
       prisma.payment.findUnique.mockResolvedValueOnce(null);
       await expect(service.attachProof('pay1', 'u1', file)).rejects.toBeInstanceOf(NotFoundException);
@@ -537,6 +573,46 @@ describe('PaymentsService', () => {
       prisma.payment.findUnique.mockResolvedValueOnce(manualPayment({ status: 'FAILED' }));
       await expect(service.attachProof('pay1', 'u1', file)).rejects.toThrow('already been reviewed');
       expect(uploads.saveProof).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a receipt once the order is no longer awaiting payment (paid from the wallet, cancelled)', async () => {
+      const file = { buffer: Buffer.from([0xff, 0xd8, 0xff]), size: 3 };
+      prisma.payment.findUnique.mockResolvedValueOnce(manualPayment({ order: { status: 'PAID' } }));
+      await expect(service.attachProof('pay1', 'u1', file)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'ORDER_NOT_AWAITING_PAYMENT' }),
+      });
+      prisma.payment.findUnique.mockResolvedValueOnce(manualPayment({ order: { status: 'CANCELLED' } }));
+      await expect(service.attachProof('pay1', 'u1', file)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'ORDER_NOT_AWAITING_PAYMENT' }),
+      });
+      expect(uploads.saveProof).not.toHaveBeenCalled();
+    });
+
+    it('re-checks the order under its lock inside the save: a wallet payment that landed first wins', async () => {
+      const file = { buffer: Buffer.from([0xff, 0xd8, 0xff]), size: 3 };
+      prisma.payment.findUnique.mockResolvedValueOnce(manualPayment({ orderId: 'ord1' }));
+      tx.order.findUnique = jest.fn().mockResolvedValue({ status: 'PAID' });
+      tx.payment.findUnique = jest.fn().mockResolvedValue({ status: 'INITIATED' });
+      uploads.saveProof.mockImplementationOnce(async (_id: string, _f: unknown, _u: string, guard: (t: unknown) => Promise<void>) => {
+        await guard(tx);
+        return { proofId: 'up1' };
+      });
+
+      await expect(service.attachProof('pay1', 'u1', file)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'ORDER_NOT_AWAITING_PAYMENT' }),
+      });
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'ord1');
+      expect(tx.$queryRawUnsafe.mock.invocationCallOrder[0]).toBeLessThan(tx.order.findUnique.mock.invocationCallOrder[0]);
+
+      // والدفعة التي رُوجعت أثناء ذلك لا تأخذ إيصالًا
+      prisma.payment.findUnique.mockResolvedValueOnce(manualPayment({ orderId: 'ord1' }));
+      tx.order.findUnique.mockResolvedValue({ status: 'PENDING_PAYMENT' });
+      tx.payment.findUnique.mockResolvedValue({ status: 'FAILED' });
+      uploads.saveProof.mockImplementationOnce(async (_id: string, _f: unknown, _u: string, guard: (t: unknown) => Promise<void>) => {
+        await guard(tx);
+        return { proofId: 'up1' };
+      });
+      await expect(service.attachProof('pay1', 'u1', file)).rejects.toThrow('already been reviewed');
     });
 
     it('lets staff open the receipt', async () => {
@@ -568,8 +644,52 @@ describe('PaymentsService', () => {
       const capture = jest.spyOn(service, 'markCaptured').mockResolvedValue({ alreadyCaptured: false });
 
       await expect(service.approveManual('pay1', 'admin1')).resolves.toEqual({ status: 'CAPTURED' });
-      expect(capture).toHaveBeenCalledWith('pay1', 'manual_pay1', expect.objectContaining({ transfer: { reference: 'TX1' }, review: expect.objectContaining({ decision: 'approved', by: 'admin1' }) }));
+      expect(capture).toHaveBeenCalledWith('pay1', 'manual_pay1', expect.any(Function));
+      // سجل المراجعة يُبنى تحت القفل من الدفعة كما هي الآن: بيانات تحويل وصلت للتو لا تضيع
+      const build = capture.mock.calls[0][2] as (current: unknown) => any;
+      expect(build({ transfer: { reference: 'TX-NEW' } })).toEqual({
+        transfer: { reference: 'TX-NEW' },
+        review: expect.objectContaining({ decision: 'approved', by: 'admin1' }),
+      });
+      expect(build(null)).toEqual({ review: expect.objectContaining({ decision: 'approved' }) });
       expect(audit.record).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'payments.manual.approve' }));
+    });
+
+    it('refuses (409 PAYMENT_ALREADY_REJECTED) to approve a transfer that was rejected, and audits nothing', async () => {
+      prisma.payment.findUnique.mockResolvedValue(manualPayment({ status: 'FAILED', failureCode: 'rejected_by_staff' }));
+      const capture = jest.spyOn(service, 'markCaptured');
+      await expect(service.approveManual('pay1', 'admin1')).rejects.toMatchObject({
+        status: 409, response: expect.objectContaining({ error: 'PAYMENT_ALREADY_REJECTED' }),
+      });
+      expect(capture).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
+    });
+
+    it('reports the real outcome when a rejection or another approval won the race under the lock', async () => {
+      const capture = jest.spyOn(service, 'markCaptured').mockResolvedValue({ alreadyCaptured: true });
+
+      // رُفض أثناء ذلك
+      prisma.payment.findUnique
+        .mockResolvedValueOnce(manualPayment({ status: 'AUTHORIZED' }))
+        .mockResolvedValueOnce({ status: 'FAILED', failureCode: 'rejected_by_staff' });
+      await expect(service.approveManual('pay1', 'admin1')).rejects.toMatchObject({
+        status: 409, response: expect.objectContaining({ error: 'PAYMENT_ALREADY_REJECTED' }),
+      });
+
+      // موافقة أخرى سبقت: النتيجة صحيحة، ولا سجل تدقيق ثانٍ
+      prisma.payment.findUnique
+        .mockResolvedValueOnce(manualPayment({ status: 'AUTHORIZED' }))
+        .mockResolvedValueOnce({ status: 'CAPTURED', failureCode: null });
+      await expect(service.approveManual('pay1', 'admin1')).resolves.toEqual({ status: 'CAPTURED' });
+
+      // نُحّي من قبل دفعةً مكررة
+      prisma.payment.findUnique
+        .mockResolvedValueOnce(manualPayment({ status: 'AUTHORIZED' }))
+        .mockResolvedValueOnce({ status: 'FAILED', failureCode: 'duplicate_payment' });
+      await expect(service.approveManual('pay1', 'admin1')).resolves.toEqual({ status: 'FAILED', error: 'DUPLICATE_PAYMENT' });
+
+      expect(capture).toHaveBeenCalledTimes(3);
+      expect(audit.record).not.toHaveBeenCalled();
     });
 
     it('approving a transfer for an order paid meanwhile sets it aside for a refund and closes the review', async () => {
@@ -580,11 +700,34 @@ describe('PaymentsService', () => {
       expect(audit.record).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'payments.manual.approve', after: { duplicate: true } }));
     });
 
-    it('will not approve before the customer reported the transfer', async () => {
+    it('will not approve before the customer reported the transfer or attached its receipt', async () => {
       prisma.payment.findUnique.mockResolvedValue(manualPayment({ status: 'INITIATED' }));
+      uploads.hasProof.mockResolvedValue(false);
       const capture = jest.spyOn(service, 'markCaptured');
       await expect(service.approveManual('pay1', 'admin1')).rejects.toThrow('submitted its reference');
       expect(capture).not.toHaveBeenCalled();
+    });
+
+    it('approves a transfer still INITIATED whose receipt is uploaded (no reference sent), through the same capture', async () => {
+      prisma.payment.findUnique.mockResolvedValue(manualPayment({ status: 'INITIATED' }));
+      uploads.hasProof.mockResolvedValue(true);
+      const capture = jest.spyOn(service, 'markCaptured').mockResolvedValue({ alreadyCaptured: false });
+
+      await expect(service.approveManual('pay1', 'admin1')).resolves.toEqual({ status: 'CAPTURED' });
+      expect(uploads.hasProof).toHaveBeenCalledWith('pay1');
+      const build = capture.mock.calls[0][2] as (current: unknown) => any;
+      expect(build(null)).toEqual({ review: expect.objectContaining({ decision: 'approved', by: 'admin1', withoutReference: true }) });
+    });
+
+    it('lists for staff the reported transfers and the INITIATED ones with a receipt, oldest first', async () => {
+      prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: 'pay1' }, { id: 'pay2' }]);
+      prisma.payment.findMany = jest.fn().mockResolvedValue([
+        { id: 'pay1', status: 'AUTHORIZED' },
+        { id: 'pay2', status: 'INITIATED' },
+      ]);
+      const rows = await service.listManualPending();
+      expect(prisma.payment.findMany.mock.calls[0][0].where).toEqual({ id: { in: ['pay1', 'pay2'] } });
+      expect(rows.map((r: any) => [r.id, r.awaitingReference])).toEqual([['pay1', false], ['pay2', true]]);
     });
 
     it('rejecting fails the payment with the reason, so the customer can pay again', async () => {
@@ -599,6 +742,7 @@ describe('PaymentsService', () => {
       const staffEvents = { transferReported: jest.fn(), transferReviewed: jest.fn() };
       const withStaff = new PaymentsService(prisma, gateways, outbox, metrics, audit, manual, uploads, wallet, staffEvents as any);
       prisma.payment.findUnique.mockResolvedValue(manualPayment({ orderId: 'ord1', amount: { toString: () => '1500' }, currency: 'MRU', order: { status: 'PENDING_PAYMENT', orderNumber: 'ORD-7' } }));
+      underLock();
       await withStaff.submitTransfer('pay1', 'u1', { accountId: 'acc1', payerPhone: '22244455' });
       expect(staffEvents.transferReported).toHaveBeenCalledWith({
         paymentId: 'pay1', orderId: 'ord1', orderNumber: 'ORD-7', amount: '1500', currency: 'MRU', method: 'Bankily',

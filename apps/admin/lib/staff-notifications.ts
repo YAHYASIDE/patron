@@ -47,6 +47,7 @@ export const NOTICE_TYPES: Record<string, string> = {
   'payment.pending': 'تحويل بانتظار المراجعة',
   'order.failed': 'طلب فشل تسليمه',
   'refund.pending': 'استرجاع بانتظار التنفيذ',
+  'refund.item_in_flight': 'استرجاع والبند عند المورّد',
   'support.message': 'رسالة دعم من زبون',
   'system.error': 'خطأ في الخادم',
   'bank.match': 'إشعار بنكي يطابق طلبًا',

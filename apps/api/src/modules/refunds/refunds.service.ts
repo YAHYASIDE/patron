@@ -142,7 +142,8 @@ export class RefundsService {
 
     // Wallet refunds settle internally; card refunds must reach the gateway
     // first, so a gateway failure never credits a balance we did not recover.
-    if (!byHand && !refund.toWallet && refund.payment?.gatewayRef) {
+    const viaGateway = !byHand && !refund.toWallet && !!refund.payment?.gatewayRef;
+    if (viaGateway && refund.payment?.gatewayRef) {
       const gateway = this.gateways.get(refund.payment.gateway);
       const result = await gateway.refund({
         gatewayRef: refund.payment.gatewayRef,
@@ -154,7 +155,7 @@ export class RefundsService {
       gatewayRef = result.gatewayRef;
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const settled = await this.prisma.$transaction(async (tx) => {
       // Rank 1: acquired before any order/payment/refund row is touched.
       await this.wallet.lockWallet(refund.order.userId, refund.currency, tx);
 
@@ -190,8 +191,15 @@ export class RefundsService {
 
       // أي رفض هنا يُرجع المعاملة كلها، ومعها تعليم الاسترجاع «منفّذًا»
       const completes = await this.completesRefund(tx, refund.orderId, new Prisma.Decimal(0), refund.order.total);
+      let inFlightAfterGateway = false;
       if (completes) {
-        assertNothingInFlight(current.items);
+        if (viaGateway) {
+          // البوابة أعادت المال فعلًا ولا رجعة فيه: التراجع هنا يترك مالًا مُعادًا وطلبًا «مدفوعًا»
+          // قابلًا للتسليم. نُسوّي الاسترجاع (deliver() يرفض الطلب المسترجَع) ونُنبّه المالك ليحسم البند مع المورّد
+          inFlightAfterGateway = current.items.some((i) => i.status === 'PROCESSING');
+        } else {
+          assertNothingInFlight(current.items);
+        }
         assertTransition(current.status, 'REFUNDED');
       }
 
@@ -267,8 +275,15 @@ export class RefundsService {
         },
       });
 
-      return tx.refund.findUniqueOrThrow({ where: { id: refundId } });
+      return { row: await tx.refund.findUniqueOrThrow({ where: { id: refundId } }), inFlightAfterGateway };
     });
+    // بند صار عند المورّد بعد أن أعادت البوابة المال: سُوّي الاسترجاع، ويُنبَّه المالك بعد الحفظ
+    if (settled.inFlightAfterGateway) {
+      await this.staffEvents?.refundedWithItemInFlight({
+        refundId: refund.id, orderId: refund.orderId, orderNumber: refund.order.orderNumber,
+      });
+    }
+    return settled.row;
   }
 
   async reject(refundId: string, processedById: string, reason: string) {
