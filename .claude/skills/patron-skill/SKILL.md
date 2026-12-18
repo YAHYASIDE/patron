@@ -123,6 +123,30 @@ second purchase. Test offer 999 proves the token without real stock.
 **Supplier automation (Dec 2026, owner's rules):**
 - A paid AUTO_PROVIDER item is bought after payment approval. Accepted-but-pending
   supplier orders are polled every minute (`JOBS.POLL_PENDING`).
+- **One open supplier order per item (P0-1, order 002, 19 Dec 2026):** before any send the engine
+  writes an intent row in `provider_calls` with `openOrder=true` in its own committed transaction,
+  under the ORDER lock, after re-reading the item (PROCESSING, same `attemptCount`, order paid).
+  The partial unique index `provider_calls_one_open_per_item` (migration
+  `20261219000000_supplier_open_order`) refuses a second open row at any supplier. Helpers in
+  `providers/supplier-order.ts` (`findOpenSupplierOrder`; older rows: last row `fulfil`+success =
+  open). While open: no other supplier (retry with another → 409 `SUPPLIER_ORDER_OPEN`), no
+  manual delivery (409 `SUPPLIER_ORDER_OPEN`), no stock delivery, no full refund (`ITEM_IN_FLIGHT`).
+  Closed by delivery, a definitive refusal (row `success=false`), «المورّد أكّد عدم التنفيذ»
+  (`closeSupplierOrder`), or the GamesDrop not-found rule below.
+- **Reconciler** (`ProviderEngine.dueForReconcile` + `pollItem`, run by poll-pending): an intent
+  with no answer (worker died / timeout) is looked up by the SAME key at the SAME supplier
+  (`lookupByKey`) after 5 min, never bought elsewhere. GamesDrop `ORDER_NOT_FOUND` releases the
+  order only after 3 consecutive answers AND 15 min since the intent (`notFoundFinalAfterMs`);
+  the key is not rotated and the row (`errorCode='order_not_found'`) leaves the daily spend.
+  Reloadly, Bulk Epin and FazerCards have no such window: they stay open until the supplier or staff settles them. A PROCESSING item claimed more than
+  10 min ago with no supplier row is failed (`claim_abandoned`). Every 30 checks without an
+  answer → URGENT `supplier.unresolved:<itemId>`.
+- **Late/duplicate supplier codes** (delivered after a manual/stock delivery, a second success,
+  or on a failed/refunded/closed order) are never given to the customer: stored encrypted in
+  `supplier_held_results` (in the backup), URGENT `supplier.duplicate_purchase:<item>:<ref>`
+  (order number, product, amounts, never codes), revealed only via
+  `POST /admin/orders/:id/items/:itemId/held-results/reveal` (`orders.fulfil_manual` +
+  `codes.manage`, audited by count). FazerCards/FoxReload `raw` carries no codes.
 - «أظهر وفعّل» (`activateAvailable`, owner-triggered): a supplier price above `providerCost`
   or above our price **raises our selling price** (never lowers it) to cost
   +10% after discount, and fixed MRU prices to the same floor. It sets
@@ -546,6 +570,9 @@ real frontend, or publish an Artifact preview — and say plainly which one it i
 
 ## 7. Debugging recipes (learned the hard way)
 
+- **409 `SUPPLIER_ORDER_OPEN` on manual delivery or retry:** the item has an open supplier
+  order (`provider_calls."openOrder"`). Wait for the reconciler, or if the supplier confirms it
+  did not execute, use «المورّد أكّد عدم التنفيذ» first. Do not clear the flag by hand in SQL.
 - **`health` returns 500 but server responds:** the DB/Redis connection
   dropped (usually a container recycle). The error *envelope* proves the API
   stack is alive. Restart Postgres/Redis, re-`migrate deploy`.

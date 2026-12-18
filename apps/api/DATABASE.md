@@ -41,7 +41,7 @@ npx prisma db seed
 
 3. **Provider failover via `ProductProvider.priority`** — a product can map to both FazerCards and FoxReload. The engine walks them by priority, skipping unhealthy providers. `@@unique([providerId, providerSku])` prevents mapping the same provider SKU twice.
 
-4. **`ProviderCall` logs every attempt**, not just failures — including `attemptNo` and `idempotencyKey`. Provider billing disputes are unwinnable without this. Secrets are redacted before persisting `requestBody`.
+4. **`ProviderCall` logs every attempt**, not just failures — including `attemptNo` and `idempotencyKey`. Provider billing disputes are unwinnable without this. Secrets are redacted before persisting `requestBody`. The row carrying `openOrder=true` is the item's one live supplier order (intent written before the send); the partial unique index `provider_calls_one_open_per_item` allows only one per item. `responseBody` never holds delivered codes. Supplier codes that arrive after the item was settled another way are kept encrypted in `supplier_held_results`, never attached to the order.
 
 5. **Wallet is a ledger, not a counter** — `WalletTransaction` records `balanceBefore`/`balanceAfter`, with a CHECK enforcing `balanceAfter = balanceBefore + amount`. `User.walletBalance` is a cached projection; the ledger is the truth. All wallet writes must run in a transaction with `SELECT ... FOR UPDATE` on the user row.
 
