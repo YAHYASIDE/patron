@@ -68,7 +68,8 @@ const dict: Dict = {
     'رصيد محفظتك غير كافٍ.': 'Le solde de votre portefeuille est insuffisant.',
     'انتهت مهلة الدفع لهذا الطلب. أنشئ طلبًا جديدًا.':
       'Le délai de paiement de cette commande est dépassé. Passez une nouvelle commande.',
-    'راجع المتجر هذا التحويل مسبقًا.': 'La boutique a déjà examiné ce virement.',
+    'راجع المتجر هذا التحويل مسبقًا. حدّث الصفحة لترى حالة طلبك.':
+      'La boutique a déjà examiné ce virement. Actualisez la page pour voir l’état de votre commande.',
     'هذا الطلب لم يعد بانتظار الدفع (دُفع أو أُلغي)، فلا حاجة لإرسال تحويل له. حدّث الصفحة لترى حالته.':
       'Cette commande n’attend plus de paiement (déjà payée ou annulée) : inutile d’envoyer un virement. Actualisez la page pour voir son état.',
     'أرفق صورة التحويل.': 'Joignez la capture du virement.',
@@ -216,7 +217,8 @@ const dict: Dict = {
     'رصيد محفظتك غير كافٍ.': 'Your wallet balance is too low.',
     'انتهت مهلة الدفع لهذا الطلب. أنشئ طلبًا جديدًا.':
       'The payment time for this order has run out. Please place a new order.',
-    'راجع المتجر هذا التحويل مسبقًا.': 'The shop has already reviewed this transfer.',
+    'راجع المتجر هذا التحويل مسبقًا. حدّث الصفحة لترى حالة طلبك.':
+      'The shop has already reviewed this transfer. Refresh the page to see your order status.',
     'هذا الطلب لم يعد بانتظار الدفع (دُفع أو أُلغي)، فلا حاجة لإرسال تحويل له. حدّث الصفحة لترى حالته.':
       'This order is no longer awaiting payment (already paid or cancelled), so no transfer is needed. Refresh the page to see its status.',
     'أرفق صورة التحويل.': 'Attach a picture of the transfer.',
