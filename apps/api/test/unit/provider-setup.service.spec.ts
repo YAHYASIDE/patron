@@ -44,6 +44,7 @@ describe('ProviderSetupService', () => {
       },
       auditLog: { create: jest.fn() },
       $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
+      $executeRaw: jest.fn().mockResolvedValue(1),
     };
     registry = {
       getAdapter: jest.fn().mockReturnValue(adapter),
@@ -255,6 +256,26 @@ describe('ProviderSetupService', () => {
     prisma.productProvider.count.mockResolvedValueOnce(0);
     await service.setAuto('link-1', false, 'owner');
     expect(prisma.product.update).toHaveBeenLastCalledWith({ where: { id: 'p1' }, data: { delivery: 'MANUAL' } });
+  });
+
+  it('re-enabling auto delivery clears the «charged above the cap» stop for that supplier only', async () => {
+    prisma.productProvider.findUnique.mockResolvedValue({ id: 'link-1', productId: 'p1', providerId: 'prov-1', provider: { isActive: true } });
+    await service.setAuto('link-1', true, 'owner');
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.$executeRaw.mock.calls[0].slice(1)).toEqual(['supplierCapStop', 'prov-1', 'p1', 'supplierCapStop']);
+    prisma.$executeRaw.mockClear();
+    await service.setAuto('link-1', false, 'owner');
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('links show why the engine stopped a link (charged above the cap)', async () => {
+    prisma.productProvider.findMany.mockResolvedValueOnce([{
+      id: 'l1', productId: 'p1', providerSku: 'topups:a:b', providerCost: '8', isActive: false,
+      product: { id: 'p1', nameAr: 'ببجي', sku: 'PUBG-60', sellPrice: '10', currency: 'USD', delivery: 'MANUAL',
+        metadata: { supplierCapStop: { 'prov-1': { at: '2026-12-18T10:00:00Z', orderNumber: 'PTN-1', unitPrice: 9.5, cap: 8 }, other: { cap: 1 } } } },
+    }]);
+    const [l] = await service.links('prov-1');
+    expect(l.capStop).toEqual({ at: '2026-12-18T10:00:00Z', orderNumber: 'PTN-1', unitPrice: 9.5, cap: 8 });
   });
 
   it('auto delivery cannot be switched on while the supplier is off', async () => {

@@ -125,14 +125,16 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
   // ─────────────── السعر (قراءة فقط) ───────────────
 
   /**
-   * سعر القطعة الآن من GET /offers (price_usd = سعر حسابنا النهائي). لا يُستعمل /quote هنا لأنه يتطلب
-   * بيانات المستلم. نهائي فقط: العرض غير موجود (404 أو غائب من القائمة) أو بلا سعر (نفد)، أو ربط لا يصلح.
-   * 503 «تعذّر الاستكشاف مؤقتًا» وغيره لا يثبت شيئًا.
+   * سعر القطعة الآن، قراءة فقط. البطاقات والمفاتيح: POST /quote (المصدر نفسه الذي يُفحص به السعر قبل الشراء،
+   * لا يخصم ولا يحجز). الشحن المباشر: /quote يتطلب رقم اللاعب الذي لا نعرفه هنا، فيُقرأ price_usd من
+   * GET /offers (سعر حسابنا النهائي حسب الوثائق)؛ والحدّان يُفحصان على /quote عند الشراء على كل حال.
+   * نهائي فقط: العرض غير موجود أو نفد، أو ربط لا يصلح. 503 وغيره لا يثبت شيئًا.
    */
   async quote(providerSku: string, creds: ProviderCredentials, quantity = 1): Promise<SupplierQuote> {
     const sku = parseBulkEpinSku(providerSku);
     if (!sku) return { ok: false, reason: 'mapping' };
     if (!qtyFits(sku.kind, quantity)) return { ok: false, reason: 'mapping' };
+    if (sku.kind !== 'topups') return this.quoteByQuote(sku, creds, quantity);
     let res: OffersRes;
     try {
       res = await this.offers(creds, sku.kind, sku.productId);
@@ -148,6 +150,26 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
     const price = Number(offer.price_usd);
     if (!Number.isFinite(price) || price <= 0) return { ok: false, reason: 'out_of_stock' };
     return { ok: true, cost: price, currency: 'USD' };
+  }
+
+  private async quoteByQuote(sku: BulkEpinSku, creds: ProviderCredentials, quantity: number): Promise<SupplierQuote> {
+    let res: BeQuote;
+    try {
+      res = await this.post<BeQuote>(creds, '/quote', {
+        kind: sku.kind,
+        product_key: sku.productId,
+        quantity,
+        params: sku.kind === 'giftcards' ? { category_id: sku.productId, card_id: sku.offerId } : { game_id: sku.productId, key_id: sku.offerId },
+      });
+    } catch (err) {
+      const e = err as ProviderHttpError;
+      if (e?.status === 404) return { ok: false, reason: 'not_found' };
+      if (e?.status === 422) return { ok: false, reason: 'mapping' };
+      return { ok: false, reason: /timed out/i.test(e?.message ?? '') ? 'timeout' : 'error' };
+    }
+    const unit = Number(res?.quote?.unit_price_usd);
+    if (!res || res.ok === false || !Number.isFinite(unit) || unit <= 0) return { ok: false, reason: 'error' };
+    return { ok: true, cost: unit, currency: 'USD' };
   }
 
   // ─────────────── الشراء ───────────────
@@ -239,6 +261,7 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
     if (unitPrice !== undefined && this.aboveCap(unitPrice, req)) {
       // السعر ارتفع بين /quote و/orders: الطلب قائم ولا إلغاء موثّق، فيُسلَّم ويُعلَّم للمالك
       raw.priceAboveCap = true;
+      raw.cap = Math.min(...[req.maxUnitCost, req.saleCeiling].filter((n): n is number => typeof n === 'number' && n > 0));
       this.logger.warn(`bulkepin order ${String(order.id)} charged ${unitPrice} per unit, above the cap for ${req.reference}`);
     }
     return this.toOutcome(order, sku.kind, raw);
@@ -322,7 +345,15 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
     } catch (err) {
       return this.lookupFailed(ref, err);
     }
-    return { status: 'PENDING', providerRef: ref, raw: { order_id: ref, note: 'no Bulk Epin order with this key in recent history' } };
+    return {
+      status: 'PENDING',
+      providerRef: ref,
+      raw: {
+        order_id: ref,
+        note: 'no Bulk Epin order with this key in recent history',
+        needsStaff: 'انقطع الاتصال أثناء طلب شراء من Bulk Epin ولم نجد الطلب في سجلّهم. راجع لوحة Bulk Epin: إن لم يُنفَّذ فاضغط «المورّد أكّد عدم التنفيذ»، وإن نُفّذ فسلّم الزبون يدويًا.',
+      },
+    };
   }
 
   /** حالة طلب Bulk Epin ← نتيجة. الرموز تذهب إلى النتائج المشفّرة فقط، لا إلى raw (provider_calls). */
@@ -342,11 +373,21 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
             raw,
           };
         }
-        const codes = Array.isArray(order.codes) ? order.codes.filter((c): c is string => typeof c === 'string' && c.trim() !== '') : [];
+        const items = Array.isArray(order.codes) ? order.codes.map(codeItem).filter((r) => r.length > 0) : [];
         const qty = Number(order.quantity) > 0 ? Number(order.quantity) : 1;
-        // بطاقة أو مفتاح بلا رموز كاملة: لا تسليم، يبقى للمتابعة والموظف
-        if (codes.length < qty) return { status: 'PENDING', providerRef: ref, raw: { ...raw, note: `completed with ${codes.length}/${qty} codes` } };
-        const results: DeliveredResult[] = codes.map((value) => ({ resultType: 'code', value: value.trim() }));
+        // بطاقة أو مفتاح بلا رموز كاملة: لا تسليم، ويُنبَّه الموظف مرة واحدة (needsStaff يقرؤه المحرّك)
+        if (items.length < qty) {
+          return {
+            status: 'PENDING',
+            providerRef: ref,
+            raw: {
+              ...raw,
+              note: `completed with ${items.length}/${qty} codes`,
+              needsStaff: `أكمل Bulk Epin الطلب ${ref} لكنه أرسل ${items.length} من ${qty} رموز. راجع الطلب في لوحة Bulk Epin وسلّم الزبون يدويًا.`,
+            },
+          };
+        }
+        const results: DeliveredResult[] = items.flat();
         return { status: 'DELIVERED', providerRef: ref, results, raw };
       }
       case 'failed':
@@ -542,6 +583,28 @@ function pick(inputs: Record<string, string>, keys: string[]) {
     if (v) return k === 'username' ? v.replace(/^@+/, '') : v;
   }
   return undefined;
+}
+
+/** حقول الرمز في عنصر كائن (شكل codes غير موثّق إلا كنصوص): رمز/PIN/مفتاح ← code، رقم البطاقة/التسلسلي ← serial. */
+const CODE_FIELDS = ['code', 'key', 'pin', 'activation_code', 'redeem_code', 'password'];
+const SERIAL_FIELDS = ['serial', 'serial_number', 'card_number', 'number'];
+
+/** عنصر واحد من codes ← نتائجه (عنصر = قطعة واحدة). فارغ = لا رمز فيه. */
+function codeItem(c: unknown): DeliveredResult[] {
+  if (typeof c === 'string') return c.trim() ? [{ resultType: 'code', value: c.trim() }] : [];
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return [];
+  const o = c as Obj;
+  const out: DeliveredResult[] = [];
+  for (const k of SERIAL_FIELDS) {
+    const v = text(o[k]);
+    if (v) out.push({ resultType: 'serial', value: v });
+  }
+  for (const k of CODE_FIELDS) {
+    const v = text(o[k]);
+    if (v) out.push({ resultType: 'code', value: v });
+  }
+  // رقم تسلسلي وحده بلا رمز لا يُعدّ قطعة مسلَّمة
+  return out.some((r) => r.resultType === 'code') ? out : [];
 }
 
 /** رمز الخطأ عند Bulk Epin (`code`، حروف صغيرة)، إن كان رمزًا قصيرًا آمنًا. */

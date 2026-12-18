@@ -51,6 +51,14 @@ export interface FulfilRequest {
   saleCeiling?: number;
 }
 
+/**
+ * حقول اختيارية في `raw` يقرؤها المحرّك من أي مورّد:
+ * - `unitPrice`: ما خصمه المورّد فعلًا في القطعة (لحساب صرف اليوم).
+ * - `priceAboveCap: true`: خُصم أكثر من الحد بعد قبول الطلب (السعر ارتفع بين التسعير والشراء). يُسلَّم
+ *   الطلب، ثم يوقف المحرّك ربط هذا المنتج بالمورّد وينبّه المالك تنبيهًا عاجلًا.
+ * - `needsStaff`: نص عربي لحالة عالقة تحتاج موظفًا (اكتمل بلا رموز، أو لم يُعثر على طلب غير مؤكد)؛ ينبّه
+ *   المحرّك مرة واحدة لكل بند.
+ */
 export type FulfilOutcome =
   | { status: 'DELIVERED'; providerRef: string; results: DeliveredResult[]; raw: unknown }
   /** Accepted but not yet complete — the engine will poll or await a webhook. */

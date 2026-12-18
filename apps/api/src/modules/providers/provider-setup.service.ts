@@ -19,6 +19,7 @@ import { BULKEPIN_BASE_URL } from './adapters/bulkepin.adapter';
 import { rememberUnlinked } from './reloadly-giftcards.service';
 import { currencyStepsOf, usdRatesOf } from './price-context';
 import { priceLockOf } from './price-follow';
+import { CAP_STOP_KEY } from './provider-engine.service';
 
 const DEFAULTS: Record<string, { name: string; baseUrl: string }> = {
   gamesdrop: { name: 'GamesDrop', baseUrl: 'https://partner.gamesdrop.io' },
@@ -40,6 +41,17 @@ export function withoutAutoFrozen(metadata: Prisma.JsonValue | null | undefined)
   delete rest.lockedStop;
   delete rest.priceJumpStop;
   return rest as Prisma.InputJsonValue;
+}
+
+/** علامة إيقاف الربط بسبب خصم فوق الحد لهذا المورّد، أو null. */
+export function capStopOf(metadata: Prisma.JsonValue | null | undefined, providerId: string) {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  const all = (metadata as Record<string, unknown>)[CAP_STOP_KEY];
+  const mark = all && typeof all === 'object' && !Array.isArray(all) ? (all as Record<string, unknown>)[providerId] : null;
+  if (!mark || typeof mark !== 'object' || Array.isArray(mark)) return null;
+  const m = mark as Record<string, unknown>;
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  return { at: typeof m.at === 'string' ? m.at : null, orderNumber: typeof m.orderNumber === 'string' ? m.orderNumber : null, unitPrice: n(m.unitPrice), cap: n(m.cap) };
 }
 
 export type ConnectionProblem = {
@@ -546,6 +558,8 @@ export class ProviderSetupService {
         autoDelivery: r.isActive && r.product.delivery === DeliveryMode.AUTO_PROVIDER,
         /** شارة «سعر مجمّد»: الفحص اليومي لا يغيّر سعر بيعه. */
         priceLocked: !!priceLockOf(r.product.metadata),
+        /** أوقفه المحرّك لأن المورّد خصم أكثر من الحد (يزول بإعادة تفعيل التسليم التلقائي). */
+        capStop: capStopOf(r.product.metadata, providerId),
       };
     });
   }
@@ -606,6 +620,12 @@ export class ProviderSetupService {
     }
     await this.prisma.$transaction(async (tx) => {
       await tx.productProvider.update({ where: { id: linkId }, data: { isActive: enabled } });
+      // المالك راجع السعر وأعاد التفعيل: تزول علامة «خُصم أكثر من الحد» لهذا المورّد
+      if (enabled) {
+        await tx.$executeRaw`
+          UPDATE products SET metadata = metadata #- ARRAY[${CAP_STOP_KEY}::text, ${row.providerId}::text], "updatedAt" = now()
+          WHERE id = ${row.productId}::uuid AND metadata ? ${CAP_STOP_KEY}::text`;
+      }
       const otherActive = await tx.productProvider.count({ where: { productId: row.productId, isActive: true } });
       await tx.product.update({
         where: { id: row.productId },

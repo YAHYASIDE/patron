@@ -125,7 +125,23 @@ describe('BulkEpinAdapter', () => {
       'POST /orders': [resp({ ok: true, duplicate: false, order: order({ kind: 'gamekeys', product_key: 'g1', quantity: 2, codes: ['ONLY-ONE'] }) }, 201)],
     });
     const out = await adapter.fulfil(req({ providerSku: 'gamekeys:g1:k1', quantity: 2, maxUnitCost: 6 }), creds);
-    expect(out).toMatchObject({ status: 'PENDING', providerRef: 'ord_1' });
+    expect(out).toMatchObject({ status: 'PENDING', providerRef: 'ord_1', raw: { needsStaff: expect.stringContaining('1 من 2') } });
+  });
+
+  it('accepts codes sent as objects (code/pin -> code, serial/card number -> serial)', async () => {
+    mockApi({
+      'POST /quote': [resp(quoteRes(5, { quantity: 2 }))],
+      'POST /orders': [resp({ ok: true, duplicate: false, order: order({
+        kind: 'giftcards', product_key: 'g', quantity: 2,
+        codes: [{ card_number: '4000-1', pin: '1234' }, { code: 'KEY-2' }, { serial: 'ONLY-SERIAL' }],
+      }) }, 201)],
+    });
+    const out = await adapter.fulfil(req({ providerSku: 'giftcards:g:c', quantity: 2, maxUnitCost: 6 }), creds);
+    expect(out).toMatchObject({
+      status: 'DELIVERED',
+      results: [{ resultType: 'serial', value: '4000-1' }, { resultType: 'code', value: '1234' }, { resultType: 'code', value: 'KEY-2' }],
+    });
+    expect(JSON.stringify((out as { raw: unknown }).raw)).not.toMatch(/1234|KEY-2/);
   });
 
   it('pending order is polled by its id until completed', async () => {
@@ -218,7 +234,7 @@ describe('BulkEpinAdapter', () => {
       'POST /quote': [resp(quoteRes(0.9))],
       'POST /orders': [resp({ ok: true, duplicate: false, order: order({ total_usd: 1.5 }) }, 201)],
     });
-    expect(await adapter.fulfil(req(), creds)).toMatchObject({ status: 'DELIVERED', raw: { unitPrice: 1.5, priceAboveCap: true } });
+    expect(await adapter.fulfil(req({ saleCeiling: 1.2 }), creds)).toMatchObject({ status: 'DELIVERED', raw: { unitPrice: 1.5, priceAboveCap: true, cap: 1 } });
   });
 
   it('lookupByKey finds our order by its title without buying, else stays unconfirmed', async () => {
@@ -231,7 +247,9 @@ describe('BulkEpinAdapter', () => {
     expect(calls(fn, 'POST /quote')).toHaveLength(0);
 
     mockApi({ 'GET /orders': [resp({ ok: true, orders: [order({ id: 'other', title: 'Patron zzz' })] })] });
-    expect(await adapter.lookupByKey(KEY, creds)).toMatchObject({ status: 'PENDING', providerRef: `unconfirmed:${KEY}` });
+    expect(await adapter.lookupByKey(KEY, creds)).toMatchObject({
+      status: 'PENDING', providerRef: `unconfirmed:${KEY}`, raw: { needsStaff: expect.stringContaining('لم نجد الطلب') },
+    });
     mockApi({ 'GET /orders': [resp({ ok: false }, 500)] });
     expect(await adapter.checkStatus(`unconfirmed:${KEY}`, creds)).toMatchObject({ status: 'PENDING', providerRef: `unconfirmed:${KEY}` });
   });
@@ -260,6 +278,17 @@ describe('BulkEpinAdapter', () => {
     expect(await adapter.quote('topups:pubg_global:uc60', creds)).toEqual({ ok: false, reason: 'error' });
     mockApi({ 'GET /offers': [Object.assign(new Error('aborted'), { name: 'AbortError' })] });
     expect(await adapter.quote('topups:pubg_global:uc60', creds)).toEqual({ ok: false, reason: 'timeout' });
+  });
+
+  it('gift card / key quote uses POST /quote (the purchase price source), read-only', async () => {
+    const fn = mockApi({ 'POST /quote': [resp(quoteRes(9.4, { quantity: 2 }))] });
+    expect(await adapter.quote('giftcards:itunes_us:c10', creds, 2)).toEqual({ ok: true, cost: 9.4, currency: 'USD' });
+    expect(bodies(fn, 'POST /quote')[0]).toEqual({ kind: 'giftcards', product_key: 'itunes_us', quantity: 2, params: { category_id: 'itunes_us', card_id: 'c10' } });
+    expect(calls(fn, 'POST /orders')).toHaveLength(0);
+    mockApi({ 'POST /quote': [resp({ ok: false, code: 'not_found' }, 404)] });
+    expect(await adapter.quote('gamekeys:g:k', creds)).toEqual({ ok: false, reason: 'not_found' });
+    mockApi({ 'POST /quote': [resp({ ok: false, code: 'service_unavailable' }, 503)] });
+    expect(await adapter.quote('gamekeys:g:k', creds)).toEqual({ ok: false, reason: 'error' });
   });
 
   it('catalog search pages products and maps player-id requirements', async () => {

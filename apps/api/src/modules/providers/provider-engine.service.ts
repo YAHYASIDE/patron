@@ -14,6 +14,7 @@ import { ComparedQuote, LiveQuoteService } from './live-quote.service';
 import { TrialModeService } from '../catalog/trial-mode.service';
 import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
+import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
 const OPEN_PAID_STATUSES: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
@@ -32,6 +33,12 @@ const trialOpened = (item: object) => {
   const product = (item as { product?: { isActive: boolean; metadata: unknown } | null }).product;
   return !!product && !product.isActive && trialOpens(product.metadata);
 };
+
+/** رموز رفض تعني أن المفتاح أو المحفظة عند المورّد لا تعمل: يُعلَّم المورّد متعثّرًا ويُنبَّه المالك. */
+const ACCOUNT_REFUSALS = new Set(['unauthorized', 'invalid_token', 'wallet_blocked', 'forbidden', 'http_401', 'http_403']);
+
+/** مفتاح علامة إيقاف الربط في metadata المنتج: { <providerId>: { at, orderNumber, unitPrice, cap } }. */
+export const CAP_STOP_KEY = 'supplierCapStop';
 
 /** هامش يبقى بين ما دفعه الزبون في القطعة وما يُدفع للمورّد (سنت بعملة الأساس). */
 const SALE_MARGIN = new Prisma.Decimal('0.01');
@@ -76,6 +83,7 @@ export class ProviderEngine {
     @Optional() private liveQuotes?: LiveQuoteService,
     // وضع التجربة يُظهر ما حجبه رصيد المورّد، فيُفحص الرصيد قبل كل شراء ما دام مفعّلًا
     @Optional() private trial?: TrialModeService,
+    @Optional() private staff?: StaffNotificationsService,
   ) {}
 
   /**
@@ -197,7 +205,7 @@ export class ProviderEngine {
 
       lastError = `${outcome.errorCode}: ${outcome.errorMessage}`;
       previousProviderCode = code;
-      await this.noteProviderFailure(candidate.providerId, outcome);
+      await this.noteProviderFailure(candidate.providerId, outcome, code);
 
       // A definitive rejection will not change on the next provider either.
       if (!outcome.retryable) break;
@@ -246,6 +254,7 @@ export class ProviderEngine {
       await this.recordCall(item.id, providerId, null, { ref: String(ref) }, outcome, 0, item.attemptCount, 'status');
       return this.fail(item.id, outcome.errorCode, outcome.errorMessage);
     }
+    await this.attention(item.id, providerId, outcome);
     return { status: 'PROCESSING' };
   }
 
@@ -271,6 +280,7 @@ export class ProviderEngine {
     const noNews = outcome.status === 'PENDING'
       && (outcome.providerRef.startsWith(UNCONFIRMED_REF_PREFIX) || (byKey && outcome.providerRef.endsWith(idempotencyKey)));
     if (noNews) {
+      await this.attention(item.id, providerId, outcome);
       return { status: 'PROCESSING' };
     }
     await this.recordSubmit(item, providerId, idempotencyKey, link, outcome);
@@ -417,6 +427,9 @@ export class ProviderEngine {
 
   /** نتيجة قبلها المورّد: تسليم، أو «قيد المعالجة» حتى يحسمها الاستعلام الدوري. */
   private async apply(itemId: string, providerId: string, outcome: Exclude<FulfilOutcome, { status: 'FAILED' }>): Promise<FulfilmentResult> {
+    const raw = outcome.raw && typeof outcome.raw === 'object' ? (outcome.raw as Record<string, unknown>) : null;
+    if (raw?.priceAboveCap === true) await this.stopAboveCap(itemId, providerId, raw);
+    await this.attention(itemId, providerId, outcome);
     if (outcome.status === 'DELIVERED') {
       await this.deliver(itemId, providerId, outcome);
       this.metrics.fulfilmentAttempts.inc({ result: 'delivered' });
@@ -625,12 +638,111 @@ export class ProviderEngine {
   }
 
   /** Transport-level failures mark the provider unhealthy for the health job. */
-  private async noteProviderFailure(providerId: string, outcome: FulfilOutcome) {
+  private async noteProviderFailure(providerId: string, outcome: FulfilOutcome, code = '') {
     if (outcome.status !== 'FAILED') return;
     if (outcome.errorCode === 'transport_error' || outcome.errorCode.startsWith('http_5')) {
       await this.prisma.provider.update({ where: { id: providerId }, data: { isHealthy: false } });
     }
+    // مفتاح مرفوض أو محفظة موقوفة: كل شراء تالٍ سيُرفض، فلا يُرشَّح المورّد حتى يُصلح المالك الربط
+    if (ACCOUNT_REFUSALS.has(outcome.errorCode)) {
+      await this.prisma.provider.update({ where: { id: providerId }, data: { isHealthy: false } });
+      const blocked = outcome.errorCode === 'wallet_blocked' || outcome.errorCode === 'forbidden' || outcome.errorCode === 'http_403';
+      await this.staff?.notify({
+        type: 'supplier.account',
+        priority: 'URGENT',
+        title: `المورّد ${code || 'غير معروف'} يرفض طلبات الشراء`,
+        body: blocked
+          ? 'المورّد رفض الشراء لأن المحفظة أو الحساب عنده موقوف. أوقفنا الشراء منه حتى تراجع حسابك عنده ثم تفتح صفحته في «المورّدون».'
+          : 'المورّد رفض مفتاح الربط. أوقفنا الشراء منه حتى تضع مفتاحًا جديدًا من «المورّدون» ← «تغيير المفتاح».',
+        link: `/suppliers/${providerId}`,
+        dedupeKey: `supplier.account:${providerId}`,
+        entityType: 'Provider',
+        entityId: providerId,
+        data: { errorCode: outcome.errorCode },
+      });
+    }
   }
+
+  /**
+   * خصم المورّد أكثر من الحد بعد قبول الطلب (raw.priceAboveCap): يُطفأ ربط هذا المنتج بهذا المورّد (ويصبح
+   * التسليم يدويًا إن لم يبقَ ربط آخر)، ويُكتب السبب في metadata المنتج ليراه المالك، وتنبيه عاجل واحد لكل
+   * منتج في اليوم. لا يرمي: الطلب نفسه سُلّم أو ينتظر، وهذا حماية للطلبات التالية فقط.
+   */
+  private async stopAboveCap(itemId: string, providerId: string, raw: Record<string, unknown>) {
+    try {
+      const item = await this.prisma.orderItem.findUniqueOrThrow({
+        where: { id: itemId },
+        select: { productId: true, productNameAr: true, order: { select: { orderNumber: true, id: true } } },
+      });
+      const link = await this.prisma.productProvider.findFirst({ where: { productId: item.productId, providerId } });
+      const unitPrice = typeof raw.unitPrice === 'number' ? raw.unitPrice : null;
+      const cap = typeof raw.cap === 'number' ? raw.cap : link ? purchaseCapOfLink(link.providerCost) : null;
+      const at = new Date().toISOString();
+      await this.prisma.$transaction(async (tx) => {
+        await tx.productProvider.updateMany({ where: { productId: item.productId, providerId }, data: { isActive: false } });
+        const otherActive = await tx.productProvider.count({ where: { productId: item.productId, isActive: true } });
+        if (otherActive === 0) {
+          await tx.product.updateMany({ where: { id: item.productId, delivery: 'AUTO_PROVIDER' }, data: { delivery: 'MANUAL' } });
+        }
+        const mark = JSON.stringify({ at, orderNumber: item.order.orderNumber, unitPrice, cap });
+        await tx.$executeRaw`
+          UPDATE products SET metadata = COALESCE(metadata, '{}'::jsonb)
+            || jsonb_build_object(${CAP_STOP_KEY}::text,
+              COALESCE(metadata->(${CAP_STOP_KEY}::text), '{}'::jsonb) || jsonb_build_object(${providerId}::text, ${mark}::jsonb)),
+            "updatedAt" = now()
+          WHERE id = ${item.productId}::uuid`;
+        await tx.auditLog.create({
+          data: {
+            userId: null, action: 'providers.link_stopped_above_cap', entityType: 'ProductProvider', entityId: link?.id ?? item.productId,
+            after: { providerId, productId: item.productId, orderNumber: item.order.orderNumber, unitPrice, cap } as Prisma.InputJsonValue,
+          },
+        });
+      });
+      this.logger.warn(`link ${item.productId}/${providerId} stopped: charged ${unitPrice} above cap ${cap} on ${item.order.orderNumber}`);
+      await this.staff?.notify({
+        type: 'supplier.cap_breach',
+        priority: 'URGENT',
+        title: `خصم المورّد أكثر من الحد في الطلب ${item.order.orderNumber}`,
+        body: `ارتفع سعر المورّد بين التسعير والشراء: خُصم ${unitPrice ?? 'غير معروف'} دولار للقطعة من «${item.productNameAr}» والحد ${cap ?? 'غير معروف'} دولار. سُلّم الطلب، وأوقفنا ربط هذا المنتج بالمورّد حتى تراجع السعر وتعيد تفعيل التسليم التلقائي.`,
+        link: `/suppliers/${providerId}`,
+        dedupeKey: `supplier.cap_breach:${item.productId}:${at.slice(0, 10)}`,
+        entityType: 'Product',
+        entityId: item.productId,
+        data: { orderId: item.order.id, providerId, unitPrice, cap },
+      });
+    } catch (err) {
+      this.logger.error(`could not stop link after a price above cap on item ${itemId}: ${(err as Error).message}`);
+    }
+  }
+
+  /** حالة عالقة يطلب فيها المورّد موظفًا (raw.needsStaff): تنبيه واحد لكل بند، لا في كل دورة استعلام. */
+  private async attention(itemId: string, providerId: string, outcome: FulfilOutcome) {
+    const text = (outcome.raw as { needsStaff?: unknown } | null)?.needsStaff;
+    if (outcome.status !== 'PENDING' || typeof text !== 'string' || !text || !this.staff) return;
+    const dedupeKey = `supplier.stuck:${itemId}`;
+    try {
+      const seen = await this.prisma.staffNotification.findUnique({ where: { dedupeKey }, select: { id: true } });
+      if (seen) return;
+      const item = await this.prisma.orderItem.findUnique({ where: { id: itemId }, select: { orderId: true, order: { select: { orderNumber: true } } } });
+      await this.staff.notify({
+        type: 'supplier.stuck',
+        priority: 'HIGH',
+        title: `طلب عالق عند المورّد${item?.order?.orderNumber ? ` (${item.order.orderNumber})` : ''}`,
+        body: text.slice(0, 500),
+        link: item ? `/orders/${item.orderId}` : `/suppliers/${providerId}`,
+        dedupeKey,
+        entityType: 'OrderItem',
+        entityId: itemId,
+      });
+    } catch (err) {
+      this.logger.warn(`stuck notice for item ${itemId} not raised: ${(err as Error).message}`);
+    }
+  }
+}
+
+/** الحد المتفق عليه للربط بالدولار (providerCost)، رقمًا للتنبيه. */
+function purchaseCapOfLink(providerCost: Prisma.Decimal.Value): number {
+  return new Prisma.Decimal(providerCost).toNumber();
 }
 
 /** providers.extraConfig.dailyLimit, when the owner set one. */
