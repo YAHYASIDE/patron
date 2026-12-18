@@ -1,5 +1,8 @@
 import { MaintenanceProcessor } from '../../src/modules/queues/processors/maintenance.processor';
 import { JOBS } from '../../src/modules/queues/queue.constants';
+import {
+  SUPPLIER_QUEUE, SUPPLIER_SCHEDULE, SupplierCatalogProcessor, moveSupplierSchedules,
+} from '../../src/modules/queues/processors/supplier-catalog.processor';
 
 describe('MaintenanceProcessor', () => {
   let quotes: any;
@@ -10,8 +13,6 @@ describe('MaintenanceProcessor', () => {
   let idempotency: any;
   let rollup: any;
   let retention: any;
-  let priceWatch: any;
-  let steamKeys: any;
   let processor: MaintenanceProcessor;
 
   const job = (name: string): any => ({ name, data: {}, id: '1', attemptsMade: 0 });
@@ -31,11 +32,7 @@ describe('MaintenanceProcessor', () => {
       runAll: jest.fn().mockResolvedValue({ purged: 9 }),
       tableSizes: jest.fn().mockResolvedValue([]),
     };
-    priceWatch = { run: jest.fn().mockResolvedValue({ checked: 5, frozen: 1 }) };
-    steamKeys = { run: jest.fn().mockResolvedValue({ created: 3 }) };
-    processor = new MaintenanceProcessor(
-      quotes, orders, fx, providers, wallet, idempotency, rollup, retention, priceWatch, steamKeys,
-    );
+    processor = new MaintenanceProcessor(quotes, orders, fx, providers, wallet, idempotency, rollup, retention);
   });
 
   it('expires stale quotes', async () => {
@@ -122,14 +119,9 @@ describe('MaintenanceProcessor', () => {
     });
   });
 
-  it('runs the daily supplier price watch as a scheduled run', async () => {
-    expect(await processor.process(job(JOBS.PRICE_WATCH))).toEqual({ checked: 5, frozen: 1 });
-    expect(priceWatch.run).toHaveBeenCalledWith('schedule');
-  });
-
-  it('runs the daily bulk catalog (Steam keys, other-country cards): price check from the catalog, then new ones', async () => {
-    expect(await processor.process(job(JOBS.BULK_CATALOG))).toEqual({ created: 3 });
-    expect(steamKeys.run).toHaveBeenCalledWith('schedule');
+  it('a supplier job left over from the old schedule is skipped here: it runs in its own queue', async () => {
+    expect(await processor.process(job(JOBS.PRICE_WATCH))).toEqual({ skipped: 'moved' });
+    expect(await processor.process(job(JOBS.BULK_CATALOG))).toEqual({ skipped: 'moved' });
   });
 
   it('throws on an unknown maintenance job so BullMQ retries/parks it', async () => {
@@ -139,5 +131,52 @@ describe('MaintenanceProcessor', () => {
   it('propagates a handler error to BullMQ rather than swallowing it', async () => {
     quotes.expireStale.mockRejectedValue(new Error('db timeout'));
     await expect(processor.process(job(JOBS.EXPIRE_QUOTES))).rejects.toThrow('db timeout');
+  });
+});
+
+describe('SupplierCatalogProcessor (طابور مهام المورّد الطويلة)', () => {
+  const job = (name: string): any => ({ name, data: {}, id: '1', attemptsMade: 0 });
+  let priceWatch: any;
+  let bulk: any;
+  let processor: SupplierCatalogProcessor;
+
+  beforeEach(() => {
+    priceWatch = { run: jest.fn().mockResolvedValue({ checked: 5, frozen: 1 }) };
+    bulk = { run: jest.fn().mockResolvedValue({ created: 3 }) };
+    processor = new SupplierCatalogProcessor(priceWatch, bulk);
+  });
+
+  it('runs the daily supplier price watch as a scheduled run', async () => {
+    expect(await processor.process(job(JOBS.PRICE_WATCH))).toEqual({ checked: 5, frozen: 1 });
+    expect(priceWatch.run).toHaveBeenCalledWith('schedule');
+  });
+
+  it('runs the daily bulk catalog (Steam keys, other-country cards): price check from the catalog, then new ones', async () => {
+    expect(await processor.process(job(JOBS.BULK_CATALOG))).toEqual({ created: 3 });
+    expect(bulk.run).toHaveBeenCalledWith('schedule');
+  });
+
+  it('throws on a job that is not its own', () => {
+    expect(() => processor.process(job(JOBS.EXPIRE_QUOTES))).toThrow(`Unknown supplier job "${JOBS.EXPIRE_QUOTES}"`);
+  });
+
+  it('runs one job at a time, in its own queue, with a lock long enough for a catalog read', () => {
+    expect(Reflect.getMetadata('bullmq:processor_metadata', SupplierCatalogProcessor)).toEqual({ name: SUPPLIER_QUEUE });
+    expect(Reflect.getMetadata('bullmq:worker_metadata', SupplierCatalogProcessor)).toEqual({ concurrency: 1, lockDuration: 300_000 });
+  });
+
+  it('moves the old maintenance schedules to the supplier queue, keeping the times', async () => {
+    const maintenance = {
+      getRepeatableJobs: jest.fn().mockResolvedValue([
+        { name: JOBS.PRICE_WATCH, key: 'k-price' }, { name: JOBS.EXPIRE_QUOTES, key: 'k-quotes' }, { name: JOBS.BULK_CATALOG, key: 'k-bulk' },
+      ]),
+      removeRepeatableByKey: jest.fn().mockResolvedValue(true),
+    };
+    const supplier = { add: jest.fn() };
+    await moveSupplierSchedules(maintenance as any, supplier as any);
+    expect(maintenance.removeRepeatableByKey.mock.calls).toEqual([['k-price'], ['k-bulk']]);
+    expect(supplier.add).toHaveBeenCalledTimes(SUPPLIER_SCHEDULE.length);
+    expect(supplier.add).toHaveBeenCalledWith(JOBS.BULK_CATALOG, {}, expect.objectContaining({ repeat: { pattern: '27 2 * * *' }, jobId: 'cron-bulk-catalog' }));
+    expect(supplier.add).toHaveBeenCalledWith(JOBS.PRICE_WATCH, {}, expect.objectContaining({ repeat: { pattern: '43 5 * * *' } }));
   });
 });
