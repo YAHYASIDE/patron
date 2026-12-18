@@ -26,6 +26,8 @@ export class EmailChannel implements NotificationChannel {
     try {
       const res = await fetch(this.config.getOrThrow<string>('notifications.emailEndpoint'), {
         method: 'POST',
+        // مهلة: مزوّد معلّق لا يحجز عامل الإشعارات؛ انتهاؤها يعود sent:false كأي خطأ شبكة
+        signal: AbortSignal.timeout(15_000),
         headers: {
           authorization: `Bearer ${this.config.get('notifications.emailApiKey')}`,
           'content-type': 'application/json',

@@ -112,7 +112,8 @@ describe('FxService', () => {
 
       const res = await service.syncFromFeed();
 
-      expect(global.fetch).toHaveBeenCalledWith('https://feed?base=USD');
+      // بمهلة: مصدر معلّق لا يحجز عامل الصيانة
+      expect(global.fetch).toHaveBeenCalledWith('https://feed?base=USD', { signal: expect.any(AbortSignal) });
       expect(res).toEqual({ updated: 2 });
       expect(prisma.fxRate.create).toHaveBeenCalledTimes(2);
       expect(prisma.fxRate.create.mock.calls[0][0].data.source).toBe('FEED');
