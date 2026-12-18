@@ -19,6 +19,7 @@
     "db:seed": "prisma db seed",
     "start:worker": "node dist/worker",
     "start:worker:dev": "nest start --watch --entryFile worker",
+    "owner:reset-password": "node dist/owner-reset-runner",
     "test:unit": "jest --config test/jest-unit.json",
     "test:integration": "jest --config test/jest-integration.json",
     "test:cov": "jest --config test/jest-unit.json --coverage",

@@ -143,22 +143,27 @@ describe('Auth & permissions (e2e)', () => {
       .send({ refreshToken: login.body.refreshToken }).expect(200);
     expect(rotated.body.refreshToken).not.toBe(login.body.refreshToken);
 
-    // Replaying the original after the 30-second grace (a response lost on the
+    // Replaying the original after the 60-second grace (a response lost on the
     // way) must revoke the whole family.
     await prisma.refreshToken.updateMany({ where: { replacedBy: { not: null }, revokedAt: { not: null } }, data: { revokedAt: new Date(Date.now() - 5 * 60_000) } });
     await http().post('/auth/refresh').send({ refreshToken: login.body.refreshToken }).expect(401);
     await http().post('/auth/refresh').send({ refreshToken: rotated.body.refreshToken }).expect(401);
   });
 
-  it('accepts one replay within the grace (lost response), and a second replay of the same token is theft', async () => {
+  it('accepts a replay within the grace (lost response); a third parallel one is refused alone, never a global sign-out', async () => {
     const login = await http().post('/auth/login').send({ email, password }).expect(200);
+    const other = await http().post('/auth/login').send({ email, password }).expect(200);
     const lost = await http().post('/auth/refresh').send({ refreshToken: login.body.refreshToken }).expect(200);
     const retried = await http().post('/auth/refresh').send({ refreshToken: login.body.refreshToken }).expect(200);
     await http().get('/auth/me').set('authorization', `Bearer ${retried.body.accessToken}`).expect(200);
-    // الرد الضائع لم يعد صالحًا، والإعادة الثانية تنهي كل الجلسات
-    await http().post('/auth/refresh').send({ refreshToken: login.body.refreshToken }).expect(401);
-    await http().post('/auth/refresh').send({ refreshToken: retried.body.refreshToken }).expect(401);
+    const third = await http().post('/auth/refresh').send({ refreshToken: login.body.refreshToken }).expect(401);
+    expect(third.body.error).toBe('SESSION_ENDED');
+    // الجهاز يكمل بآخر رد، والجهاز الآخر لم يخرج
+    const next = await http().post('/auth/refresh').send({ refreshToken: retried.body.refreshToken }).expect(200);
+    await http().post('/auth/refresh').send({ refreshToken: other.body.refreshToken }).expect(200);
+    // الرد الذي خسر يُنهي جلسة هذا الجهاز وحده إن قُدّم لاحقًا
     await http().post('/auth/refresh').send({ refreshToken: lost.body.refreshToken }).expect(401);
+    await http().post('/auth/refresh').send({ refreshToken: next.body.refreshToken }).expect(401);
   });
 
   it('PATCH /users/me no longer takes a phone number (it is proven through /auth/phone only)', async () => {

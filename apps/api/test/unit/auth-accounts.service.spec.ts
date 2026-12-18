@@ -188,6 +188,48 @@ describe('AuthService · accounts', () => {
     });
   });
 
+  describe('first proof of an email (pre-registration on someone else\'s email)', () => {
+    const live = (code: string) => ({ id: 't1', codeHash: sha(code), attempts: 0, expiresAt: new Date(Date.now() + 60_000) });
+
+    it('a reset by email on an email never proven detaches the phone verified meanwhile', async () => {
+      prisma.user.findFirst.mockResolvedValue(user({ phoneVerifiedAt: new Date() }));
+      prisma.verificationToken.findFirst.mockResolvedValue(live('135790'));
+      await make().resetPassword({ identifier: 'a@b.c', code: '135790', newPassword: NEW_PASSWORD }, META);
+
+      const data = prisma.user.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ phone: null, phoneVerifiedAt: null });
+      expect(data.emailVerifiedAt).toBeInstanceOf(Date);
+      expect(tokens.revokeAllForUser).toHaveBeenCalledWith('u1');
+      expect(prisma.auditLog.create.mock.calls.map((c: any) => c[0].data.action)).toContain('auth.unproven_phone_removed');
+    });
+
+    it('…but keeps the phone when the email was already proven, or when the reset is by phone', async () => {
+      prisma.user.findFirst.mockResolvedValue(user({ emailVerifiedAt: new Date(), phoneVerifiedAt: new Date() }));
+      prisma.verificationToken.findFirst.mockResolvedValue(live('135790'));
+      await make().resetPassword({ identifier: 'a@b.c', code: '135790', newPassword: NEW_PASSWORD }, META);
+      expect(prisma.user.update.mock.calls[0][0].data).not.toHaveProperty('phone');
+
+      prisma.user.findFirst.mockResolvedValue(user());
+      prisma.verificationToken.findFirst.mockResolvedValue(live('135790'));
+      await make().resetPassword({ identifier: PHONE, code: '135790', newPassword: NEW_PASSWORD }, META);
+      expect(prisma.user.update.mock.calls[1][0].data).not.toHaveProperty('phone');
+    });
+
+    it('verifying the email as the first proof keeps only this device and drops earlier passkeys', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue(user());
+      prisma.verificationToken.findFirst.mockResolvedValue(live('246802'));
+      await make().verifyEmail('u1', { code: '246802' }, 'sess-mine');
+      expect(tokens.revokeOtherSessions).toHaveBeenCalledWith('u1', 'sess-mine');
+      expect(prisma.passkey.deleteMany).toHaveBeenCalled();
+
+      tokens.revokeOtherSessions.mockClear();
+      prisma.user.findFirstOrThrow.mockResolvedValue(user({ phoneVerifiedAt: new Date() }));
+      prisma.verificationToken.findFirst.mockResolvedValue(live('246802'));
+      await make().verifyEmail('u1', { code: '246802' }, 'sess-mine');
+      expect(tokens.revokeOtherSessions).not.toHaveBeenCalled();
+    });
+  });
+
   describe('password reset by email or by phone', () => {
     it('gives the same answer whether the number has an account or not', async () => {
       const known = await make().forgotPassword({ identifier: PHONE });

@@ -84,7 +84,8 @@ export class CodesService {
     const now = Date.now();
     if (relay) {
       const live = await this.prisma.verificationToken.findFirst({
-        where: { userId: user.id, purpose, consumedAt: null, codeEnc: { not: null }, expiresAt: { gt: new Date(now) } },
+        // رمز حيّ للوجهة نفسها فقط: رقم آخر يحتاج رمزًا جديدًا (القديم يُحرق أدناه)
+        where: { userId: user.id, purpose, consumedAt: null, codeEnc: { not: null }, destination: dest.to, expiresAt: { gt: new Date(now) } },
         orderBy: { createdAt: 'desc' },
       });
       if (live) return 'REUSED';
@@ -123,6 +124,8 @@ export class CodesService {
         purpose,
         codeHash: code ? this.crypto.sha256(code) : `${PROVIDER_PREFIX}${this.crypto.randomToken(16)}`,
         codeEnc: relay && code ? this.crypto.encrypt(code) : undefined,
+        // الوجهة تُحفظ مع الرمز: رقم لم يُثبت بعد لا يُكتب في الحساب إلا بعد التوثيق
+        destination: dest.to,
         expiresAt: new Date(now + ttl * 1000),
       },
     });

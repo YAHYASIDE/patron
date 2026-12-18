@@ -178,11 +178,15 @@ export class UsersService {
     const { roleIds, ...scalars } = dto;
     if (roleIds) await this.assertMayAssignRoles(roleIds, actorId, actor, id);
     // رقم حساب موظف وسيلة دخوله: من يغيّره إلى رقمه يستلم رموز دخوله، فلا يغيّره إلا
-    // المالك أو من يملك roles.manage
+    // المالك، سواء كان الحساب حساب موظف أو يصير كذلك في الطلب نفسه
     const phoneChanges = scalars.phone !== undefined && scalars.phone !== before.phone;
-    if (phoneChanges && isStaffAccount(roleNamesOf(before.roles))
-      && !isOwnerActor(actor) && !actor?.permissions.includes('roles.manage')) {
-      throw new ForbiddenException({ error: 'STAFF_CONTACT_FORBIDDEN', message: 'لا يغيّر رقم حساب موظف إلا المالك أو من يملك صلاحية الأدوار.' });
+    if (phoneChanges && !isOwnerActor(actor)) {
+      const granted = roleIds?.length
+        ? (await this.prisma.role.findMany({ where: { id: { in: roleIds } }, select: { name: true } })).map((r) => r.name)
+        : [];
+      if (isStaffAccount([...roleNamesOf(before.roles), ...granted])) {
+        throw new ForbiddenException({ error: 'STAFF_CONTACT_FORBIDDEN', message: 'لا يغيّر رقم حساب موظف إلا المالك.' });
+      }
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -193,6 +197,13 @@ export class UsersService {
       // رقم جديد لم يُثبته أحد بعد: لا يبقى «موثّقًا» (يُوثَّق برمز عند أول دخول)
       const data = phoneChanges ? { ...scalars, phoneVerifiedAt: null } : scalars;
       const after = await tx.user.update({ where: { id }, data, select: PUBLIC_FIELDS });
+      // رموز أُرسلت إلى الرقم القديم لا تفتح الحساب بعد تغييره
+      if (phoneChanges) {
+        await tx.verificationToken.updateMany({
+          where: { userId: id, consumedAt: null, purpose: { in: ['PHONE_LOGIN', 'PHONE_VERIFY', 'PASSWORD_RESET'] } },
+          data: { consumedAt: new Date() },
+        });
+      }
 
       await tx.auditLog.create({
         data: {

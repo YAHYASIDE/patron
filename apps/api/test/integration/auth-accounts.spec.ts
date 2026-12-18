@@ -12,7 +12,8 @@ import { JwtStrategy } from '../../src/modules/auth/strategies/jwt.strategy';
 import { StaffNotificationsService } from '../../src/modules/staff-notifications/staff-notifications.service';
 import { CaptureSmsSender, OwnerRelaySmsSender } from '../../src/modules/auth/senders/sms-sender';
 import { PasskeysService } from '../../src/modules/auth/passkeys.service';
-import { CaptureEmailSender } from '../../src/modules/auth/senders/email-sender';
+import { CaptureEmailSender, DisabledEmailSender } from '../../src/modules/auth/senders/email-sender';
+import { issueOwnerResetCode } from '../../src/bootstrap/owner-reset';
 import { captureOutbox } from '../../src/modules/auth/senders/capture-outbox';
 
 /**
@@ -218,25 +219,46 @@ describe('Accounts & sign-in (integration)', () => {
       await expect(tokens.rotate(c.refreshToken)).resolves.toHaveProperty('accessToken');
     });
 
-    it('a stolen token replayed within the grace cannot open a second chain: the second replay is theft', async () => {
+    it('three parallel refreshes with one token: one live chain, the third is refused alone, other devices stay', async () => {
       const { user, number } = await ownerWithPassword();
+      const phoneApp = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
-      await tokens.rotate(first.refreshToken);
-      await tokens.rotate(first.refreshToken);
+      const results = await Promise.allSettled([
+        tokens.rotate(first.refreshToken), tokens.rotate(first.refreshToken), tokens.rotate(first.refreshToken),
+      ]);
+      // لا خروج من كل الأجهزة مهما كان ترتيب الطلبات
+      for (const r of results) {
+        if (r.status === 'rejected') expect(r.reason).toMatchObject({ response: { error: 'SESSION_ENDED' } });
+      }
+      expect(results.some((r) => r.status === 'fulfilled')).toBe(true);
+      await expect(tokens.rotate(phoneApp.refreshToken)).resolves.toHaveProperty('accessToken');
+      // رمز حيّ واحد لجلسة المتصفح
+      const sid = sidOf(first.accessToken);
+      expect(await prisma.refreshToken.count({ where: { userId: user.id, sessionId: sid, revokedAt: null } })).toBe(1);
+    });
+
+    it('a replay whose successor was really used is still theft: every session ends', async () => {
+      const { user, number } = await ownerWithPassword();
+      await auth.login({ identifier: number, password }, { ip: OWNER_IP });
+      const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
+      const next = await tokens.rotate(first.refreshToken);
+      await tokens.rotate(next.refreshToken);
       await expect(tokens.rotate(first.refreshToken)).rejects.toThrow(/reuse detected/);
       expect(await prisma.refreshToken.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
     });
 
-    it("a thief's replay kills the victim's successor, and the victim's next refresh ends every session", async () => {
+    it("a thief's in-window replay is cut off as soon as the victim refreshes, without signing out other devices", async () => {
       const { user, number } = await ownerWithPassword();
+      const phoneApp = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       const victim = await tokens.rotate(first.refreshToken);
       const thief = await tokens.rotate(first.refreshToken, { ip: STRANGER_IP });
 
-      await expect(tokens.rotate(victim.refreshToken)).rejects.toThrow(/reuse detected/);
-      expect(await prisma.refreshToken.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
+      await expect(tokens.rotate(victim.refreshToken)).rejects.toMatchObject({ response: { error: 'SESSION_ENDED' } });
       await expect(tokens.rotate(thief.refreshToken)).rejects.toThrow();
       await expect(strategy.validate(jwt.decode(thief.accessToken))).rejects.toThrow('Session ended');
+      expect(await prisma.refreshToken.count({ where: { userId: user.id, revokedAt: null } })).toBe(1);
+      await expect(tokens.rotate(phoneApp.refreshToken)).resolves.toHaveProperty('accessToken');
     });
   });
 
@@ -323,11 +345,92 @@ describe('Accounts & sign-in (integration)', () => {
       expect(await prisma.auditLog.count({ where: { userId: user.id, action: 'auth.first_proof_reset' } })).toBe(1);
     });
 
+    it("an email account cannot park someone else's number: it reaches the account only once proven", async () => {
+      const victimNumber = phone();
+      const attacker = await auth.register({ email: `att-${randomUUID()}@test.local`, password: `Pw${randomUUID().slice(0, 8)}A1z`, fullName: 'Attacker' }, { ip: STRANGER_IP });
+      const attackerId = (jwt.decode(attacker.accessToken) as { sub: string }).sub;
+      expect(await auth.requestPhoneCode(attackerId, { phone: victimNumber })).toEqual({ status: 'SENT', phone: victimNumber });
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: attackerId } })).phone).toBeNull();
+
+      // صاحب الرقم يدخل برقمه فيصل حسابًا جديدًا له، لا حساب المهاجم
+      const victim = await auth.phoneStart({ phone: victimNumber, fullName: 'Victim' }, { ip: OWNER_IP });
+      expect(victim.status).toBe('SIGNED_IN');
+      const owner = await prisma.user.findUniqueOrThrow({ where: { phone: victimNumber } });
+      expect(owner.id).not.toBe(attackerId);
+
+      // ورمز المهاجم (لو وصله بطريقة ما) لا ينقل الرقم إليه
+      const code = captureOutbox.lastCode(victimNumber) as string;
+      await expect(auth.verifyPhone(attackerId, { code })).rejects.toMatchObject({ response: { error: 'PHONE_TAKEN' } });
+    });
+
+    it('a number added and proven by its owner lands on the account together with its verification', async () => {
+      const number = phone();
+      const pair = await auth.register({ email: `own-${randomUUID()}@test.local`, password: `Pw${randomUUID().slice(0, 8)}A1z`, fullName: 'Owner' }, { ip: OWNER_IP });
+      const id = (jwt.decode(pair.accessToken) as { sub: string }).sub;
+      await auth.requestPhoneCode(id, { phone: number });
+      await auth.verifyPhone(id, { code: captureOutbox.lastCode(number) as string }, sidOf(pair.accessToken));
+      const after = await prisma.user.findUniqueOrThrow({ where: { id } });
+      expect(after.phone).toBe(number);
+      expect(after.phoneVerifiedAt).toBeInstanceOf(Date);
+    });
+
+    it('the relay page shows the number a pending code goes to', async () => {
+      const number = phone();
+      const pair = await relayAuth.register({ email: `rel-${randomUUID()}@test.local`, password: `Pw${randomUUID().slice(0, 8)}A1z`, fullName: 'Relay' }, { ip: OWNER_IP });
+      const id = (jwt.decode(pair.accessToken) as { sub: string }).sub;
+      await relayAuth.requestPhoneCode(id, { phone: number });
+      const row = (await relayAuth.listRelayPending()).find((r) => r.user.id === id);
+      expect(row).toMatchObject({ purpose: 'PHONE_VERIFY', user: { phone: number }, code: expect.stringMatching(/^\d{6}$/) });
+    });
+
+    it('a reset that first proves an email detaches the phone verified while the email was unproven', async () => {
+      const email = `hij-${randomUUID()}@test.local`;
+      const intruderNumber = phone();
+      // الدخيل سجّل ببريد غيره وأضاف رقمه هو ووثّقه
+      const pair = await auth.register({ email, password: `Pw${randomUUID().slice(0, 8)}A1z`, fullName: 'Intruder' }, { ip: STRANGER_IP });
+      const id = (jwt.decode(pair.accessToken) as { sub: string }).sub;
+      await auth.requestPhoneCode(id, { phone: intruderNumber });
+      await auth.verifyPhone(id, { code: captureOutbox.lastCode(intruderNumber) as string }, sidOf(pair.accessToken));
+
+      // صاحب البريد يستعيده
+      await auth.forgotPassword({ identifier: email });
+      await auth.resetPassword({ identifier: email, code: captureOutbox.lastCode(email) as string, newPassword: `Nw${randomUUID().slice(0, 8)}B2y` }, { ip: OWNER_IP });
+      const after = await prisma.user.findUniqueOrThrow({ where: { id } });
+      expect(after).toMatchObject({ phone: null, phoneVerifiedAt: null });
+      expect(after.emailVerifiedAt).toBeInstanceOf(Date);
+      await expect(tokens.rotate(pair.refreshToken)).rejects.toMatchObject({ response: { error: 'SESSION_ENDED' } });
+      // ورقم الدخيل صار يفتح حسابًا جديدًا له هو
+      expect((await auth.phoneStart({ phone: intruderNumber, fullName: 'Intruder' }, { ip: STRANGER_IP })).status).toBe('SIGNED_IN');
+      expect((await prisma.user.findUniqueOrThrow({ where: { phone: intruderNumber } })).id).not.toBe(id);
+    });
+
     it('a positive wallet balance guards the number too', async () => {
       const number = phone();
       await auth.phoneStart({ phone: number, fullName: 'First' }, { ip: STRANGER_IP });
       await prisma.wallet.updateMany({ where: { user: { phone: number } }, data: { balance: 5 } });
       expect(await auth.phoneStart({ phone: number, fullName: 'Second' }, { ip: OWNER_IP })).toEqual({ status: 'CODE_REQUIRED' });
+    });
+  });
+
+  describe('owner break-glass (npm run owner:reset-password)', () => {
+    it('issues a reset code for the owner only; the printed code resets the password once', async () => {
+      const ownerRole = await prisma.role.findUniqueOrThrow({ where: { name: 'super_admin' } });
+      const email = `owner-${randomUUID()}@test.local`;
+      await prisma.user.create({
+        data: { email, fullName: 'Owner', passwordHash: await crypto.hashPassword(password), roles: { create: { roleId: ownerRole.id } } },
+      });
+      // المتجر بلا خدمة بريد: الرمز يُطبع في الطرفية وحدها
+      const offline = new CodesService(prisma, crypto, { get: () => undefined } as never, new OwnerRelaySmsSender(), new DisabledEmailSender());
+      const res = await issueOwnerResetCode(prisma, offline, crypto);
+      if (res.channel !== 'shell') throw new Error('expected a shell code');
+      expect(await auth.listRelayPending({ roles: ['super_admin'] })).toEqual([]);
+
+      const fresh = `Br${randomUUID().slice(0, 8)}K9q`;
+      await auth.resetPassword({ identifier: email, code: res.code, newPassword: fresh }, { ip: OWNER_IP });
+      await expect(auth.login({ identifier: email, password: fresh }, { ip: OWNER_IP })).resolves.toHaveProperty('accessToken');
+      await expect(auth.resetPassword({ identifier: email, code: res.code, newPassword: fresh }, { ip: OWNER_IP }))
+        .rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
+      expect(await prisma.auditLog.count({ where: { action: 'auth.owner_break_glass' } })).toBe(1);
     });
   });
 

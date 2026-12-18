@@ -167,8 +167,8 @@ export class AuthController {
   @ApiBearerAuth()
   @HttpCode(200)
   @Post('verify-email')
-  verifyEmail(@CurrentUser('id') userId: string, @Body() dto: VerifyCodeDto) {
-    return this.auth.verifyEmail(userId, dto);
+  verifyEmail(@CurrentUser() user: AuthUser, @Body() dto: VerifyCodeDto) {
+    return this.auth.verifyEmail(user.id, dto, user.sessionId);
   }
 
   @ApiOperation({

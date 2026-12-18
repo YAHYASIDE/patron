@@ -68,6 +68,13 @@ describe('CodesService', () => {
       expect(prisma.verificationToken.create).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps where the code went, and reuses a relayed code only for that same number', async () => {
+      await make(new OwnerRelaySmsSender()).issue(USER, 'PHONE_VERIFY', PHONE);
+      expect(prisma.verificationToken.create.mock.calls[0][0].data.destination).toBe(PHONE.to);
+      // البحث عن رمز حيّ مقيّد بالوجهة: رقم آخر يحتاج رمزًا جديدًا
+      expect(prisma.verificationToken.findFirst.mock.calls[0][0].where).toMatchObject({ destination: PHONE.to });
+    });
+
     it('a private code (recovery) is never put where staff can read it', async () => {
       await expect(make(new OwnerRelaySmsSender()).issue(USER, 'ACCOUNT_RECOVERY', PHONE, { private: true })).rejects.toMatchObject({
         response: { error: 'PRIVATE_CHANNEL_UNAVAILABLE' },

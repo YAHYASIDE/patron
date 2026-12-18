@@ -341,21 +341,51 @@ describe('AuthService · WhatsApp number sign-in', () => {
       expect(prisma.verificationToken.create.mock.calls[0][0].data).toMatchObject({ purpose: 'PHONE_VERIFY', codeEnc: 'enc:482913' });
     });
 
-    it('adds the number first when the account had none (an older email account)', async () => {
+    it('a number being added is NOT written to the account before it is proven; it waits on the code', async () => {
       prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null, email: 'a@b.c' }));
       prisma.user.findFirst.mockResolvedValue(null);
 
-      await service.requestPhoneCode('u1', { phone: PHONE });
-      // the dial code gives the country when the customer has not chosen one
-      expect(prisma.user.update.mock.calls[0][0].data).toEqual({ phone: PHONE, country: 'MR' });
+      expect(await service.requestPhoneCode('u1', { phone: PHONE })).toEqual({ status: 'SENT', phone: PHONE });
+      expect(prisma.user.update).not.toHaveBeenCalled();
+      expect(prisma.verificationToken.create.mock.calls[0][0].data).toMatchObject({ purpose: 'PHONE_VERIFY', destination: PHONE });
     });
 
-    it('keeps a country the customer already chose when adding the number', async () => {
-      prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null, country: 'SN' }));
+    it('the proven code writes the number and its verification together (country from the dial code)', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null, email: 'a@b.c', emailVerifiedAt: new Date() }));
       prisma.user.findFirst.mockResolvedValue(null);
+      prisma.verificationToken.findFirst.mockResolvedValue({
+        id: 't1', codeHash: 'sha:482913', expiresAt: new Date(Date.now() + 60_000), attempts: 0, destination: PHONE,
+      });
+      await service.verifyPhone('u1', { code: '482913' }, 'sess-mine');
+      const data = prisma.user.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ phone: PHONE, country: 'MR' });
+      expect(data.phoneVerifiedAt).toBeInstanceOf(Date);
+    });
 
-      await service.requestPhoneCode('u1', { phone: PHONE });
-      expect(prisma.user.update.mock.calls[0][0].data).toEqual({ phone: PHONE, country: 'SN' });
+    it('keeps a country the customer already chose when the number is proven', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null, country: 'SN', emailVerifiedAt: new Date() }));
+      prisma.user.findFirst.mockResolvedValue(null);
+      prisma.verificationToken.findFirst.mockResolvedValue({
+        id: 't1', codeHash: 'sha:482913', expiresAt: new Date(Date.now() + 60_000), attempts: 0, destination: PHONE,
+      });
+      await service.verifyPhone('u1', { code: '482913' });
+      expect(prisma.user.update.mock.calls[0][0].data.country).toBe('SN');
+    });
+
+    it('PHONE_TAKEN when another account took the number before the code was proven', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null }));
+      prisma.user.findFirst.mockResolvedValue({ id: 'someone-else' });
+      prisma.verificationToken.findFirst.mockResolvedValue({
+        id: 't1', codeHash: 'sha:482913', expiresAt: new Date(Date.now() + 60_000), attempts: 0, destination: PHONE,
+      });
+      await expect(service.verifyPhone('u1', { code: '482913' })).rejects.toMatchObject({ response: { error: 'PHONE_TAKEN' } });
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('no pending number, no verification', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null }));
+      prisma.verificationToken.findFirst.mockResolvedValue(null);
+      await expect(service.verifyPhone('u1', { code: '482913' })).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
     });
 
     it('will not take a number that belongs to another account', async () => {
@@ -402,6 +432,14 @@ describe('AuthService · WhatsApp number sign-in', () => {
       const [row] = await service.listRelayPending();
       expect(row).toMatchObject({ id: 't1', code: '482913', user: { phone: PHONE } });
       expect(row).not.toHaveProperty('codeEnc');
+    });
+
+    it('shows the number a pending code goes to, even before it is on the account', async () => {
+      prisma.verificationToken.findMany.mockResolvedValue([
+        { id: 't2', purpose: 'PHONE_VERIFY', codeEnc: 'enc:482913', destination: '+22233000111', user: { fullName: 'Sidi', phone: null } },
+      ]);
+      const [row] = await service.listRelayPending();
+      expect(row.user.phone).toBe('+22233000111');
     });
 
     it('hides the codes of staff accounts from staff; only the owner sees them', async () => {

@@ -33,9 +33,13 @@ export interface SessionView {
 
 /**
  * مهلة تقبل فيها رمز تجديد استُبدل للتو: ضاع الرد في الطريق فبقي مع الجهاز الرمز القديم.
- * تُقبل مرة واحدة فقط وما دام خلفه لم يُستعمل بعد (انظر `replayWithinGrace`).
+ * 60 ثانية: تطبيق الهاتف ينتظر حتى 45 ثانية، ويضاف إليها إقلاع الخادم البارد.
+ * تُقبل ما دام خلفه لم يُستعمل بعد (انظر `replayWithinGrace`).
  */
-export const ROTATION_GRACE_MS = 30_000;
+export const ROTATION_GRACE_MS = 60_000;
+
+const sessionEnded = () =>
+  new UnauthorizedException({ error: 'SESSION_ENDED', message: 'Session ended — sign in again' });
 
 @Injectable()
 export class TokenService {
@@ -101,11 +105,12 @@ export class TokenService {
     }
     if (stored.revokedAt) {
       // signed out (this device, all devices, a password change): not theft, just over
-      if (!stored.replacedBy) {
-        throw new UnauthorizedException({ error: 'SESSION_ENDED', message: 'Session ended — sign in again' });
-      }
-      // جُدِّد قبل لحظات (رد ضاع في الطريق، شبكة بطيئة): يُقبل مرة واحدة ضمن المهلة إن لم
-      // يُستعمل خلفه بعد. إعادة الاستعمال بعد المهلة أو للمرة الثانية تُنهي كل الجلسات.
+      if (!stored.replacedBy) throw sessionEnded();
+      // ألغته إعادة ضمن المهلة (يشير إلى نفسه): رد خسر سباقًا على جهازه، أو جهاز الضحية بعد
+      // إعادة من سارق. تنتهي هذه الجلسة وحدها (ومعها رمز السارق إن وُجد)، لا كل الأجهزة.
+      if (stored.replacedBy === stored.id) return this.endSession(stored);
+      // جُدِّد قبل لحظات (رد ضاع في الطريق، شبكة بطيئة): يُقبل ضمن المهلة إن لم يُستعمل خلفه
+      // بعد. بعد المهلة، أو بعد أن استُعمل الخلف فعلًا، هي إعادة استعمال تُنهي كل الجلسات.
       if (Date.now() - stored.revokedAt.getTime() < ROTATION_GRACE_MS) return this.replayWithinGrace(stored, meta);
       return this.reuseDetected(stored.userId);
     }
@@ -130,17 +135,16 @@ export class TokenService {
     // طلب موازٍ جدّده بين قراءتنا وتحديثنا: نعيد القراءة ونعامله كإعادة ضمن المهلة،
     // فيبقى للجلسة خلف حيّ واحد فقط
     const fresh = await this.prisma.refreshToken.findUnique({ where: { id: stored.id } });
-    if (!fresh?.revokedAt || !fresh.replacedBy) {
-      throw new UnauthorizedException({ error: 'SESSION_ENDED', message: 'Session ended — sign in again' });
-    }
+    if (!fresh?.revokedAt || !fresh.replacedBy) throw sessionEnded();
     return this.replayWithinGrace({ ...stored, replacedBy: fresh.replacedBy }, meta);
   }
 
   /**
    * إعادة رمز استُبدل للتو. تُقبل فقط إن كان خلفه (`replacedBy`) لم يُستعمل ولم يُجدَّد بعد:
    * يُلغى ذلك الخلف ويصدر رمز جديد هو الخلف الحيّ الوحيد في الجلسة نفسها، فلا تتفرّع
-   * سلاسل مستقلة من رمز مسروق. يُعلَّم الخلف الملغى بأنه بُدِّل بنفسه (`replacedBy` = معرّفه)،
-   * فمن يقدّمه لاحقًا (أو يعيد الرمز القديم مرة ثانية) يُكشف كإعادة استعمال وتُنهى كل الجلسات.
+   * سلاسل مستقلة من رمز مسروق. يُعلَّم الخلف الملغى بأنه بُدِّل بنفسه (`replacedBy` = معرّفه).
+   * - خلفٌ ألغته إعادة سابقة ضمن المهلة، أو سباق خاسر: يُرفض هذا الطلب وحده (SESSION_ENDED).
+   * - خلفٌ استُعمل فعلًا (جُدِّد): إعادة استعمال، تُنهى كل الجلسات.
    */
   private async replayWithinGrace(
     stored: {
@@ -155,9 +159,9 @@ export class TokenService {
       select: { id: true, revokedAt: true, replacedBy: true, sessionId: true },
     });
     // خرج الجهاز (تسجيل خروج، إنهاء الجلسات): انتهت الجلسة، لا إنذار سرقة
-    if (!successor || (successor.revokedAt && !successor.replacedBy) || !stored.sessionId) {
-      throw new UnauthorizedException({ error: 'SESSION_ENDED', message: 'Session ended — sign in again' });
-    }
+    if (!successor || (successor.revokedAt && !successor.replacedBy) || !stored.sessionId) throw sessionEnded();
+    // طلب ثالث متوازٍ: سبقته إعادة أخرى ضمن المهلة، فيُرفض هو وحده
+    if (successor.revokedAt && successor.replacedBy === successor.id) throw sessionEnded();
     if (successor.revokedAt) return this.reuseDetected(stored.userId);
 
     const pair = await this.prisma.$transaction(async (tx) => {
@@ -174,8 +178,18 @@ export class TokenService {
       }, tx);
       return issued.pair;
     });
-    // استُعمل الخلف في اللحظة نفسها: لم يعد خلفًا غير مستعمل
-    return pair ?? this.reuseDetected(stored.userId);
+    // سباق خاسر مع طلب آخر في اللحظة نفسها: يُرفض هذا الطلب وحده
+    if (!pair) throw sessionEnded();
+    return pair;
+  }
+
+  /** ينهي جلسة هذا الجهاز وحدها (كل رموزها) ثم يرد SESSION_ENDED. */
+  private async endSession(stored: { id: string; userId: string; sessionId: string | null }): Promise<never> {
+    await this.prisma.refreshToken.updateMany({
+      where: stored.sessionId ? { userId: stored.userId, sessionId: stored.sessionId, revokedAt: null } : { id: stored.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    throw sessionEnded();
   }
 
   private async reuseDetected(userId: string): Promise<never> {

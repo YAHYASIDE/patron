@@ -7,7 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { User, VerificationPurpose } from '@prisma/client';
+import { Prisma, User, VerificationPurpose } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
@@ -41,6 +41,7 @@ export type PhoneStartResult = ({ status: 'SIGNED_IN' } & TokenPair) | { status:
 
 const blocked = () => new ForbiddenException({ error: 'ACCOUNT_BLOCKED', message: 'This account has been blocked' });
 const inactive = () => new ForbiddenException({ error: 'ACCOUNT_INACTIVE', message: 'This account is inactive' });
+const phoneTaken = () => new BadRequestException({ error: 'PHONE_TAKEN', message: 'That number belongs to another account' });
 
 @Injectable()
 export class AuthService {
@@ -303,28 +304,50 @@ export class AuthService {
     const user = await this.prisma.user.findFirstOrThrow({ where: { id: userId, deletedAt: null } });
     if (user.phoneVerifiedAt) return { status: 'VERIFIED' as const, phone: user.phone };
 
-    let phone = user.phone;
-    if (!phone) {
-      if (!dto.phone) throw new BadRequestException({ message: 'Add your WhatsApp number first', error: 'PHONE_REQUIRED' });
-      const taken = await this.prisma.user.findFirst({ where: { phone: dto.phone, id: { not: userId } } });
-      if (taken) throw new BadRequestException({ error: 'PHONE_TAKEN', message: 'That number belongs to another account' });
-      phone = (
-        await this.prisma.user.update({
-          where: { id: userId },
-          data: { phone: dto.phone, country: user.country ?? countryFromPhone(dto.phone) },
-        })
-      ).phone;
-    }
+    // رقم يضيفه صاحب حساب بلا رقم لا يُكتب في الحساب الآن: يبقى على الرمز (`destination`)
+    // حتى يُثبَت، وإلا حجز من سجّل ببريده رقم غيره فدخل صاحبُ الرقم حسابَه هو
+    const phone = user.phone ?? dto.phone;
+    if (!phone) throw new BadRequestException({ message: 'Add your WhatsApp number first', error: 'PHONE_REQUIRED' });
+    if (!user.phone) await this.assertPhoneFree(phone, userId);
 
-    await this.codes.issue(user, VerificationPurpose.PHONE_VERIFY, { kind: 'phone', to: phone as string });
+    await this.codes.issue(user, VerificationPurpose.PHONE_VERIFY, { kind: 'phone', to: phone });
     return { status: 'SENT' as const, phone };
+  }
+
+  private async assertPhoneFree(phone: string, userId: string) {
+    const taken = await this.prisma.user.findFirst({ where: { phone, id: { not: userId } }, select: { id: true } });
+    if (taken) throw phoneTaken();
   }
 
   async verifyPhone(userId: string, dto: VerifyCodeDto, currentSessionId?: string) {
     const user = await this.prisma.user.findFirstOrThrow({ where: { id: userId, deletedAt: null } });
-    const dest: Destination | undefined = user.phone ? { kind: 'phone', to: user.phone } : undefined;
+    // الرقم الذي ينتظر التوثيق محفوظ على آخر رمز حيّ
+    const pending = user.phone
+      ? null
+      : await this.prisma.verificationToken.findFirst({
+          where: { userId, purpose: VerificationPurpose.PHONE_VERIFY, consumedAt: null },
+          orderBy: { createdAt: 'desc' },
+          select: { destination: true },
+        });
+    const phone = user.phone ?? pending?.destination ?? null;
+    if (!phone) throw invalidCode();
+    const dest: Destination = { kind: 'phone', to: phone };
     await this.codes.consume(userId, VerificationPurpose.PHONE_VERIFY, dto.code, dest);
-    await this.prisma.user.update({ where: { id: userId }, data: { phoneVerifiedAt: new Date() } });
+    if (user.phone) {
+      await this.prisma.user.update({ where: { id: userId }, data: { phoneVerifiedAt: new Date() } });
+    } else {
+      // الرقم والتوثيق معًا، بعد الإثبات فقط
+      await this.assertPhoneFree(phone, userId);
+      try {
+        await this.prisma.user.update({
+          where: { id: userId },
+          data: { phone, phoneVerifiedAt: new Date(), country: user.country ?? countryFromPhone(phone) },
+        });
+      } catch (e) {
+        if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw phoneTaken();
+        throw e;
+      }
+    }
     // أول إثبات: تبقى جلسة من أثبت الرقم فقط
     if (this.isFirstProof(user)) await this.resetOnFirstProof(userId, currentSessionId, undefined);
     await this.prisma.auditLog.create({
@@ -375,11 +398,16 @@ export class AuthService {
       where: { codeEnc: { not: null }, consumedAt: null, expiresAt: { gt: new Date() }, user: relayVisibleUserWhere(viewer) },
       orderBy: { createdAt: 'asc' },
       select: {
-        id: true, purpose: true, codeEnc: true, createdAt: true, expiresAt: true, sentAt: true,
+        id: true, purpose: true, codeEnc: true, createdAt: true, expiresAt: true, sentAt: true, destination: true,
         user: { select: { id: true, fullName: true, phone: true, phoneVerifiedAt: true } },
       },
     });
-    return rows.map(({ codeEnc, ...r }) => ({ ...r, code: this.crypto.decrypt(codeEnc as string) }));
+    // الرقم الذي يُرسل إليه الرمز هو وجهته (رقم ينتظر التوثيق قد لا يكون في الحساب بعد)
+    return rows.map(({ codeEnc, ...r }) => ({
+      ...r,
+      user: { ...r.user, phone: r.destination ?? r.user.phone },
+      code: this.crypto.decrypt(codeEnc as string),
+    }));
   }
 
   async markRelaySent(id: string, actorId: string, viewer?: { roles?: string[] }) {
@@ -468,9 +496,12 @@ export class AuthService {
 
   // ─────────────── Email verification ───────────────
 
-  async verifyEmail(userId: string, dto: VerifyCodeDto) {
+  async verifyEmail(userId: string, dto: VerifyCodeDto, currentSessionId?: string) {
+    const user = await this.prisma.user.findFirstOrThrow({ where: { id: userId, deletedAt: null } });
     await this.codes.consume(userId, VerificationPurpose.EMAIL_VERIFY, dto.code);
     await this.prisma.user.update({ where: { id: userId }, data: { emailVerifiedAt: new Date() } });
+    // أول إثبات للحساب بالبريد: كما في توثيق الرقم، تبقى جلسة من أثبت وحدها
+    if (this.isFirstProof(user)) await this.resetOnFirstProof(userId, currentSessionId, undefined);
     await this.prisma.auditLog.create({
       data: { userId, action: 'auth.email_verified', entityType: 'User', entityId: userId },
     });
@@ -517,17 +548,22 @@ export class AuthService {
     }
     await this.guard.recordSuccess(id.to, meta.ip);
 
+    // أول إثبات لبريد لم يُثبت من قبل: من سجّل ببريد غيره ربما أضاف رقمه هو ووثّقه، فيبقى
+    // له مدخل بالرمز. يُفصل ذلك الرقم (يعيد صاحب البريد إضافته وتوثيقه إن كان رقمه)
+    const dropPhone = id.kind === 'email' && !user.emailVerifiedAt && !!user.phone;
     await this.prisma.user.update({
       where: { id: user.id },
       data: {
         passwordHash: await this.crypto.hashPassword(dto.newPassword),
         ...this.verifiedNow(user, id),
+        ...(dropPhone && { phone: null, phoneVerifiedAt: null }),
       },
     });
     await this.tokens.revokeAllForUser(user.id);
     // البصمات تُحذف مع إعادة التعيين: من سرق الحساب لا يبقى له مدخل بعدها
     await this.prisma.passkey.deleteMany({ where: { userId: user.id } });
     await this.auditAuth(user.id, 'auth.password_reset', meta);
+    if (dropPhone) await this.auditAuth(user.id, 'auth.unproven_phone_removed', meta);
 
     return { message: 'Password reset — please sign in' };
   }
