@@ -974,6 +974,13 @@ export function LinksSection({ providerId, active, supplier = 'GamesDrop', kinds
               </p>
               {l.margin !== null && l.margin <= 0 && <p className="text-xs font-semibold text-bad">سعر البيع لا يغطي التكلفة.</p>}
               {l.margin === null && <p className="text-xs text-muted">عملة البيع تختلف عن عملة المورّد: راجع الربح بنفسك.</p>}
+              {l.capStop && (
+                <p className="mt-1 rounded-lg bg-bad/10 px-2 py-1 text-xs font-semibold text-bad">
+                  أوقفنا التسليم التلقائي: في الطلب {l.capStop.orderNumber ?? '—'} خصم المورّد{' '}
+                  {l.capStop.unitPrice === null ? '—' : money(l.capStop.unitPrice, l.providerCurrency)} للقطعة والحد{' '}
+                  {l.capStop.cap === null ? '—' : money(l.capStop.cap, l.providerCurrency)}. راجع السعر ثم أعد التفعيل.
+                </p>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {l.autoDelivery ? <Chip label="تسليم تلقائي" cls="bg-ok/12 text-ok" /> : <Chip label="تسليم يدوي" cls="bg-ink-400/15 text-muted" />}
