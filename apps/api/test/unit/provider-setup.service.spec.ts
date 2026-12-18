@@ -149,6 +149,15 @@ describe('ProviderSetupService', () => {
     expect(await service.catalog('prov-1', { category: 'giftcards', page: 1 })).toEqual({ total: 30, hasMore: true, offers: [] });
   });
 
+  it('ربط FazerCards فوق صف الـseed القديم يصحّح العنوان المُخمَّن إلى العنوان الموثّق، ولا يحفظ سريًا', async () => {
+    prisma.provider.findUnique.mockResolvedValueOnce({ id: 'prov-f', code: 'fazercards', baseUrl: 'https://api.fazercards.com/v1', extraConfig: {} });
+    await service.connect({ code: 'fazercards', apiKey: ` ${token} `, dailyLimit: 20 }, 'owner');
+    const data = prisma.provider.update.mock.calls[0][0].data;
+    expect(data).toMatchObject({ baseUrl: 'https://api.fzr.cards/api/v2', apiKeyEnc: `enc(${token.length})`, extraConfig: { dailyLimit: 20 } });
+    expect(data).not.toHaveProperty('apiSecretEnc');
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'providers.reconnect' }) });
+  });
+
   describe('ربط Reloadly (معرّف + مفتاح سري)', () => {
     const secret = `sec-${randomUUID()}`;
 

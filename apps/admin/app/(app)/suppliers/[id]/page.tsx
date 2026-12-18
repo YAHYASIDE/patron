@@ -13,6 +13,7 @@ import {
   ActivateAvailable, CatalogImport, DraftImport, Fact, LinksSection, ReloadlyStatus, StatusCard,
 } from '@/components/suppliers/SupplierTools';
 import { BULKEPIN_KINDS, BulkEpinStatus } from '@/components/suppliers/BulkEpinTools';
+import { FazerCardsStatus } from '@/components/suppliers/FazerCards';
 
 type Tab = 'status' | 'catalog' | 'products' | 'orders';
 const TABS: ReadonlyArray<[Tab, string]> = [
@@ -144,7 +145,8 @@ function StatusTab({ data, status, onStatus, onRetry }: {
       {status && code === 'gamesdrop' && <StatusCard s={status} onChange={onStatus} />}
       {status && code === 'reloadly' && <ReloadlyStatus s={status} onChange={onStatus} />}
       {status && code === 'bulkepin' && <BulkEpinStatus s={status} onChange={onStatus} />}
-      {status && code !== 'gamesdrop' && code !== 'reloadly' && code !== 'bulkepin' && (
+      {status && code === 'fazercards' && <FazerCardsStatus s={status} onChange={onStatus} />}
+      {status && code !== 'gamesdrop' && code !== 'reloadly' && code !== 'bulkepin' && code !== 'fazercards' && (
         <section className="surface flex flex-col gap-3 p-5">
           <p className="text-sm text-muted">مورّد قديم: لا يُربط ولا يُعدَّل من اللوحة. هذه حالته كما يراها الخادم.</p>
           <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
@@ -385,6 +387,7 @@ function ProductsTab({ data, active, dailyLimit }: { data: SupplierOverview; act
         )}
         {p.total === 0 && <Empty>لا منتج مربوط بهذا المورّد بعد.</Empty>}
       </section>
+      {data.provider.code === 'fazercards' && <LinksSection providerId={data.provider.id} active={active} supplier="FazerCards" kinds={BULKEPIN_KINDS} />}
       {data.provider.code === 'gamesdrop' && (
         <>
           <ActivateAvailable providerId={data.provider.id} active={active} dailyLimit={dailyLimit} />

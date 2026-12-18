@@ -28,6 +28,8 @@ describe('Checkout (e2e)', () => {
   let orderId: string;
 
   const PROVIDER_BASE = 'https://api.fazercards.test';
+  // محوّل FazerCards يكلّم العنوان الموثّق دائمًا (لا baseUrl المخزَّن)، فيُعترض هناك
+  const FZ = 'https://api.fzr.cards';
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
@@ -53,6 +55,9 @@ describe('Checkout (e2e)', () => {
     // undecryptable string that failed with "Invalid authentication tag length".
     const apiKeyEnc = app.get(CryptoService).encrypt('e2e-provider-api-key');
     await seed(prisma, PROVIDER_BASE, apiKeyEnc).then((ids) => { productId = ids.productId; });
+    // الكتالوج يُقرأ عند التسعير وفحص الإمكان قبل الدفع وعند الشراء: سعر القطعة 8$ ومخزون متاح
+    nock(FZ).persist().get('/api/v2/giftcards/cards').query({ category_id: 'gc_e2e' })
+      .reply(200, { ok: true, offers: [{ card_id: 'card_10', name: '$10', price_usd: '8', stock: 50 }] });
   });
 
   afterAll(async () => {
@@ -194,8 +199,8 @@ describe('Checkout (e2e)', () => {
       .expect(400));
 
   it('fulfils via the provider and marks the item DELIVERED', async () => {
-    nock(PROVIDER_BASE).post('/orders')
-      .reply(200, { order_id: 'ext-1', status: 'completed', codes: ['GIFT-CODE-1'] });
+    nock(FZ).post('/api/v2/giftcards/order')
+      .reply(200, { ok: true, order: { id: 'ord-1', kind: 'gift_card', status: 'completed', quantity: 1, cards: ['GIFT-CODE-1'] } });
 
     const item = await prisma.orderItem.findFirstOrThrow({ where: { orderId } });
     await engine.fulfilItem(item.id);
@@ -292,7 +297,7 @@ async function seed(prisma: PrismaService, providerBase: string, apiKeyEnc: stri
     },
   });
   await prisma.productProvider.create({
-    data: { productId: product.id, providerId: provider.id, providerSku: 'SKU_A', providerCost: 8 },
+    data: { productId: product.id, providerId: provider.id, providerSku: 'gc:gc_e2e:card_10', providerCost: 8 },
   });
 
   return { productId: product.id, providerId: provider.id };

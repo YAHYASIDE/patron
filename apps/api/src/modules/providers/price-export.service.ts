@@ -14,6 +14,8 @@ import { ProviderRegistry } from './provider-registry.service';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { ReloadlyAdapter } from './adapters/reloadly.adapter';
 import { BulkEpinAdapter, BULKEPIN_KINDS } from './adapters/bulkepin.adapter';
+import { FazerCardsAdapter } from './adapters/fazercards.adapter';
+import { exportFazerCards } from './fazercards-export';
 import { CATEGORIES, withRetry } from './catalog-census.service';
 import { pageRows, type Paged, type RlGiftProduct } from './reloadly-census';
 import type { AirtimeOperator } from './intl-airtime';
@@ -256,7 +258,7 @@ export class PriceExportService {
       case 'FoxReload':
         return this.stored('foxreload', 'FoxReload', emit);
       case 'FazerCards':
-        return this.stored('fazercards', 'FazerCards', emit);
+        return this.fazercards(emit);
     }
   }
 
@@ -384,6 +386,20 @@ export class PriceExportService {
 
   private pause(ms: number) {
     return ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve();
+  }
+
+  /** فاصل بين قراءتين لكتالوج FazerCards (حدّ المورّد للقراءة؛ يُصفَّر في الاختبارات). */
+  fazerGapMs = 600;
+
+  /** كتالوج FazerCards حيًا (GET فقط): كل الفئات ثم عروض كل فئة، تُكتب فور قراءتها. */
+  private async fazercards(emit: (rows: ExportRow[]) => Promise<void>): Promise<string | null> {
+    const found = await this.providerOf('fazercards');
+    if ('skip' in found) return found.skip;
+    const { adapter, creds } = await this.registry.credentialsFor(found.provider.id);
+    if (!(adapter instanceof FazerCardsAdapter)) return 'غير متصل: محوّل المورّد غير معروف';
+    const linkedOf = (skus: string[]) => this.links(found.provider.id, { providerSku: { in: skus } }, (k) => [k]);
+    await exportFazerCards(adapter, creds, emit, linkedOf, withRetry, this.fazerGapMs);
+    return null;
   }
 
   /** مورّد قديم بلا كتالوج: صف لكل منتج مربوط به بتكلفته المحفوظة، أو «غير متصل». لا طلب إلى المورّد. */

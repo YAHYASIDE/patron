@@ -307,6 +307,22 @@ describe('ProviderEngine', () => {
       expect(primary.fulfil.mock.calls[0][0].idempotencyKey).toBe('K-body');
     });
 
+    it('an unconfirmed order keeps the first-send time the adapter stored, so the re-send window is not reset', async () => {
+      prisma.providerCall.findFirst.mockResolvedValue({ ...open, responseBody: { order_id: 'unconfirmed:K-old~t1765000000000' } });
+      prisma.productProvider.findMany.mockResolvedValue([{ providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '8' }]);
+      primary.fulfil.mockResolvedValue(delivered());
+      await engine.fulfilItem('item-1');
+      expect(primary.fulfil.mock.calls[0][0].idempotencyKey).toBe('K-old~t1765000000000');
+    });
+
+    it('an unconfirmed reference that does not belong to the sent key is ignored', async () => {
+      prisma.providerCall.findFirst.mockResolvedValue({ ...open, responseBody: { order_id: 'unconfirmed:OTHER~t1765000000000' } });
+      prisma.productProvider.findMany.mockResolvedValue([{ providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '8' }]);
+      primary.fulfil.mockResolvedValue(delivered());
+      await engine.fulfilItem('item-1');
+      expect(primary.fulfil.mock.calls[0][0].idempotencyKey).toBe('K-old');
+    });
+
     it('a resolved order (explicit failure or a status row last) does not block a new purchase', async () => {
       prisma.providerCall.findFirst.mockResolvedValue({ ...open, endpoint: 'status', success: false });
       primary.fulfil.mockResolvedValue(delivered());

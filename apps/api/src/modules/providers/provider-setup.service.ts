@@ -16,6 +16,7 @@ import { BULK_CATEGORIES } from './bulk-catalog.service';
 import { ConnectProviderDto, LinkProductDto, NEEDS_SECRET, ProviderLimitsDto, SECRET_REQUIRED_MESSAGE } from './dto/provider-setup.dto';
 import { GIFT_PREFIX, RELOADLY_TOPUPS_URL } from './adapters/reloadly.adapter';
 import { BULKEPIN_BASE_URL } from './adapters/bulkepin.adapter';
+import { FAZERCARDS_API_URL } from './adapters/fazercards.adapter';
 import { rememberUnlinked } from './reloadly-giftcards.service';
 import { currencyStepsOf, usdRatesOf } from './price-context';
 import { priceLockOf } from './price-follow';
@@ -27,6 +28,7 @@ const DEFAULTS: Record<string, { name: string; baseUrl: string }> = {
   gamesdrop: { name: 'GamesDrop', baseUrl: 'https://partner.gamesdrop.io' },
   reloadly: { name: 'Reloadly', baseUrl: RELOADLY_TOPUPS_URL },
   bulkepin: { name: 'Bulk Epin', baseUrl: BULKEPIN_BASE_URL },
+  fazercards: { name: 'FazerCards', baseUrl: FAZERCARDS_API_URL },
 };
 
 /** Why a supplier did not answer, as a short code the dashboard explains. */
@@ -136,7 +138,8 @@ export class ProviderSetupService {
       isHealthy: true,
     };
     const provider = existing
-      ? await this.prisma.provider.update({ where: { id: existing.id }, data })
+      // صف قديم بعنوان آخر (صف FazerCards الذي أنشأه الـseed بعنوان مُخمَّن) يُصحَّح إلى العنوان الموثّق
+      ? await this.prisma.provider.update({ where: { id: existing.id }, data: { ...data, ...(existing.baseUrl !== def.baseUrl && { baseUrl: def.baseUrl }) } })
       : await this.prisma.provider.create({
           // a new supplier starts last in the failover order
           data: { code: dto.code, name: def.name, baseUrl: def.baseUrl, priority: 100, ...data },

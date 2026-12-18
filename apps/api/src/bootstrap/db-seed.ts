@@ -257,7 +257,7 @@ export async function runSeed(client?: PrismaClient): Promise<void> {
     const providers = [
       {
         code: 'fazercards', name: 'FazerCards',
-        baseUrl: process.env.FAZERCARDS_BASE_URL ?? 'https://api.fazercards.com/v1',
+        baseUrl: process.env.FAZERCARDS_BASE_URL ?? 'https://api.fzr.cards/api/v2',
         apiKeyEnc: encrypt(process.env.FAZERCARDS_API_KEY ?? 'REPLACE_ME'),
         priority: 0, timeoutMs: 20000, maxRetries: 2, lowBalanceAlert: 500,
       },
