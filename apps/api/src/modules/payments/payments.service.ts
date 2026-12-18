@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PaymentGateway as GatewayEnum, PaymentStatus, Prisma, WalletTxnType } from '@prisma/client';
 
@@ -24,6 +24,13 @@ import { TRANSFER_UNDER_REVIEW_SQL, transferUnderReview } from './transfer-revie
 /** الطلب دُفع أو أُلغي: لا تحويل ولا إيصال له بعد الآن (رمز تعرضه واجهة المتجر برسالة مفهومة). */
 const orderNotAwaitingPayment = () =>
   new BadRequestException({ message: 'This order is not awaiting payment', error: 'ORDER_NOT_AWAITING_PAYMENT' });
+/** راجع الموظف التحويل (وافق أو رفض): لا يُعدَّل بلاغه بعد الآن. */
+const paymentAlreadyReviewed = () =>
+  new BadRequestException({ message: 'This payment has already been reviewed', error: 'PAYMENT_ALREADY_REVIEWED' });
+
+/** سجل الدفعة الخام، أو دالة تبنيه من السجل الحالي تحت قفل الدفعة. */
+type RawBuilder = (current: Prisma.JsonValue | null) => unknown;
+type RawOrBuilder = unknown;
 
 /** What the customer reported for a manual transfer, kept on the payment. */
 interface TransferReport {
@@ -241,11 +248,11 @@ export class PaymentsService {
    * once. The conditional updateMany makes a replayed webhook a no-op instead of
    * a double fulfilment.
    */
-  markCaptured(paymentId: string, gatewayRef: string, raw?: unknown) {
+  markCaptured(paymentId: string, gatewayRef: string, raw?: RawOrBuilder) {
     return this.prisma.$transaction((tx) => this.capture(tx, paymentId, gatewayRef, raw));
   }
 
-  private async capture(tx: Prisma.TransactionClient, paymentId: string, gatewayRef: string, raw?: unknown) {
+  private async capture(tx: Prisma.TransactionClient, paymentId: string, gatewayRef: string, rawOrBuild?: RawOrBuilder) {
     // ADR 010 — payment (rank 3) is claimed first here only because the order
     // id is not known until the payment row is read. The lock is then taken
     // in canonical order before either row is *modified*.
@@ -257,6 +264,12 @@ export class PaymentsService {
       { rank: LockRank.ORDER, id: target.orderId },
       { rank: LockRank.PAYMENT, id: paymentId },
     ]);
+    // سجلٌّ يُبنى من الدفعة كما هي تحت القفل (مراجعة الموظف تُدمج في بلاغ الزبون ولا تمحوه)
+    let raw: unknown = rawOrBuild;
+    if (typeof rawOrBuild === 'function') {
+      const current = await tx.payment.findUniqueOrThrow({ where: { id: paymentId }, select: { rawResponse: true } });
+      raw = (rawOrBuild as RawBuilder)(current.rawResponse);
+    }
 
     // حالة الطلب تُقرأ تحت قفله قبل لمس الدفعة: دفعة ثانية لطلب دُفع (أو أُلغي) لا تمرّ
     // بحالة CAPTURED أبدًا، وإلا اصطدمت بالفهرس payments_one_settled_per_order وبقي
@@ -456,9 +469,7 @@ export class PaymentsService {
     if (!payment) throw new NotFoundException('Payment not found');
     if (payment.userId !== userId) throw new ForbiddenException('This payment belongs to another account');
     if (payment.gateway !== 'MANUAL') throw new BadRequestException('Only a manual transfer takes a transaction reference');
-    if (!['INITIATED', 'AUTHORIZED'].includes(payment.status)) {
-      throw new BadRequestException('This payment has already been reviewed');
-    }
+    if (!['INITIATED', 'AUTHORIZED'].includes(payment.status)) throw paymentAlreadyReviewed();
     if (payment.order.status !== 'PENDING_PAYMENT') throw orderNotAwaitingPayment();
 
     const account = (await this.manual.accounts()).find((a) => a.id === dto.accountId && isUsable(a));
@@ -477,13 +488,27 @@ export class PaymentsService {
       hasProof: true,
       submittedAt: new Date().toISOString(),
     };
-    await this.prisma.payment.update({
-      where: { id: paymentId },
-      data: {
-        status: PaymentStatus.AUTHORIZED,
-        rawResponse: JSON.parse(JSON.stringify({ transfer })) as Prisma.InputJsonValue,
-        version: { increment: 1 },
-      },
+    await this.prisma.$transaction(async (tx) => {
+      // تحت قفل الطلب ثم الدفعة (ADR 010، كما في الالتقاط): موافقة أو رفض أو دفع من المحفظة
+      // متزامن إمّا يسبق فيُرفض البلاغ، وإمّا ينتظر فيرى البلاغ. لا يُعاد تحويلٌ مُلتقَط إلى AUTHORIZED
+      await acquireLocks(tx, [
+        { rank: LockRank.ORDER, id: payment.orderId },
+        { rank: LockRank.PAYMENT, id: paymentId },
+      ]);
+      const order = await tx.order.findUnique({ where: { id: payment.orderId }, select: { status: true } });
+      if (order?.status !== 'PENDING_PAYMENT') throw orderNotAwaitingPayment();
+      const current = await tx.payment.findUnique({ where: { id: paymentId }, select: { rawResponse: true } });
+      // دمج لا استبدال: يبقى ما سُجّل على الدفعة من قبل
+      const raw = { ...((current?.rawResponse as Record<string, unknown> | null) ?? {}), transfer };
+      const { count } = await tx.payment.updateMany({
+        where: { id: paymentId, status: { in: [PaymentStatus.INITIATED, PaymentStatus.AUTHORIZED] } },
+        data: {
+          status: PaymentStatus.AUTHORIZED,
+          rawResponse: JSON.parse(JSON.stringify(raw)) as Prisma.InputJsonValue,
+          version: { increment: 1 },
+        },
+      });
+      if (count === 0) throw paymentAlreadyReviewed();
     });
     // the owner's inbox: a transfer to check (closed by the approval's order.paid, or by a rejection)
     await this.staffEvents?.transferReported({
@@ -502,8 +527,7 @@ export class PaymentsService {
     if (!payment) throw new NotFoundException('Payment not found');
     if (payment.userId !== userId) throw new ForbiddenException('This payment belongs to another account');
     if (payment.gateway !== 'MANUAL') throw new BadRequestException('Only a manual transfer takes a receipt');
-    const reviewed = () => new BadRequestException('This payment has already been reviewed');
-    if (!['INITIATED', 'AUTHORIZED'].includes(payment.status)) throw reviewed();
+    if (!['INITIATED', 'AUTHORIZED'].includes(payment.status)) throw paymentAlreadyReviewed();
     // طلب دُفع من المحفظة أو أُلغي: إيصال يُرفق الآن يصنع تحويلًا «قيد المراجعة» لا يراه أحد
     if (payment.order?.status !== 'PENDING_PAYMENT') throw orderNotAwaitingPayment();
     return this.uploads.saveProof(paymentId, file, userId, async (tx) => {
@@ -513,7 +537,7 @@ export class PaymentsService {
       const order = await tx.order.findUnique({ where: { id: payment.orderId }, select: { status: true } });
       if (order?.status !== 'PENDING_PAYMENT') throw orderNotAwaitingPayment();
       const now = await tx.payment.findUnique({ where: { id: paymentId }, select: { status: true } });
-      if (!now || !['INITIATED', 'AUTHORIZED'].includes(now.status)) throw reviewed();
+      if (!now || !['INITIATED', 'AUTHORIZED'].includes(now.status)) throw paymentAlreadyReviewed();
     });
   }
 
@@ -545,7 +569,8 @@ export class PaymentsService {
   async approveManual(paymentId: string, actorId: string) {
     const payment = await this.prisma.payment.findUnique({ where: { id: paymentId } });
     if (!payment || payment.gateway !== 'MANUAL') throw new NotFoundException('Manual payment not found');
-    if (payment.status === PaymentStatus.CAPTURED) return { status: 'CAPTURED' as const };
+    const settled = this.reviewOutcome(payment);
+    if (settled) return settled;
     // INITIATED بإيصال مرفوع (لم يُرسل الزبون المرجع) يُراجَع كذلك؛ الحسم نفسه تحت أقفال الالتقاط
     // (الطلب ثم الدفعة)، والإيصال لا يُحذف بعد رفعه بل يُستبدل فقط
     const withoutReference = payment.status === PaymentStatus.INITIATED && (await this.uploads.hasProof(paymentId));
@@ -554,10 +579,16 @@ export class PaymentsService {
     }
 
     const review = { decision: 'approved', by: actorId, at: new Date().toISOString(), ...(withoutReference && { withoutReference: true }) };
-    const raw = { ...((payment.rawResponse as Record<string, unknown> | null) ?? {}), review };
-    const result = await this.markCaptured(payment.id, payment.gatewayRef ?? `manual_${payment.id}`, raw);
+    // يُبنى تحت قفل الالتقاط من الدفعة كما هي حينها: بلاغ وصل للتو لا يُمحى
+    const build: RawBuilder = (current) => ({ ...((current as Record<string, unknown> | null) ?? {}), review });
+    const result = await this.markCaptured(payment.id, payment.gatewayRef ?? `manual_${payment.id}`, build);
     // الطلب دُفع بطريق آخر أثناء المراجعة: نُحّي التحويل في قائمة الدفعات المكررة ليُعاد للزبون
     const duplicate = 'duplicate' in result && result.duplicate === true;
+    if (result.alreadyCaptured && !duplicate) {
+      // لم تلتقطها هذه الموافقة: رفضٌ أو موافقةٌ أخرى سبقتها تحت القفل. تُقال الحالة الحقيقية ولا يُكتب تدقيق
+      const now = await this.prisma.payment.findUnique({ where: { id: paymentId }, select: { status: true, failureCode: true } });
+      return this.reviewOutcome(now) ?? { status: 'CAPTURED' as const };
+    }
     await this.prisma.$transaction((tx) =>
       this.audit.record(tx, {
         actorId, action: 'payments.manual.approve', entityType: 'Payment', entityId: payment.id,
@@ -569,6 +600,23 @@ export class PaymentsService {
       return { status: 'FAILED' as const, error: 'DUPLICATE_PAYMENT' };
     }
     return { status: 'CAPTURED' as const };
+  }
+
+  /**
+   * نتيجة مراجعة حُسمت من قبل: مُلتقَطة (أو استُرجعت بعدها) فتُعاد كما هي، ومنحّاة لأنها مكررة،
+   * أو مرفوضة فيُرفض تأكيدها (409). null: ما زالت تنتظر القرار.
+   */
+  private reviewOutcome(p: { status: PaymentStatus; failureCode: string | null } | null) {
+    if (!p) throw new NotFoundException('Manual payment not found');
+    const captured: PaymentStatus[] = [PaymentStatus.CAPTURED, PaymentStatus.PARTIALLY_REFUNDED, PaymentStatus.REFUNDED];
+    if (captured.includes(p.status)) return { status: 'CAPTURED' as const };
+    if (p.status === PaymentStatus.FAILED && p.failureCode === 'duplicate_payment') {
+      return { status: 'FAILED' as const, error: 'DUPLICATE_PAYMENT' };
+    }
+    if (p.status === PaymentStatus.FAILED) {
+      throw new ConflictException({ message: 'هذا التحويل رُفض من قبل، فلا يمكن تأكيده', error: 'PAYMENT_ALREADY_REJECTED' });
+    }
+    return null;
   }
 
   /** Staff could not find the transfer: the payment fails and the customer can pay again. */

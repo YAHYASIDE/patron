@@ -788,6 +788,8 @@ describe('OrdersService', () => {
       expect(res.stuckSupplier.items[1]).toEqual(expect.objectContaining({ itemId: 'i2', unconfirmed: false, provider: null }));
       const where = prisma.orderItem.findMany.mock.calls[0][0].where;
       expect(where.status).toBe('PROCESSING');
+      // ومنها بند بقي عند المورّد بعد استرجاع سُوّي عبر البوابة: لا يُنسى
+      expect(where.order.is.status.in).toEqual(expect.arrayContaining(['PAID', 'PROCESSING', 'REFUNDED']));
       expect(where.updatedAt.lt.getTime()).toBeLessThanOrEqual(Date.now() - 30 * 60_000 + 1000);
       // ولا يُعدّ الطلب نفسه مرتين في «تأخّر التسليم»
       const lateWhere = prisma.order.findMany.mock.calls[1][0].where;

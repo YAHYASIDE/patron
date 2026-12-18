@@ -759,7 +759,8 @@ export class OrdersService {
     const stuckWhere: Prisma.OrderItemWhereInput = {
       status: 'PROCESSING',
       updatedAt: { lt: new Date(Date.now() - STUCK_SUPPLIER_MINUTES * 60_000) },
-      order: { is: { status: { in: DELIVERABLE } } },
+      // والطلب المسترجَع أيضًا: استرجاعٌ عبر البوابة سُوّي والبند ما زال عند المورّد يحسمه المالك معه
+      order: { is: { status: { in: [...DELIVERABLE, 'REFUNDED'] } } },
     };
     const lateWhere: Prisma.OrderWhereInput = {
       status: { in: ['PAID', 'PROCESSING'] },

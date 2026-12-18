@@ -620,6 +620,71 @@ describe('Money states: payments, refunds, cancels and coupons on a real databas
       expect(staffEvents.refundedWithItemInFlight).toHaveBeenCalledWith({ refundId: refund.id, orderId: order.id, orderNumber: order.orderNumber });
       // لا شيء في المحفظة: المال عاد إلى البطاقة
       expect(await prisma.walletTransaction.count({ where: { referenceId: refund.id } })).toBe(0);
+
+      // البند لا يُنسى: يظهر في «معلّق عند المورّد» بعد المهلة، ويغلقه المالك على الطلب المسترجَع
+      const itemId = order.items[0].id;
+      await prisma.$executeRaw`UPDATE "order_items" SET "updatedAt" = NOW() - INTERVAL '2 hours' WHERE "id" = ${itemId}::uuid`;
+      expect((await orders.attention()).stuckSupplier.items.find((i) => i.itemId === itemId)).toMatchObject({ order: { id: order.id, status: 'REFUNDED' } });
+      await orders.closeSupplierOrder(order.id, itemId, adminId);
+      expect((await prisma.orderItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe('FAILED');
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('REFUNDED');
+      expect((await orders.attention()).stuckSupplier.items.map((i) => i.itemId)).not.toContain(itemId);
+    });
+
+    it('a transfer report racing the approval of an INITIATED transfer with a receipt: captured once, order paid, nothing undone', async () => {
+      const manual = {
+        accounts: jest.fn().mockResolvedValue([
+          { id: 'acc1', method: 'Bankily', countries: ['MR'], accountName: 'P', accountNumber: '1', kind: 'mobile', enabled: true },
+        ]),
+      };
+      const metrics = { paymentsTotal: { inc: jest.fn() }, orderValue: { inc: jest.fn() }, webhooksTotal: { inc: jest.fn() } };
+      const svc = new PaymentsService(
+        prisma, {} as any, new OutboxService(prisma), metrics as any, new AuditService(prisma), manual as any, new UploadsService(prisma), wallet,
+      );
+      for (let i = 0; i < 4; i++) {
+        const order = await newOrder();
+        const transfer = await newPayment(order.id, 'MANUAL', 'INITIATED');
+        await svc.attachProof(transfer.id, userId, JPEG);
+
+        const [reported, approved] = await Promise.allSettled([
+          svc.submitTransfer(transfer.id, userId, { accountId: 'acc1', payerPhone: '22244455', reference: `TX-${i}` }),
+          svc.approveManual(transfer.id, adminId),
+        ]);
+        expect(approved).toMatchObject({ status: 'fulfilled', value: { status: 'CAPTURED' } });
+
+        const after = await prisma.payment.findUniqueOrThrow({ where: { id: transfer.id } });
+        expect(after.status).toBe('CAPTURED');
+        expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PAID');
+        const raw = after.rawResponse as { review?: { decision?: string }; transfer?: { reference?: string } };
+        expect(raw.review?.decision).toBe('approved');
+        if (reported.status === 'fulfilled') {
+          // الإبلاغ سبق: بياناته محفوظة بجانب الموافقة
+          expect(raw.transfer?.reference).toBe(`TX-${i}`);
+        } else {
+          expect(['ORDER_NOT_AWAITING_PAYMENT', 'PAYMENT_ALREADY_REVIEWED']).toContain(err(reported));
+        }
+        // موافقة ثانية لا تُنحّي الدفعة الوحيدة الحقيقية
+        await expect(svc.approveManual(transfer.id, adminId)).resolves.toEqual({ status: 'CAPTURED' });
+        expect((await prisma.payment.findUniqueOrThrow({ where: { id: transfer.id } })).status).toBe('CAPTURED');
+        expect(await prisma.payment.count({ where: { orderId: order.id, failureCode: 'duplicate_payment' } })).toBe(0);
+        expect(await prisma.auditLog.count({ where: { action: 'payments.manual.approve', entityId: transfer.id } })).toBe(1);
+      }
+    });
+
+    it('approving a rejected transfer is refused with its real state, and nothing is audited', async () => {
+      const order = await newOrder();
+      const transfer = await newPayment(order.id, 'MANUAL', 'AUTHORIZED');
+      const metrics = { paymentsTotal: { inc: jest.fn() }, orderValue: { inc: jest.fn() }, webhooksTotal: { inc: jest.fn() } };
+      const svc = new PaymentsService(
+        prisma, {} as any, new OutboxService(prisma), metrics as any, new AuditService(prisma), {} as any, new UploadsService(prisma), wallet,
+      );
+      await svc.rejectManual(transfer.id, 'لم يصل', adminId);
+      await expect(svc.approveManual(transfer.id, adminId)).rejects.toMatchObject({
+        status: 409, response: expect.objectContaining({ error: 'PAYMENT_ALREADY_REJECTED' }),
+      });
+      expect((await prisma.payment.findUniqueOrThrow({ where: { id: transfer.id } })).status).toBe('FAILED');
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PENDING_PAYMENT');
+      expect(await prisma.auditLog.count({ where: { action: 'payments.manual.approve', entityId: transfer.id } })).toBe(0);
     });
 
     it('a wallet refund still waits for the item with the supplier (nothing has left yet)', async () => {
