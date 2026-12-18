@@ -178,6 +178,15 @@ second purchase. Test offer 999 proves the token without real stock.
     `/keys` and `/cards`. Backups skip them unless referenced, and since
     Dec 2026 the backup streams (pages of 500 rows, temp file, chunked Drive
     upload), so its memory does not grow with the catalog.
+- Reloadly census (`ReloadlyCensusService`, 18 Dec 2026, read only): 12 min after boot once per
+  version (marker/result `supplier.reloadly_census.v1`) or `POST /admin/providers/reloadly/census`
+  (providers.read). Airtime operators for MR ML SN MA DZ TN EG SA AE TR FR ES, the whole gift-card
+  catalog aggregated page by page (separate OAuth token per audience: `ReloadlyAdapter.read(creds,
+  'topups'|'giftcards', path)`), prepaid Visa/Mastercard, and a price comparison with GamesDrop-linked
+  shop products (`reloadly-census.ts`: brand key = `cardBrand` + aliases, same face value + currency,
+  same country or wide area; GamesDrop cost = `costPrice`, else `providerCost`). Log prefixes
+  `reloadly airtime|mauritania|operators|giftcards|visa|compare|census`. Sandbox prices may be fake
+  (`sandbox` flag in the result).
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another

@@ -8,7 +8,20 @@ import {
 export const RELOADLY_TOPUPS_URL = 'https://topups.reloadly.com';
 export const RELOADLY_SANDBOX_URL = 'https://topups-sandbox.reloadly.com';
 const AUTH_URL = 'https://auth.reloadly.com';
-const ACCEPT = 'application/com.reloadly.topups-v1+json';
+
+/**
+ * خدمتا Reloadly: الشحن والبطاقات. لكل خدمة خادمها الحقيقي والتجريبي وترويسة Accept، ورمز منفصل
+ * (audience مختلف). البطاقات تُقرأ فقط (إحصاء الكتالوج)، لا شراء منها.
+ */
+export type ReloadlyService = 'topups' | 'giftcards';
+const SERVICES: Record<ReloadlyService, { live: string; sandbox: string; accept: string }> = {
+  topups: { live: RELOADLY_TOPUPS_URL, sandbox: RELOADLY_SANDBOX_URL, accept: 'application/com.reloadly.topups-v1+json' },
+  giftcards: {
+    live: 'https://giftcards.reloadly.com',
+    sandbox: 'https://giftcards-sandbox.reloadly.com',
+    accept: 'application/com.reloadly.giftcards-v1+json',
+  },
+};
 
 /** يُجدَّد الرمز قبل انتهائه بهذه المدة، فلا يصل طلب شراء برمز منتهٍ. */
 const TOKEN_MARGIN_MS = 60_000;
@@ -84,17 +97,23 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
 
   private readonly tokens = new Map<string, TokenEntry>();
 
-  /** خادم الشحن الذي يُطلب له الرمز: يحدده وضع التجربة فقط، فلا يُرسل الرمز إلى عنوان آخر. */
-  private base(creds: ProviderCredentials) {
-    return creds.config?.sandbox === true ? RELOADLY_SANDBOX_URL : RELOADLY_TOPUPS_URL;
+  /** الخادم الذي يُطلب له الرمز: تحدده الخدمة ووضع التجربة فقط، فلا يُرسل الرمز إلى عنوان آخر. */
+  private base(creds: ProviderCredentials, service: ReloadlyService = 'topups') {
+    const s = SERVICES[service];
+    return creds.config?.sandbox === true ? s.sandbox : s.live;
+  }
+
+  /** هل الحساب في وضع التجربة؟ (أسعار التجربة قد لا تكون حقيقية). */
+  isSandbox(creds: ProviderCredentials) {
+    return creds.config?.sandbox === true;
   }
 
   /**
    * رمز الوصول من الذاكرة أو من Reloadly. فشل هذا الطلب لا يشتري شيئًا أبدًا، فيُرمى خطأً
    * «لم يُنفَّذ» حتى لا يُفهم مهلةً بعد طلب شراء. جسم الرد لا يُحفظ (قد يحمل تفاصيل الحساب).
    */
-  private async token(creds: ProviderCredentials, fresh = false): Promise<string> {
-    const audience = this.base(creds);
+  private async token(creds: ProviderCredentials, fresh = false, service: ReloadlyService = 'topups'): Promise<string> {
+    const audience = this.base(creds, service);
     const key = `${audience}|${creds.apiKey}`;
     const cached = this.tokens.get(key);
     if (!fresh && cached && cached.expiresAt > Date.now()) return cached.token;
@@ -127,16 +146,27 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
   }
 
   /** طلب إلى خادم الشحن بالرمز؛ عند 401 يُجدَّد الرمز ويُعاد الطلب مرة واحدة (401 يعني أنه لم يُنفَّذ). */
-  private async call<T>(creds: ProviderCredentials, path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-    const target = { ...creds, baseUrl: this.base(creds) };
+  private async call<T>(
+    creds: ProviderCredentials,
+    path: string,
+    init: { method?: string; body?: unknown } = {},
+    service: ReloadlyService = 'topups',
+  ): Promise<T> {
+    const target = { ...creds, baseUrl: this.base(creds, service) };
+    const accept = SERVICES[service].accept;
     const send = (token: string) =>
-      this.request<T>(target, path, { method: init.method ?? 'GET', body: init.body, headers: { authorization: `Bearer ${token}`, accept: ACCEPT } });
+      this.request<T>(target, path, { method: init.method ?? 'GET', body: init.body, headers: { authorization: `Bearer ${token}`, accept } });
     try {
-      return await send(await this.token(creds));
+      return await send(await this.token(creds, false, service));
     } catch (err) {
       if (!(err instanceof ProviderHttpError) || err.status !== 401 || /auth failed/.test(err.message)) throw err;
-      return send(await this.token(creds, true));
+      return send(await this.token(creds, true, service));
     }
+  }
+
+  /** طلب GET للقراءة فقط (كتالوج المشغّلين أو البطاقات)، بالرمز الخاص بالخدمة. لا يشتري شيئًا. */
+  read<T>(creds: ProviderCredentials, service: ReloadlyService, path: string): Promise<T> {
+    return this.call<T>(creds, path, { method: 'GET' }, service);
   }
 
   async fulfil(req: FulfilRequest, creds: ProviderCredentials): Promise<FulfilOutcome> {
