@@ -7,6 +7,7 @@ describe('HealthController', () => {
   let disk: any;
   let prisma: any;
   let fulfilment: any;
+  let config: any;
   let controller: HealthController;
 
   beforeEach(() => {
@@ -19,7 +20,8 @@ describe('HealthController', () => {
       provider: { findMany: jest.fn().mockResolvedValue([]) },
     };
     fulfilment = { client: Promise.resolve({ ping: jest.fn().mockResolvedValue('PONG') }) };
-    controller = new HealthController(health, prismaIndicator, memory, disk, prisma, fulfilment);
+    config = { get: jest.fn().mockReturnValue(undefined) };
+    controller = new HealthController(health, prismaIndicator, memory, disk, prisma, fulfilment, config);
   });
 
   describe('live', () => {
@@ -28,6 +30,25 @@ describe('HealthController', () => {
       expect(res).toEqual({ status: 'ok', uptime: expect.any(Number), pid: process.pid });
       expect(health.check).not.toHaveBeenCalled();
       expect(prismaIndicator.pingCheck).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('full: التفاصيل لمن يحمل رمز المقاييس فقط', () => {
+    it('يرفض بلا رمز أو برمز خاطئ، ويقبل الرمز الصحيح', () => {
+      config.get.mockReturnValue('s'.repeat(16));
+      expect(() => controller.full()).toThrow();
+      expect(() => controller.full('Bearer nope')).toThrow();
+      expect(() => controller.full(`Bearer ${'s'.repeat(16)}`)).not.toThrow();
+    });
+
+    it('بلا رمز مضبوط: مغلق في الإنتاج', () => {
+      const env = process.env.NODE_ENV;
+      process.env.NODE_ENV = 'production';
+      try {
+        expect(() => controller.full()).toThrow();
+      } finally {
+        process.env.NODE_ENV = env;
+      }
     });
   });
 

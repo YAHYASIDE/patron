@@ -28,8 +28,9 @@ const nextConfig = {
   // (and to silence the multi-lockfile warning during local builds).
   outputFileTracingRoot: import.meta.dirname,
   images: {
-    // Product/banner art is served from the API or remote CDNs; allow https hosts.
-    remotePatterns: [{ protocol: 'https', hostname: '**' }],
+    // المتجر لا يستعمل next/image؛ إيقاف المحسِّن يغلق /_next/image الذي كان يجلب ويعالج صورًا
+    // من أي موقع https على خادم بذاكرة 512MB.
+    unoptimized: true,
   },
 };
 

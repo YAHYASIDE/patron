@@ -1,4 +1,5 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Headers, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   DiskHealthIndicator, HealthCheck, HealthCheckService, HealthIndicatorResult,
   MemoryHealthIndicator, PrismaHealthIndicator,
@@ -18,7 +19,8 @@ import { QUEUES } from '../../modules/queues/queue.constants';
  *                   or a database blip restarts every pod and makes it worse.
  *  /health/ready  — can it serve traffic? Checks dependencies; failing here
  *                   removes the pod from the load balancer without killing it.
- *  /health        — full detail, for humans and dashboards.
+ *  /health        — full detail, for humans and dashboards. يحتاج رمز METRICS_TOKEN مثل /metrics:
+ *                   تفاصيله (الطابور المتعثر والمورّدون) لا تخص العموم، وكل طلب يشغّل استعلامات.
  */
 @ApiExcludeController()
 @Public()
@@ -31,6 +33,7 @@ export class HealthController {
     private disk: DiskHealthIndicator,
     private prisma: PrismaService,
     @InjectQueue(QUEUES.FULFILMENT) private fulfilment: Queue,
+    private config: ConfigService,
   ) {}
 
   @Get('live')
@@ -49,7 +52,9 @@ export class HealthController {
 
   @Get()
   @HealthCheck()
-  full() {
+  full(@Headers('authorization') auth?: string) {
+    const expected = this.config.get<string>('observability.metricsToken');
+    if (expected ? auth !== `Bearer ${expected}` : process.env.NODE_ENV === 'production') throw new UnauthorizedException();
     return this.health.check([
       () => this.prismaIndicator.pingCheck('database', this.prisma, { timeout: 3000 }),
       () => this.checkRedis(),
