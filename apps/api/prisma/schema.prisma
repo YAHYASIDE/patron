@@ -586,6 +586,15 @@ model ProviderCall {
   attemptNo      Int     @default(1)
   durationMs     Int?
 
+  // طلب شراء مفتوح عند المورّد لم يُحسم بعد: نيةٌ تُكتب وتُثبَّت قبل الإرسال (responseBody فارغ)، ثم
+  // قَبول أو مهلة. صفّ واحد على الأكثر لكل بند (الفهرس الفريد الجزئي provider_calls_one_open_per_item)،
+  // فلا شراء ثانٍ للبند ولا تسليم يدوي ولا مورّد آخر قبل حسمه.
+  openOrder     Boolean   @default(false)
+  // محاولات المسوّي لحسم هذا الطلب عند المورّد نفسه، وآخرها، وإجابات «غير موجود» المتتالية
+  checks        Int       @default(0)
+  checkedAt     DateTime?
+  notFoundCount Int       @default(0)
+
   createdAt DateTime @default(now())
 
   @@index([orderItemId])
@@ -677,16 +686,19 @@ model OrderItem {
 
   // Provider chosen when the quote was priced. The engine may fail over to a
   // different one, but the cost we committed to is the frozen unitCost.
-  plannedProviderId     String? @db.Uuid
-  fulfilledByProviderId String? @db.Uuid
-  attemptCount          Int     @default(0)
+  plannedProviderId     String?   @db.Uuid
+  fulfilledByProviderId String?   @db.Uuid
+  attemptCount          Int       @default(0)
   lastError             String?
-  version               Int     @default(0)
+  version               Int       @default(0)
+  // وقت آخر حجز للبند من محرّك المورّدين: حجزٌ بلا نية شراء بعده طويلًا (توقف العامل قبل الإرسال) يُحرَّر للموظف
+  claimedAt             DateTime?
 
   inputs        OrderInput[]
   results       OrderResult[]
   providerCalls ProviderCall[]
   assignedCodes ProductCode[]
+  heldResults   SupplierHeldResult[]
 
   review Review?
 
@@ -731,6 +743,30 @@ model OrderResult {
 
   @@index([orderItemId])
   @@map("order_results")
+}
+
+/// أكواد سلّمها مورّد بعد أن حُسم البند بطريق آخر (تسليم يدوي، مخزون، استرجاع، إلغاء، فشل) أو تسليمٌ
+/// ثانٍ للبند نفسه: اشتباه دفع مزدوج. مشفّرة كنتائج الطلب، لا تصل إلى الزبون آليًا، ويكشفها الموظف
+/// بصلاحية مع سجل تدقيق.
+model SupplierHeldResult {
+  id           String    @id @default(uuid()) @db.Uuid
+  orderItemId  String    @db.Uuid
+  orderItem    OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  // المورّد الذي سلّمها (بلا مفتاح أجنبي: جدول المورّدين لا يدخل النسخة الاحتياطية، والنسخة تُستعاد بدونه)
+  providerId   String    @db.Uuid
+  providerRef  String
+  /// after_manual | after_stock | second_delivery | after_failed | after_refunded | after_cancelled …
+  reason       String
+  resultType   String
+  valueEnc     String // AES-256-GCM ciphertext
+  position     Int       @default(0)
+  revealedAt   DateTime?
+  revealedById String?   @db.Uuid
+  createdAt    DateTime  @default(now())
+
+  @@unique([orderItemId, providerRef, position])
+  @@index([createdAt])
+  @@map("supplier_held_results")
 }
 
 // ═══════════════ PAYMENTS ═══════════════
