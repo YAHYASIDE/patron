@@ -6,6 +6,7 @@ import { ProviderEngine } from './provider-engine.service';
 import { ProviderSetupService } from './provider-setup.service';
 import { PriceWatchService } from './price-watch.service';
 import { CatalogImportService } from './catalog-import.service';
+import { ReloadlyCensusService } from './reloadly-census.service';
 import { OrdersService } from '../orders/orders.service';
 import {
   AutoDeliveryDto, CatalogQueryDto, ConnectProviderDto, LinkProductDto, ProviderLimitsDto, SaveGamesDropDraftsDto, DraftBrandQueryDto, ActivateAvailableDto, PriceWatchDto,
@@ -24,6 +25,7 @@ export class ProvidersController {
     private orders: OrdersService,
     private priceWatch: PriceWatchService,
     private catalogImport: CatalogImportService,
+    private reloadlyCensus: ReloadlyCensusService,
   ) {}
 
   @RequirePermissions('providers.read') @Get()
@@ -147,6 +149,15 @@ export class ProvidersController {
   @RequirePermissions('providers.write', 'catalog.write') @HttpCode(202) @Post('catalog-import/run')
   runCatalogImport(@CurrentUser('id') actorId: string) {
     return this.catalogImport.start(actorId);
+  }
+
+  /**
+   * يعيد إحصاء كتالوج Reloadly ومقارنة أسعاره بـ GamesDrop الآن، ويعيد الملخص المحفوظ.
+   * قراءة فقط عند Reloadly: لا شراء ولا تعديل على المنتجات. null إن لم يكن Reloadly مربوطًا.
+   */
+  @RequirePermissions('providers.read') @HttpCode(200) @Post('reloadly/census')
+  runReloadlyCensus() {
+    return this.reloadlyCensus.run();
   }
 
   /** The supplier's documented test purchase (GamesDrop offer 999): no real stock, no real money. */
