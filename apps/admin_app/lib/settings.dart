@@ -25,6 +25,18 @@ class AppSettings extends ChangeNotifier {
   static const _kDevice = 'settings.deviceId';
   static const _kRelock = 'settings.relockMinutes';
   static const _kHome = 'cache.home';
+  static const _kTouchSounds = 'settings.touchSounds';
+  static const _kAlertSounds = 'settings.alertSounds';
+  static const _kVibration = 'settings.vibration';
+  static const _kMutedUntil = 'settings.alertsMutedUntil';
+  static const _kSeenNotices = 'alerts.seen';
+  static const _kNotifyAsked = 'alerts.permissionAsked';
+
+  /// مدة «كتم مؤقت لمدة ساعة».
+  static const muteFor = Duration(hours: 1);
+
+  /// أقصى عدد من مفاتيح التنبيهات المرئية نحفظه (الأحدث فقط).
+  static const seenLimit = 300;
 
   /// How long the app may stay in the background before the fingerprint is
   /// asked again. The owner picks one in the settings screen.
@@ -61,6 +73,60 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ─── الأصوات والتنبيهات ───
+
+  /// نقرة صوتية واهتزاز خفيف عند لمس الأزرار والقوائم (مفعّل افتراضيًا).
+  bool get touchSounds => _prefs.getBool(_kTouchSounds) ?? true;
+
+  /// نغمة عند وصول تنبيه جديد من الفريق (مفعّلة افتراضيًا).
+  bool get alertSounds => _prefs.getBool(_kAlertSounds) ?? true;
+
+  /// اهتزاز عند وصول تنبيه جديد (مفعّل افتراضيًا).
+  bool get vibration => _prefs.getBool(_kVibration) ?? true;
+
+  Future<void> setTouchSounds(bool on) => _setBool(_kTouchSounds, on);
+  Future<void> setAlertSounds(bool on) => _setBool(_kAlertSounds, on);
+  Future<void> setVibration(bool on) => _setBool(_kVibration, on);
+
+  /// نهاية الكتم المؤقت، أو null إن لم يكن هناك كتم.
+  DateTime? get mutedUntil {
+    final ms = _prefs.getInt(_kMutedUntil);
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  bool isMuted(DateTime now) {
+    final until = mutedUntil;
+    return until != null && now.isBefore(until);
+  }
+
+  Future<void> muteForAnHour(DateTime now) async {
+    await _prefs.setInt(_kMutedUntil, now.add(muteFor).millisecondsSinceEpoch);
+    notifyListeners();
+  }
+
+  Future<void> unmute() async {
+    await _prefs.remove(_kMutedUntil);
+    notifyListeners();
+  }
+
+  /// مفاتيح التنبيهات التي رآها التطبيق (`id#remindCount`)، أو null قبل أول تحميل.
+  Set<String>? get seenNotices => _prefs.getStringList(_kSeenNotices)?.toSet();
+
+  Future<void> saveSeenNotices(Iterable<String> keys) {
+    final list = keys.toList();
+    return _prefs.setStringList(
+        _kSeenNotices, list.length > seenLimit ? list.sublist(list.length - seenLimit) : list);
+  }
+
+  /// هل عرضنا شرح إذن الإشعارات مرة؟ (لا نلحّ على المالك.)
+  bool get notificationPermissionAsked => _prefs.getBool(_kNotifyAsked) ?? false;
+  Future<void> setNotificationPermissionAsked() => _prefs.setBool(_kNotifyAsked, true);
+
+  Future<void> _setBool(String key, bool on) async {
+    await _prefs.setBool(key, on);
+    notifyListeners();
+  }
+
   /// The last home screen the server sent ({attention, notices, savedAt}), so the
   /// app opens on it at once while the fresh one loads. It holds order numbers
   /// and notice titles, never tokens; it lives in the app's private storage and
@@ -85,7 +151,11 @@ class AppSettings extends ChangeNotifier {
         jsonEncode({'attention': s.attention, 'notices': s.notices, 'savedAt': s.savedAt.toIso8601String()}),
       );
 
-  Future<void> clearHomeSnapshot() => _prefs.remove(_kHome);
+  /// تُمسح عند الخروج مع مفاتيح التنبيهات المرئية، فلا يرث حساب آخر ما رآه السابق.
+  Future<void> clearHomeSnapshot() async {
+    await _prefs.remove(_kHome);
+    await _prefs.remove(_kSeenNotices);
+  }
 
   Future<void> setApiUrl(String url) => _setUrl(_kApi, url, defaultApiUrl);
   Future<void> setDashboardUrl(String url) => _setUrl(_kDashboard, url, defaultDashboardUrl);

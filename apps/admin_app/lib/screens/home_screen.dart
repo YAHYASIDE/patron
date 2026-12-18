@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../api/api_client.dart';
+import '../alerts/alert_center.dart';
 import '../api/models.dart';
 import '../app.dart';
 import '../settings.dart';
@@ -38,11 +38,20 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _slow = false;
   Timer? _slowTimer;
 
+  AlertCenter? _alerts;
+  StreamSubscription<AlertArrival>? _arrivals;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final alerts = Services.of(context).alerts;
+      _alerts = alerts..addListener(_alertsChanged);
+      // تنبيه جديد من الفحص الدوري: نحدّث الأرقام والقائمة معًا.
+      _arrivals = alerts.arrivals.listen((a) {
+        if (a.fromPoll && !a.reminder && mounted && !_loading) _load();
+      });
       _showSaved();
       _load();
     });
@@ -51,7 +60,15 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _slowTimer?.cancel();
+    _alerts?.removeListener(_alertsChanged);
+    _arrivals?.cancel();
     super.dispose();
+  }
+
+  /// صفحة تنبيهات أحدث من الفحص الدوري.
+  void _alertsChanged() {
+    final latest = _alerts?.latest;
+    if (latest != null && !identical(latest, _notices) && mounted) setState(() => _notices = latest);
   }
 
   void _showSaved() {
@@ -86,6 +103,9 @@ class _HomeScreenState extends State<HomeScreen> {
         HomeSnapshot(attention: results[0], notices: results[1], savedAt: DateTime.now()),
       );
       if (!mounted) return;
+      // مركز التنبيهات يقرر ما الجديد فيرنّ ويعرض الشريط ويحدّث الشارة.
+      await s.alerts.ingest(notices);
+      if (!mounted) return;
       setState(() {
         _attention = attention;
         _notices = notices;
@@ -106,16 +126,22 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _open(StaffNotice n) async {
-    final s = Services.of(context);
-    if (n.unread) {
-      try {
-        await s.api.markNotificationRead(n.id);
-      } on ApiException {
-        // Opening the link still helps; the dot clears on the next refresh.
-      }
-    }
-    await s.openUrl(s.settings.dashboardLink(n.link));
+    // يعلّمه مقروءًا، يوقف إعادة تنبيهه، ثم يفتحه في لوحة التحكم.
+    await Services.of(context).alerts.open(n);
     if (mounted) await _load();
+  }
+
+  Future<void> _toggleMute() async {
+    final alerts = Services.of(context).alerts;
+    final settings = Services.of(context).settings;
+    final messenger = ScaffoldMessenger.of(context);
+    if (alerts.muted) {
+      await alerts.unmute();
+      messenger.showSnackBar(const SnackBar(content: Text('عادت أصوات التنبيهات.')));
+    } else {
+      await alerts.muteForAnHour();
+      messenger.showSnackBar(SnackBar(content: Text('كُتمت الأصوات حتى ${muteEndText(settings.mutedUntil)}.')));
+    }
   }
 
   Future<void> _openOrder(AttentionItem item) {
@@ -131,6 +157,18 @@ class _HomeScreenState extends State<HomeScreen> {
       appBar: AppBar(
         title: const Text('ما يحتاج انتباهك'),
         actions: [
+          ListenableBuilder(
+            listenable: Services.of(context).settings,
+            builder: (context, _) {
+              final muted = Services.of(context).alerts.muted;
+              return IconButton(
+                tooltip: muted ? 'إلغاء الكتم' : 'كتم مؤقت لمدة ساعة',
+                onPressed: _toggleMute,
+                icon: Icon(muted ? Icons.notifications_off : Icons.notifications_active_outlined,
+                    color: muted ? Brand.warn : null),
+              );
+            },
+          ),
           IconButton(tooltip: 'تحديث', onPressed: _loading ? null : _load, icon: const Icon(Icons.refresh)),
         ],
       ),
@@ -404,4 +442,11 @@ String savedAgo(DateTime savedAt, DateTime now) {
   if (d.inMinutes < 60) return 'قبل ${d.inMinutes} دقيقة';
   if (d.inHours < 24) return 'قبل ${d.inHours} ساعة';
   return 'قبل ${d.inDays} يوم';
+}
+
+/// «14:30»: نهاية الكتم المؤقت بأرقام لاتينية.
+String muteEndText(DateTime? until) {
+  if (until == null) return '';
+  final l = until.toLocal();
+  return '${two(l.hour)}:${two(l.minute)}';
 }
