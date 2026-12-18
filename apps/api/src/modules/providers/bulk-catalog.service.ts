@@ -3,12 +3,14 @@ import { DeliveryMode, Prisma, ProductType } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { artUrl } from '../../bootstrap/catalog-pack';
-import { areaOf } from '../../bootstrap/supplier-names';
+import { regionAr } from '../../bootstrap/supplier-names';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { CatalogCensusService, CATEGORIES } from './catalog-census.service';
 import type { CensusOffer } from './catalog-census';
-import { cardBrand, INTL_CATEGORY, INTL_PER_DAY, intlPlan } from './intl-cards';
-import { KEY_SKU_PREFIX, KEYS_CATEGORY, KEYS_PER_DAY, keyGame, keyRegion, keysPlan, keysPriceCheck, keysPrune } from './game-keys';
+import { cardBrand, INTL_CATEGORY, INTL_PER_DAY, intlArea, intlNames, intlPlan, nameCountry } from './intl-cards';
+import {
+  KEY_SKU_PREFIX, KEYS_CATEGORY, KEYS_PER_DAY, keyArea, keyCountry, keyGame, keyNames, keyRegion, keysPlan, keysPriceCheck, keysPrune, platformOf,
+} from './game-keys';
 
 export const BULK_KEY = 'supplier.bulk_catalog';
 /** أقسام آلاف المنتجات: تُفحص أسعارها من الكتالوج يوميًا، ولا يحمّلها المتجر كاملة. */
@@ -30,6 +32,11 @@ const ATTEMPT_GAP_MS = 6 * 3600_000;
 const QUALITY_KEY = 'supplier.keys_quality.v1';
 /** أول تجميع للبطاقات تحت علاماتها وللمفاتيح تحت ألعابها (metadata.cardBrand) لما أُضيف قبله. */
 const CARD_BRANDS_KEY = 'supplier.card_brands.v3';
+/**
+ * أول تصحيح لدول البطاقات والمفاتيح التي يكتب المورّد دولتها في اسم العرض ومنطقتها «Other» أو قارة
+ * («Steam Wallet USD 2 Gift Card HN - Steam - Other» ← هندوراس، لا «دول محددة»).
+ */
+const NAME_COUNTRIES_KEY = 'supplier.name_countries.v1';
 
 type NewProduct = {
   offerId: string; sku: string; nameAr: string; nameEn: string; description: string; imageUrl: string | null;
@@ -73,7 +80,9 @@ export class BulkCatalogService implements OnApplicationBootstrap {
         // وتجميع البطاقات تحت علاماتها أول مرة
         const quality = !(await this.prisma.systemSetting.findUnique({ where: { key: QUALITY_KEY } }));
         const brands = !(await this.prisma.systemSetting.findUnique({ where: { key: CARD_BRANDS_KEY } }));
-        if (quality || brands || (await this.census.hasPendingChecks())) {
+        // وتصحيح الدول من أسماء العروض أول مرة
+        const countries = !(await this.prisma.systemSetting.findUnique({ where: { key: NAME_COUNTRIES_KEY } }));
+        if (quality || brands || countries || (await this.census.hasPendingChecks())) {
           if (await this.recentAttempt()) return { skipped: 'recent_attempt' as const };
           await this.attempt(source, async () => {
             const read = await this.census.readCatalog([...CATEGORIES, null], ALL_PAGES);
@@ -81,6 +90,7 @@ export class BulkCatalogService implements OnApplicationBootstrap {
               await this.census.brandChecks(read.provider.id, read.unique);
               if (quality) await this.pruneKeys(read.provider.id, read.unique);
               if (brands) await this.brandCards(read.provider.id, read.unique);
+              if (countries) await this.nameCountries(read.provider.id, read.unique);
             }
           });
         }
@@ -155,17 +165,18 @@ export class BulkCatalogService implements OnApplicationBootstrap {
     const keysCreated = await this.create(provider.id, KEYS_CATEGORY, keys.offers.map((o) => ({
       offerId: o.offerId, sku: o.sku, nameAr: o.nameAr, nameEn: o.nameEn, description: o.description,
       imageUrl: keyImage, type: ProductType.LICENSE, cost: o.cost, sell: o.sell, maxCost: o.maxCost,
-      metadata: { gamesdropKey: { region: o.region, at }, cardBrand: o.game, area: areaOf(o.region) },
+      metadata: { gamesdropKey: { region: o.region, at }, cardBrand: o.game, area: o.area },
     })));
 
     const intl = intlPlan(unique, takenCards, limits.intl);
     const intlCreated = await this.create(provider.id, INTL_CATEGORY, intl.offers.map((o) => ({
       offerId: o.offerId, sku: 'GD-' + o.offerId, nameAr: o.nameAr, nameEn: o.nameEn, description: o.description,
       imageUrl: o.brandSlug ? artUrl(`sup-${o.brandSlug}`) : null, type: ProductType.GIFT_CARD,
-      cost: o.cost, sell: o.sell, maxCost: o.maxCost, metadata: { gamesdropImport: { region: o.region, intl: true, at }, cardBrand: o.brand, area: areaOf(o.region) },
+      cost: o.cost, sell: o.sell, maxCost: o.maxCost, metadata: { gamesdropImport: { region: o.region, intl: true, at }, cardBrand: o.brand, area: o.area },
     })));
 
     await this.brandCards(provider.id, unique);
+    await this.nameCountries(provider.id, unique);
 
     const summary = {
       at, source,
@@ -252,7 +263,7 @@ export class BulkCatalogService implements OnApplicationBootstrap {
       if (!o) return [];
       const key = l.product.sku.startsWith(KEY_SKU_PREFIX);
       const group = key ? keyGame(o) : cardBrand(o);
-      const area = areaOf(key ? keyRegion(o.region) : o.region);
+      const area = key ? keyArea(o) : intlArea(o);
       return [{ id: l.productId, brand: JSON.stringify(group), area: JSON.stringify(area) }];
     });
     for (let i = 0; i < rows.length; i += CHUNK) {
@@ -269,6 +280,62 @@ export class BulkCatalogService implements OnApplicationBootstrap {
       update: { value },
     });
     if (rows.length) this.log.log(`card brands ${rows.length}`);
+    return rows.length;
+  }
+
+  /**
+   * بطاقات ومفاتيح أُضيفت قبل قراءة الدولة من اسم العرض: تُعطى دولتها في الاسمين والوصف وmetadata.area
+   * («رصيد ستيم 10$ (أفريقيا)» ← «(المغرب)»). الاسم يُعاد فقط إن كان كما كتبه الاستيراد (لم يعدّله المالك).
+   * لا يمسّ السعر ولا التكلفة ولا الظهور. يُعاد كل تشغيل ولا يكتب إلا ما تغيّر.
+   */
+  private async nameCountries(providerId: string, unique: CensusOffer[]) {
+    const links = await this.prisma.productProvider.findMany({
+      where: { providerId, product: { deletedAt: null, category: { slug: { in: BULK_CATEGORIES } } } },
+      select: { productId: true, providerSku: true, product: { select: { sku: true, nameAr: true, metadata: true } } },
+    });
+    const bySku = new Map<string, CensusOffer>();
+    for (const r of unique) if (!bySku.has(r.sku)) bySku.set(r.sku, r);
+    const rows = links.flatMap((l) => {
+      const o = bySku.get(l.providerSku);
+      if (!o) return [];
+      const isKey = l.product.sku.startsWith(KEY_SKU_PREFIX);
+      const platform = isKey ? platformOf(o) : null;
+      if (isKey && !platform) return [];
+      const country = platform ? keyCountry(o, platform) : nameCountry(o);
+      if (!country) return [];
+      const names = platform ? keyNames(o, platform, country) : intlNames(o, country);
+      const before = platform ? keyNames(o, platform, null) : intlNames(o, null);
+      const wide = platform ? regionAr(keyRegion(o.region)) : regionAr(o.region);
+      // اسم الاستيراد السابق: كما يُحسب الآن بالمنطقة وحدها، أو منتهٍ بالمنطقة بين قوسين (أسماء أقدم)
+      const imported = l.product.nameAr === before.nameAr || (!!wide && l.product.nameAr.endsWith(` (${wide})`));
+      const rename = imported && l.product.nameAr !== names.nameAr;
+      const area = (l.product.metadata as { area?: { code?: unknown; ar?: unknown } } | null)?.area;
+      if (!rename && area?.code === country.code && area?.ar === country.ar) return [];
+      return [{
+        id: l.productId, area: JSON.stringify(country),
+        nameAr: rename ? names.nameAr : null, nameEn: rename ? names.nameEn : null, description: rename ? names.description : null,
+      }];
+    });
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const chunk = rows.slice(i, i + CHUNK);
+      await this.prisma.$executeRaw`
+        UPDATE products p SET
+          "nameAr" = COALESCE(v.name_ar, p."nameAr"), "nameEn" = COALESCE(v.name_en, p."nameEn"),
+          description = COALESCE(v.description, p.description),
+          metadata = COALESCE(p.metadata, '{}'::jsonb) || jsonb_build_object('area', v.area::jsonb), "updatedAt" = now()
+        FROM unnest(
+          ${chunk.map((r) => r.id)}::uuid[], ${chunk.map((r) => r.area)}::text[], ${chunk.map((r) => r.nameAr)}::text[],
+          ${chunk.map((r) => r.nameEn)}::text[], ${chunk.map((r) => r.description)}::text[]
+        ) AS v(id, area, name_ar, name_en, description)
+        WHERE p.id = v.id`;
+    }
+    const value = { at: new Date().toISOString(), fixed: rows.length } as Prisma.InputJsonValue;
+    await this.prisma.systemSetting.upsert({
+      where: { key: NAME_COUNTRIES_KEY },
+      create: { key: NAME_COUNTRIES_KEY, group: 'providers', value, description: 'دول البطاقات والمفاتيح من أسماء عروض المورّد' },
+      update: { value },
+    });
+    if (rows.length) this.log.log(`name countries ${rows.length}`);
     return rows.length;
   }
 

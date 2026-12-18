@@ -4,7 +4,8 @@
  * (محظورة أو غير مؤكدة) تُضاف في قسم intl-cards بالبحث (آلاف البطاقات لا تُحمَّل في صفحة المتجر
  * الرئيسية). الاسم بالعربية مع الدولة، والوصف يقول بأي حساب تعمل. دوال صافية.
  */
-import { brandOf, regionAr, supplierNames } from '../../bootstrap/supplier-names';
+import type { Area } from '../../bootstrap/supplier-names';
+import { areaOf, brandOf, countryInName, regionAr, supplierNames } from '../../bootstrap/supplier-names';
 import { floorPrice, maxCost } from '../../bootstrap/supplier-pack';
 import type { CensusOffer } from './catalog-census';
 import { cleanName, EXCLUDED } from './catalog-import';
@@ -67,13 +68,30 @@ export function cardBrand(o: Pick<CensusOffer, 'productName' | 'offerName'>): { 
   return { key, ar: `${name}${note}`, en: `${name}${note ? ' (Rewarble voucher)' : ''}` };
 }
 
-/** الاسمان والوصف: «بطاقة جوجل بلاي 10$ (الولايات المتحدة)». */
-export function intlNames(o: Pick<CensusOffer, 'productName' | 'offerName' | 'region'>) {
+/**
+ * دولة البطاقة من اسم العرض حين لا يذكرها حقل المنطقة: المورّد يكتب «Steam Wallet USD 2 Gift Card HN
+ * - Steam - Other» ومنطقتها «Other»، و«… Gift Card MA» منطقتها «Africa». null إن كانت المنطقة دولة أصلًا
+ * أو لم يذكر الاسم دولة (تبقى المنطقة الواسعة).
+ */
+export function nameCountry(o: Pick<CensusOffer, 'offerName' | 'region'>): Area | null {
+  return areaOf(o.region).rank === 5 ? null : countryInName(o.offerName);
+}
+
+/** منطقة البطاقة كما تُعرض وتُجمع (metadata.area): دولة الاسم تغلب المنطقة الواسعة. */
+export function intlArea(o: Pick<CensusOffer, 'offerName' | 'region'>): Area {
+  return nameCountry(o) ?? areaOf(o.region);
+}
+
+/**
+ * الاسمان والوصف: «بطاقة جوجل بلاي 10$ (الولايات المتحدة)». country: دولة الاسم (افتراضيًا من اسم
+ * العرض)؛ null يعطي الاسم بالمنطقة وحدها كما كان قبل قراءة الدولة من الاسم.
+ */
+export function intlNames(o: Pick<CensusOffer, 'productName' | 'offerName' | 'region'>, country: Area | null = nameCountry(o)) {
   const label = cleanName(o.productName) || o.offerName.trim();
   const { brand, note } = brandOf(label);
   const names = supplierNames(brand, label, o.offerName);
-  const ar = regionAr(o.region);
-  const en = (o.region ?? '').trim();
+  const ar = country ? country.ar : regionAr(o.region);
+  const en = country ? country.en : (o.region ?? '').trim();
   const where = ar ? ` (${ar})` : '';
   return {
     brandSlug: brand?.slug ?? null,
@@ -90,7 +108,7 @@ export function intlNames(o: Pick<CensusOffer, 'productName' | 'offerName' | 're
 
 export type IntlOffer = {
   offerId: string; cost: number; sell: number; maxCost: number; nameAr: string; nameEn: string; description: string;
-  brandSlug: string | null; region: string | null; brand: { key: string; ar: string; en: string };
+  brandSlug: string | null; region: string | null; area: Area; brand: { key: string; ar: string; en: string };
 };
 
 /**
@@ -110,7 +128,7 @@ export function intlPlan(rows: CensusOffer[], taken: ReadonlySet<string>, max: n
     const n = intlNames(r);
     const sell = floorPrice(r.price);
     fresh.push({
-      offerId: r.sku, cost: r.price, sell, maxCost: maxCost(r.price, sell), ...n, region: (r.region ?? '').trim() || null, brand: cardBrand(r),
+      offerId: r.sku, cost: r.price, sell, maxCost: maxCost(r.price, sell), ...n, region: (r.region ?? '').trim() || null, area: intlArea(r), brand: cardBrand(r),
     });
   }
   fresh.sort((a, b) => Number(!!b.brandSlug) - Number(!!a.brandSlug) || a.cost - b.cost || a.offerId.localeCompare(b.offerId));

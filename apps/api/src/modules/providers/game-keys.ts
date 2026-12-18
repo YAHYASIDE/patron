@@ -4,7 +4,8 @@
  * منتج مستقل في قسم pc-keys، برمز KEY-<المنصة>-<رقم العرض>، يُشترى تلقائيًا بعد الدفع.
  * دوال صافية؛ القراءة والكتابة في BulkCatalogService.
  */
-import { regionAr } from '../../bootstrap/supplier-names';
+import type { Area } from '../../bootstrap/supplier-names';
+import { areaOf, countryWord, regionAr } from '../../bootstrap/supplier-names';
 import { floorPrice, maxCost } from '../../bootstrap/supplier-pack';
 import type { CensusOffer } from './catalog-census';
 import { EXCLUDED } from './catalog-import';
@@ -72,22 +73,48 @@ export function keyRegion(region: string | undefined): string | null {
   return !r || GLOBAL.test(r) ? null : r.slice(0, 40);
 }
 
-export function keyNames(o: Pick<CensusOffer, 'offerName' | 'region'>, platform: Platform = PLATFORMS[PLATFORMS.length - 1]) {
+/**
+ * دولة المفتاح من اسم العرض حين لا يذكرها حقل المنطقة: «Mafia: The Omertà Collection CA XBOX One CD Key»
+ * منطقته «Other» وهو لكندا. الرمز يكتبه المورّد قبل اسم المنصة مباشرة (و«PC» أحيانًا بينهما)؛
+ * غير ذلك لا يُعتمد («MY HERO ACADEMIA» ليست ماليزيا).
+ */
+export function keyCountry(o: Pick<CensusOffer, 'offerName' | 'region'>, platform: Pick<Platform, 'strip'> | null): Area | null {
+  if (!platform || areaOf(keyRegion(o.region)).rank === 5) return null;
+  const head = o.offerName.normalize('NFKC').replace(/\s+/g, ' ').trim()
+    .replace(platform.strip, '')
+    .replace(/\s*[-–|]?\s*\bcd\s*key\b.*$/i, '')
+    .replace(/\s+\(?PC\)?$/i, '')
+    .trim();
+  const c = countryWord(head.slice(head.lastIndexOf(' ') + 1));
+  return c && c !== 'wide' ? c : null;
+}
+
+/** منطقة المفتاح كما تُعرض وتُجمع (metadata.area): دولة الاسم تغلب المنطقة الواسعة. */
+export function keyArea(o: CensusOffer): Area {
+  return keyCountry(o, platformOf(o)) ?? areaOf(keyRegion(o.region));
+}
+
+/** country: دولة الاسم (افتراضيًا من اسم العرض)؛ null يعطي الاسم بالمنطقة وحدها كما كان. */
+export function keyNames(
+  o: Pick<CensusOffer, 'offerName' | 'region'>, platform: Platform = PLATFORMS[PLATFORMS.length - 1],
+  country: Area | null = keyCountry(o, platform),
+) {
   const title = keyTitle(o.offerName, platform);
   const region = keyRegion(o.region);
-  const where = regionAr(region);
+  const where = country ? country.ar : regionAr(region);
+  const label = country ? country.en : region;
   return {
-    nameAr: `مفتاح ${platform.ar}: ${title}${region ? ` (${where})` : ''}`.slice(0, 200),
-    nameEn: `${title} — ${platform.en} key${region ? ` (${region})` : ''}`.slice(0, 200),
+    nameAr: `مفتاح ${platform.ar}: ${title}${label ? ` (${where})` : ''}`.slice(0, 200),
+    nameEn: `${title} — ${platform.en} key${label ? ` (${label})` : ''}`.slice(0, 200),
     description:
       `مفتاح تفعيل اللعبة ${platform.where}، يصلك رمزه بعد تأكيد الدفع. ` +
-      (region ? `المنطقة: ${where}. إن لم يكن بلدك منها فقد تحتاج VPN عند التفعيل.` : 'يعمل في كل المناطق.') +
+      (label ? `المنطقة: ${where}. إن لم يكن بلدك منها فقد تحتاج VPN عند التفعيل.` : 'يعمل في كل المناطق.') +
       ` الاسم عند المورّد: ${o.offerName.trim().slice(0, 150)}`,
   };
 }
 
 export type KeyOffer = {
-  offerId: string; sku: string; cost: number; sell: number; maxCost: number; nameAr: string; nameEn: string; description: string; region: string | null;
+  offerId: string; sku: string; cost: number; sell: number; maxCost: number; nameAr: string; nameEn: string; description: string; region: string | null; area: Area;
   game: { key: string; ar: string; en: string };
 };
 
@@ -158,7 +185,8 @@ export function keysPlan(rows: CensusOffer[], taken: ReadonlySet<string>, max: n
     total++;
     if (taken.has(r.sku)) continue;
     const platform = platformOf(r)!;
-    const k = `${platform.code}|${keyTitle(r.offerName, platform).toLowerCase()}|${keyRegion(r.region) ?? ''}`;
+    // دولة الاسم جزء من المنطقة: «… CA XBOX» و«… US XBOX» بمنطقة «Other» مفتاحان لا واحد
+    const k = `${platform.code}|${keyTitle(r.offerName, platform).toLowerCase()}|${keyRegion(r.region) ?? ''}|${keyCountry(r, platform)?.code ?? ''}`;
     const cur = best.get(k);
     if (!cur || r.price < cur.price) best.set(k, r);
   }
@@ -169,7 +197,7 @@ export function keysPlan(rows: CensusOffer[], taken: ReadonlySet<string>, max: n
     const platform = platformOf(r)!;
     return {
       offerId: r.sku, sku: `${KEY_SKU_PREFIX}${platform.code}-${r.sku}`, cost: r.price, sell, maxCost: maxCost(r.price, sell),
-      region: keyRegion(r.region), ...keyNames(r, platform), game: keyGame(r),
+      region: keyRegion(r.region), area: keyArea(r), ...keyNames(r, platform), game: keyGame(r),
     };
   });
   return { offers: picked, total, remaining: ordered.length - picked.length };

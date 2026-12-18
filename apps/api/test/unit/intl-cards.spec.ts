@@ -1,4 +1,4 @@
-import { cardBrand, intlNames, intlPlan, isIntlCard } from '../../src/modules/providers/intl-cards';
+import { cardBrand, intlArea, intlNames, intlPlan, isIntlCard } from '../../src/modules/providers/intl-cards';
 import type { CensusOffer } from '../../src/modules/providers/catalog-census';
 
 /** بطاقات الدول الأخرى: ما يُضاف، وأسماؤه بالعربية مع الدولة. */
@@ -45,5 +45,31 @@ describe('intl cards', () => {
     // علامة غير معروفة: اسم المورّد دون الدولة والفئة
     expect(b('Foo Market Gift Card Germany')).toEqual({ key: 'foo-market', ar: 'Foo Market', en: 'Foo Market' });
     expect(b('Foo Market eGift United Kingdom £25').key).toBe('foo-market');
+  });
+  it('the country in the offer name wins over a wide region (Other, Europe, Africa); a wide region stays when the name has none', () => {
+    const steam = (sku: string, offerName: string, region: string) => card(sku, 'Steam Wallet', offerName, { region });
+    const hn = steam('1', 'Steam Wallet USD 2 Gift Card HN - Steam - Other', 'Other / custom restrictions');
+    expect(intlNames(hn)).toMatchObject({ nameAr: 'رصيد ستيم بعملات دولية 2$ (هندوراس)', nameEn: expect.stringMatching(/\(Honduras\)$/) });
+    expect(intlNames(hn).description).toContain('بطاقة من هندوراس');
+    expect(intlArea(hn)).toEqual({ code: 'HN', ar: 'هندوراس', en: 'Honduras', rank: 5 });
+    // ثلاث «10$ (أفريقيا)» متطابقة كانت المغرب والجزائر ومصر
+    const africa = ['MA', 'DZ', 'EG'].map((c, i) => steam(String(10 + i), `Steam Wallet USD 10 Gift Card ${c} - Steam - Africa`, 'AF'));
+    expect(africa.map((o) => intlNames(o).nameAr)).toEqual([
+      'رصيد ستيم بعملات دولية 10$ (المغرب)', 'رصيد ستيم بعملات دولية 10$ (الجزائر)', 'رصيد ستيم بعملات دولية 10$ (مصر)',
+    ]);
+    // أوروبا: النرويج وسويسرا وبلجيكا لا «(أوروبا)»
+    expect(intlArea(steam('20', 'Steam Wallet NOK 500 Gift Card NO - Steam - Europe', 'Europe'))).toMatchObject({ code: 'NO', rank: 5 });
+    expect(intlArea(steam('21', 'Steam Wallet CHF 5 Gift Card CH - Steam - Europe', 'Europe'))).toMatchObject({ code: 'CH', rank: 5 });
+    expect(intlNames(steam('22', 'Steam Wallet EUR 10 Gift Card BE - Steam - Europe', 'Europe')).nameAr).toBe('رصيد ستيم بعملات دولية 10 يورو (بلجيكا)');
+    // بطاقة أوروبية فعلًا تبقى «(أوروبا)»
+    const eu = steam('23', 'Steam Wallet EUR 10 Gift Card EU - Steam - Europe', 'Europe');
+    expect(intlNames(eu).nameAr).toBe('رصيد ستيم بعملات دولية 10 يورو (أوروبا)');
+    expect(intlArea(eu)).toMatchObject({ code: 'EU', rank: 1 });
+    // منطقة هي دولة أصلًا: لا تتغيّر
+    expect(intlArea(card('24', 'Google Play US', 'Google Play USD 10 US', { region: 'US' }))).toMatchObject({ code: 'US' });
+    // null: الاسم كما كان قبل قراءة الدولة (لمقارنة ما كتبه الاستيراد القديم)
+    expect(intlNames(hn, null).nameAr).toBe('رصيد ستيم بعملات دولية 2$ (دول محددة)');
+    // الخطة تحمل المنطقة الصحيحة لتُكتب في metadata.area
+    expect(intlPlan([hn], new Set(), 5).offers[0].area).toMatchObject({ code: 'HN' });
   });
 });

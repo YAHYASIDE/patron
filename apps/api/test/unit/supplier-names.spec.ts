@@ -1,5 +1,5 @@
 import { supplierBrand, supplierNames } from '../../src/bootstrap/supplier-names';
-import { areaOf } from '../../src/bootstrap/supplier-names';
+import { areaOf, countryInName } from '../../src/bootstrap/supplier-names';
 
 /** أسماء منتجات المورّد بالعربية على أمثلة من كتالوجه الحقيقي. */
 describe('supplierNames', () => {
@@ -39,5 +39,38 @@ describe('supplierNames', () => {
     expect(areaOf('Namibia')).toMatchObject({ code: 'NA', rank: 5 });
     expect(areaOf('Other / custom restrictions')).toMatchObject({ code: 'OTHER', ar: 'دول محددة', rank: 9 });
     expect(areaOf('Atlantis Islands')).toMatchObject({ code: 'ATLANTIS-ISLANDS', ar: 'Atlantis Islands', rank: 8 });
+  });
+  // أسماء عروض حقيقية من كتالوج GamesDrop: الدولة في الاسم والمنطقة «Other» أو قارة
+  it('reads the country the supplier writes in the offer name', () => {
+    const code = (name: string) => countryInName(name)?.code ?? null;
+    expect(countryInName('Steam Wallet USD 2 Gift Card HN - Steam - Other')).toEqual({ code: 'HN', ar: 'هندوراس', en: 'Honduras', rank: 5 });
+    expect(countryInName('Steam Wallet USD 10 Gift Card MA - Steam - Africa')).toMatchObject({ code: 'MA', ar: 'المغرب' });
+    expect(countryInName('Steam Wallet USD 10 Gift Card DZ - Steam - Africa')).toMatchObject({ code: 'DZ', ar: 'الجزائر' });
+    expect(countryInName('Steam Wallet USD 10 Gift Card EG - Steam - Africa')).toMatchObject({ code: 'EG', ar: 'مصر' });
+    expect(countryInName('Steam Wallet NOK 500 Gift Card NO - Steam - Europe')).toMatchObject({ code: 'NO', ar: 'النرويج' });
+    expect(countryInName('Steam Wallet CHF 5 Gift Card CH - Steam - Europe')).toMatchObject({ code: 'CH', ar: 'سويسرا' });
+    expect(countryInName('Steam Wallet EUR 10 Gift Card BE - Steam - Europe')).toMatchObject({ code: 'BE', ar: 'بلجيكا' });
+    // أشكال أخرى: الرمز قبل «Activation Code» أو «Key» أو «Gift Card»، واختصارات ثلاثية
+    expect(code('Steam Wallet Card C$50 CA Activation Code - Steam - Other')).toBe('CA');
+    expect(code('Nintendo eShop Prepaid Card MXN 200 MX Key - Nintendo - Other')).toBe('MX');
+    expect(code('Uber R$100 BR Gift Card - Other - Other')).toBe('BR');
+    expect(code('Steam Wallet GBP 5 Gift Card UK  - Steam - Europe')).toBe('GB');
+    expect(code('Amazon 250 AED Gift Card UAE - Other - Asia')).toBe('AE');
+    expect(code('PlayStation Network Card $10 QAT - PlayStation - Asia')).toBe('QA');
+    expect(code('PlayStation Network Card $60 KUW - PlayStation - Other')).toBe('KW');
+    expect(code('Xbox Live US $10')).toBe('US');
+    // آخر رمز يغلب كلمات تشبه الرموز: «Rakuten TV» و«EA Play» و«PC»
+    expect(code('Rakuten TV GBP 10 Gift Card UK - Other - Europe')).toBe('GB');
+    expect(code('Fortnite CHF 50 PC Epic Games Gift Card CH - Epic Games - Europe')).toBe('CH');
+    expect(code('EA Play $15 Gift Card US - EA App - Other')).toBe('US');
+    // بلا دولة: تبقى المنطقة الواسعة
+    expect(code('Steam Wallet EUR 6 Gift Card EU - Steam - Europe')).toBeNull();
+    expect(code('Roblox Game eCard $25 NA - Other - Other')).toBeNull();
+    expect(code('PlayStation Network Card 30 CHF - PlayStation - Other')).toBeNull();
+    expect(code('Razer Gold PIN 10 USD')).toBeNull();
+    expect(code('PUBG Mobile 1500 + 300 UC')).toBeNull();
+    expect(code('EA Play $15 Gift Card')).toBeNull();
+    expect(code('Vodafone 10 GB Data')).toBeNull();
+    expect(code('Rewarble Temu $10 Gift Card - Other - Other')).toBeNull();
   });
 });
