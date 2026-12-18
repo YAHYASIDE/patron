@@ -583,9 +583,11 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
       return 'unclear';
     }
     const rows = Array.isArray(res?.content) ? res.content : null;
-    const row = rows?.find((r) => r?.transactionId != null && (r.customIdentifier === undefined || r.customIdentifier === idempotencyKey));
-    // التقرير يُثبت وجود العملية: إن لم تُعرف حالتها بعد تُتابع برقمها
+    // يُقبل صف يحمل مفتاحنا حرفيًا فقط: صف بلا مفتاح قد يكون عملية أخرى (تقرير يتجاهل المرشِّح)، فيبقى
+    // الأمر «غير واضح» ويحسمه الموظف، ولا يُقبل إيصال شحن على أنه طلب بطاقة
+    const row = rows?.find((r) => r?.transactionId != null && r.customIdentifier === idempotencyKey);
     if (row) return this.checkStatus(String(row.transactionId), creds);
+    if (rows?.some((r) => r?.transactionId != null && r.customIdentifier === undefined)) return 'unclear';
     if (rows && rows.length === 0 && res.totalElements === 0) return 'none';
     return 'unclear';
   }

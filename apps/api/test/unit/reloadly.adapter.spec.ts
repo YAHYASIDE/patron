@@ -409,6 +409,15 @@ describe('ReloadlyAdapter', () => {
 
       mockApi({ [AUTH]: [token()], [`${API}/topups/reports/transactions`]: [resp({}, 503)] });
       await expect(adapter.lookupByKey('idem-2', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-2' });
+
+      // صف شحن بلا مفتاح (تقرير تجاهل المرشِّح): لا يُقبل كأنه طلبنا، ولا يُسأل عن حالته
+      const fn = mockApi({
+        [AUTH]: [token()],
+        [`${API}/topups/reports/transactions`]: [resp({ content: [{ transactionId: 777, status: 'SUCCESSFUL' }], totalElements: 1 })],
+        ['giftcards.reloadly.com/reports/transactions']: [resp({}, 503)],
+      });
+      await expect(adapter.lookupByKey('idem-2', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-2' });
+      expect(fn.mock.calls.some(([u]) => String(u).includes('/topups/777'))).toBe(false);
     });
   });
 });
