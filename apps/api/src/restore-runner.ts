@@ -52,11 +52,17 @@ async function main() {
   }
   if (check.kind === 'uploads') {
     report(sealed, check);
+    // التطبيق لا يكتب نسخة إيصالات إلا مشفّرة: ملف مكشوف عُدِّل أو صُنع خارجه
+    if (!sealed) throw new Error('A receipts backup is only restored from an encrypted file (.patronbak)');
     const prisma = new PrismaService();
     await prisma.$connect();
     try {
       const r = await new BackupService(prisma).restoreUploads(path, secrets);
-      console.log(`Restored the receipts and images of ${r.exportedAt}: ${r.inserted} added, ${r.skipped} already there (left as they were), ${r.total} in the file`);
+      console.log(
+        `Restored the receipts and images of ${r.exportedAt}: ${r.inserted} added, ${r.skipped} already there (left as they were), ` +
+        `${r.rejected} refused, ${r.total} in the file`,
+      );
+      for (const why of r.rejections) console.log(`  refused ${why}`);
     } finally {
       await prisma.$disconnect();
     }

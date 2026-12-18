@@ -6,7 +6,8 @@ import { pipeline } from 'stream/promises';
 
 import type { PrismaService } from '../../common/prisma/prisma.service';
 import type { BackupCheck, BackupShape, BackupSinks, BackupSummary } from './backup.service';
-import { DecryptSecrets, openBackupFile } from './backup-crypto';
+import { MAX_UPLOAD_BYTES, sniffImage } from '../uploads/uploads.service';
+import { BackupCryptoError, DecryptSecrets, openBackupFile } from './backup-crypto';
 
 /**
  * نسخة الإيصالات والصور: ملف ثانٍ بجانب النسخة الكاملة.
@@ -53,8 +54,12 @@ export const UPLOADS_PAGING: UploadsPaging = { idsPerPage: 500, maxRows: 8, maxB
 /** حدّا كل إدراج عند الاستعادة (عدد الصفوف ومجموع أحجام الصور): صور قليلة في الذاكرة في وقت واحد. */
 export const UPLOADS_RESTORE_BATCH = 8;
 export const UPLOADS_RESTORE_BATCH_BYTES = 4 * 1024 * 1024;
-/** أطول سطر يُقبل عند الاستعادة: صورة 4MB بعد base64 مع أعمدتها أقصر منه بكثير. */
-const MAX_LINE_CHARS = 16 * 1024 * 1024;
+/**
+ * أطول أول سطر يُقبل عند الاستعادة قبل نص الصورة (أعمدة صف أو سطر الرأس، وهي قصيرة)، وأكبر صورة.
+ * ملف آخر (كالنسخة الكاملة: سطر واحد طويل) يُرفض قبل أن يُحمَّل.
+ */
+const MAX_HEAD_CHARS = 1024 * 1024;
+const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 /** بداية كل ملف إيصالات؛ غيرها (النسخة الكاملة سطر واحد طويل) يُرفض قبل أن يُقرأ. */
 const HEADER_START = `{"kind":${JSON.stringify(UPLOADS_BACKUP_KIND)}`;
 /** أقصى مدة لمعاملة التصدير: الصور أثقل من بقية الجداول. */
@@ -182,49 +187,70 @@ export function inspectUploadsShape(shape: BackupShape): BackupCheck {
   };
 }
 
-const notUploads = (why: string) => new BadRequestException(`Not a receipts backup this version can restore: ${why}`);
-const FULL_BACKUP = 'this is not a receipts backup (restore it as a full backup)';
-
 /**
- * يقرأ السطر: الأعمدة بـ JSON.parse، والصورة (آخر السطر كما يكتبها التصدير) تُؤخذ مقطعًا من السطر
- * نفسه دون نسخة ثانية من نصها. سطر بغير هذا الترتيب يُقرأ كله بـ JSON.parse.
+ * ما تقبله الاستعادة من الصفوف، كما يقبله الرفع نفسه: الأنواع التي يكتبها التطبيق، وأيها خاص بطبيعته
+ * (إيصال دفع أو إثبات USDT لا يصير عامًا أبدًا)، وأنواع الصور التي يعرفها الرفع من أول بايتاتها،
+ * وحجم مطابق للبايتات لا يتجاوز حدّ الرفع (4MB). الصف المخالف لا يُدرج ويُعدّ مرفوضًا.
  */
-function parseRow(line: string): Row {
-  const at = line.lastIndexOf(DATA_KEY);
-  try {
-    if (at > 0 && line.endsWith('"}')) {
-      const data = line.slice(at + DATA_KEY.length, -2);
-      if (BASE64.test(data)) return { ...(JSON.parse(`${line.slice(0, at)}}`) as Row), data };
-    }
-    return JSON.parse(line) as Row;
-  } catch {
-    throw notUploads('a row is not valid JSON');
-  }
+const RESTORABLE_KINDS: Record<string, { private: boolean }> = {
+  payment_proof: { private: true },
+  usdt_proof: { private: true },
+  logo: { private: false },
+  banner: { private: false },
+};
+/** أسباب الرفض المذكورة في الملخص: أولها فقط، فلا يكبر الملخص مع ملف مصنوع. */
+const MAX_REJECTIONS_LISTED = 20;
+
+/** سبب رفض الصف، أو null إن كان مقبولًا. */
+function rejection(row: Prisma.UploadCreateManyInput): string | null {
+  const data = row.data as Buffer;
+  if (!Object.hasOwn(RESTORABLE_KINDS, row.kind)) return `kind "${row.kind.slice(0, 40)}" is not one this app writes`;
+  if (row.size !== data.length) return `size ${row.size} does not match its ${data.length} bytes`;
+  if (data.length > MAX_UPLOAD_BYTES) return `larger than ${MAX_UPLOAD_BYTES} bytes`;
+  const sniffed = sniffImage(data);
+  if (!sniffed) return 'not a JPEG, PNG or WebP image';
+  if (sniffed !== row.mime) return `declared ${row.mime.slice(0, 40)} but the bytes are ${sniffed}`;
+  return null;
 }
 
-/** صف من الملف كما يُدرج: كل عمود بنوعه، والصورة بايتات. */
-function incoming(line: string): Prisma.UploadCreateManyInput {
-  const r = parseRow(line);
+const notUploads = (why: string) => new BadRequestException(`Not a receipts backup this version can restore: ${why}`);
+const FULL_BACKUP = 'this is not a receipts backup (restore it as a full backup)';
+const WRONG_COLUMN = 'a row is missing a column or has one of the wrong type';
+
+/** أعمدة الصف (دون الصورة) كما يُدرج، بعد التحقق من كل عمود؛ الصورة تُعطى بايتات جاهزة. */
+function columns(r: Row, data: Buffer<ArrayBuffer>): Prisma.UploadCreateManyInput {
   const str = (v: unknown) => typeof v === 'string';
   const optUuid = (v: unknown) => v === null || v === undefined || (str(v) && UUID.test(v as string));
   if (
     !r || typeof r !== 'object' || !str(r.id) || !UUID.test(r.id as string) || !str(r.kind) || !str(r.mime) ||
-    !Number.isInteger(r.size) || !str(r.data) || !BASE64.test(r.data as string) || typeof r.isPublic !== 'boolean' ||
-    !optUuid(r.userId) || !optUuid(r.paymentId) || !str(r.createdAt) || Number.isNaN(Date.parse(r.createdAt as string))
+    !Number.isInteger(r.size) || typeof r.isPublic !== 'boolean' || !optUuid(r.userId) || !optUuid(r.paymentId) ||
+    !str(r.createdAt) || Number.isNaN(Date.parse(r.createdAt as string))
   ) {
-    throw notUploads('a row is missing a column or has one of the wrong type');
+    throw notUploads(WRONG_COLUMN);
   }
   return {
     id: r.id as string,
     kind: r.kind as string,
     mime: r.mime as string,
     size: r.size as number,
-    data: Buffer.from(r.data as string, 'base64'),
+    data,
     isPublic: r.isPublic as boolean,
     userId: (r.userId as string | null | undefined) ?? null,
     paymentId: (r.paymentId as string | null | undefined) ?? null,
     createdAt: new Date(r.createdAt as string),
   };
+}
+
+/** سطر صف كامل (للأسطر القصيرة أو بغير ترتيب التصدير): يُقرأ كله بـ JSON.parse. */
+function incoming(line: string): Prisma.UploadCreateManyInput {
+  let r: Row;
+  try {
+    r = JSON.parse(line) as Row;
+  } catch {
+    throw notUploads('a row is not valid JSON');
+  }
+  if (!r || typeof r !== 'object' || typeof r.data !== 'string' || !BASE64.test(r.data)) throw notUploads(WRONG_COLUMN);
+  return columns(r, Buffer.from(r.data, 'base64'));
 }
 
 export interface UploadsRestoreResult {
@@ -235,17 +261,24 @@ export interface UploadsRestoreResult {
   inserted: number;
   /** ما كان موجودًا فتُرك كما هو. */
   skipped: number;
+  /** ما خالف ما يقبله الرفع (نوع أو صورة أو حجم) فلم يُدرج. */
+  rejected: number;
+  /** أسباب الرفض (أولها فقط)، بمعرّف كل صف. */
+  rejections: string[];
 }
 
 /**
- * يستعيد نسخة الإيصالات سطرًا سطرًا: يُدرج ما لا يوجد معرّفه ولا يكتب فوق شيء. صور قليلة في الذاكرة
- * في وقت واحد (UPLOADS_RESTORE_BATCH).
+ * يستعيد نسخة الإيصالات صفًا صفًا: يُدرج ما لا يوجد معرّفه ولا يكتب فوق شيء. كل إدراج لا يتجاوز
+ * UPLOADS_RESTORE_BATCH_BYTES من الصور (صورة أكبر منه تُدرج وحدها) ولا UPLOADS_RESTORE_BATCH صفًا،
+ * ولا يبقى مرجع إلى صور الدفعة بعد إدراجها.
  */
 export class UploadsRestorer {
   private header: { kind?: unknown; version?: unknown; exportedAt?: unknown; counts?: Record<string, unknown> } | null = null;
   private ended = false;
   private total = 0;
   private inserted = 0;
+  private rejected = 0;
+  private readonly rejections: string[] = [];
   private batch: Prisma.UploadCreateManyInput[] = [];
   private batchBytes = 0;
 
@@ -255,6 +288,12 @@ export class UploadsRestorer {
     private readonly batchMaxBytes = UPLOADS_RESTORE_BATCH_BYTES,
   ) {}
 
+  /** هل قُرئ سطر الرأس؟ (ما بعده صفوف). */
+  get started(): boolean {
+    return this.header !== null;
+  }
+
+  /** سطر كامل: الرأس، أو الخاتمة، أو صف قصير. */
   async line(raw: string): Promise<void> {
     const line = raw.trim();
     if (!line) return;
@@ -270,16 +309,41 @@ export class UploadsRestorer {
       }
       return;
     }
-    if (this.ended) throw notUploads('content after the end');
+    this.assertOpen();
     if (line === ']}}') {
       this.ended = true;
       return;
     }
-    const row = incoming(line.startsWith(',') ? line.slice(1) : line);
-    this.batch.push(row);
-    this.batchBytes += (row.data as Buffer).length;
+    await this.add(incoming(line.startsWith(',') ? line.slice(1) : line));
+  }
+
+  /** صف قرأه المجرى قطعًا: أعمدته، وصورته بايتات (لم تمرّ نصًا كاملًا في الذاكرة). */
+  async row(meta: Row, data: Buffer<ArrayBuffer>): Promise<void> {
+    if (!this.header) throw notUploads('the first line is not its header');
+    this.assertOpen();
+    await this.add(columns(meta, data));
+  }
+
+  private assertOpen() {
+    if (this.ended) throw notUploads('content after the end');
+  }
+
+  private async add(row: Prisma.UploadCreateManyInput) {
     this.total++;
-    if (this.batch.length >= this.batchSize || this.batchBytes >= this.batchMaxBytes) await this.flush();
+    const why = rejection(row);
+    if (why) {
+      this.rejected++;
+      if (this.rejections.length < MAX_REJECTIONS_LISTED) this.rejections.push(`${row.id}: ${why}`);
+      return;
+    }
+    // إيصال الدفع وإثبات USDT خاصّان دائمًا، مهما قال الملف
+    if (RESTORABLE_KINDS[row.kind].private) row.isPublic = false;
+    const size = (row.data as Buffer).length;
+    // الدفعة لا تتجاوز الحدّ: تُدرج قبل أن تُضاف إليها صورة تتخطاه
+    if (this.batch.length && (this.batch.length >= this.batchSize || this.batchBytes + size > this.batchMaxBytes)) await this.flush();
+    this.batch.push(row);
+    this.batchBytes += size;
+    if (this.batchBytes >= this.batchMaxBytes) await this.flush();
   }
 
   private async flush() {
@@ -298,51 +362,147 @@ export class UploadsRestorer {
     if (typeof announced === 'number' && announced !== this.total) {
       throw notUploads(`it announces ${announced} rows but holds ${this.total}`);
     }
-    return { exportedAt: String(this.header.exportedAt ?? ''), total: this.total, inserted: this.inserted, skipped: this.total - this.inserted };
+    return {
+      exportedAt: String(this.header.exportedAt ?? ''),
+      total: this.total,
+      inserted: this.inserted,
+      skipped: this.total - this.inserted - this.rejected,
+      rejected: this.rejected,
+      rejections: [...this.rejections],
+    };
   }
 }
 
-/** مجرى يُكتب إليه نص الملف ويُعطي الأسطر للمستعيد واحدًا بعد الآخر (مع ضغط عكسي). */
-class LineSink extends Writable {
-  private readonly decoder = new StringDecoder('utf8');
-  /** أجزاء السطر الذي لم يكتمل بعد (لا تُدمج حتى يكتمل: صورة 5MB تصل في عشرات القطع). */
-  private parts: string[] = [];
-  private partChars = 0;
-  private started = false;
+const BASE64_PIECE = /^[A-Za-z0-9+/]*={0,2}$/;
 
-  constructor(private readonly onLine: (line: string) => Promise<void>) {
+/**
+ * مجرى يُكتب إليه نص الملف ويعطي المستعيد صفوفه واحدًا بعد الآخر (مع ضغط عكسي). الذاكرة لا تحمل نص
+ * صورة كاملًا: أعمدة الصف (أول السطر) تُجمع نصًا قصيرًا، ثم يُفكّ نص الصورة base64 قطعة قطعة كما يصل
+ * إلى بايتات (خارج ذاكرة JavaScript). سطر الرأس والخاتمة وكل صف بغير ترتيب التصدير يُعطى سطرًا كاملًا.
+ */
+export class UploadsRowSink extends Writable {
+  private readonly decoder = new StringDecoder('utf8');
+  /** أول السطر الحالي حتى `,"data":"` (أعمدة الصف) أو حتى نهايته. */
+  private head = '';
+  private checked = false;
+  /** داخل نص الصورة: أعمدة الصف، وبقية base64 لم تكتمل أربعة أحرف، والبايتات المفكوكة. */
+  private meta: Row | null = null;
+  private carry = '';
+  private pieces: Array<Buffer<ArrayBuffer>> = [];
+  private bytes = 0;
+  private padded = false;
+  /** بعد علامة التنصيص الختامية: ينتظر `}` ثم نهاية السطر. */
+  private closing: string | null = null;
+
+  constructor(private readonly restorer: UploadsRestorer) {
     super();
   }
 
-  private async take(text: string, last: boolean) {
-    let from = 0;
-    for (let nl = text.indexOf('\n'); nl !== -1; nl = text.indexOf('\n', from)) {
-      this.add(text.slice(from, nl));
-      from = nl + 1;
-      const line = this.parts.join('');
-      this.parts = [];
-      this.partChars = 0;
-      this.started = true;
-      await this.onLine(line);
+  private async take(input: string, last: boolean) {
+    let text = input;
+    let i = 0;
+    while (i < text.length) {
+      if (this.meta && this.closing === null) {
+        const q = text.indexOf('"', i);
+        this.addBase64(text.slice(i, q === -1 ? text.length : q));
+        if (q === -1) break;
+        this.closing = '';
+        i = q + 1;
+        continue;
+      }
+      if (this.closing !== null) {
+        const nl = text.indexOf('\n', i);
+        this.closing += text.slice(i, nl === -1 ? text.length : nl);
+        if (this.closing.length > 64) throw notUploads('a row is not valid JSON');
+        if (nl === -1) break;
+        await this.finishRow();
+        i = nl + 1;
+        continue;
+      }
+      const nl = text.indexOf('\n', i);
+      const end = nl === -1 ? text.length : nl;
+      const before = this.head.length;
+      this.head += text.slice(i, end);
+      this.check();
+      if (this.restorer.started) {
+        const at = this.head.indexOf(DATA_KEY, Math.max(0, before - DATA_KEY.length));
+        if (at !== -1) {
+          this.startRow(this.head.slice(0, at));
+          // ما بعد العلامة في هذا الجزء بداية نص الصورة
+          text = this.head.slice(at + DATA_KEY.length) + text.slice(end);
+          this.head = '';
+          i = 0;
+          continue;
+        }
+      }
+      if (nl === -1) break;
+      const line = this.head;
+      this.head = '';
+      i = nl + 1;
+      await this.restorer.line(line);
     }
-    this.add(text.slice(from));
-    if (last && this.partChars) {
-      const line = this.parts.join('');
-      this.parts = [];
-      this.partChars = 0;
-      await this.onLine(line);
+    if (!last) return;
+    if (this.closing !== null) await this.finishRow();
+    else if (this.meta) throw notUploads('the file is cut short');
+    else if (this.head) {
+      const line = this.head;
+      this.head = '';
+      await this.restorer.line(line);
     }
   }
 
-  private add(part: string) {
-    if (!part) return;
-    this.parts.push(part);
-    this.partChars += part.length;
-    if (!this.started && this.partChars >= HEADER_START.length) {
-      this.started = true;
-      if (!this.parts.join('').startsWith(HEADER_START)) throw notUploads(FULL_BACKUP);
+  /** أول البايتات: ملف إيصالات أم لا؛ وأول سطر لا يطول بلا حدّ (أعمدة الصف قصيرة). */
+  private check() {
+    if (!this.checked && this.head.length >= HEADER_START.length) {
+      this.checked = true;
+      if (!this.head.startsWith(HEADER_START)) throw notUploads(FULL_BACKUP);
     }
-    if (this.partChars > MAX_LINE_CHARS) throw notUploads('a line is longer than any receipts backup writes');
+    if (this.head.length > MAX_HEAD_CHARS) throw notUploads('a line is longer than any receipts backup writes');
+  }
+
+  private startRow(text: string) {
+    const json = text.trim().replace(/^,/, '');
+    let meta: unknown;
+    try {
+      meta = JSON.parse(`${json}}`);
+    } catch {
+      throw notUploads('a row is not valid JSON');
+    }
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw notUploads('a row is not valid JSON');
+    this.meta = meta as Row;
+  }
+
+  /** قطعة من نص الصورة: تُفكّ كل أربعة أحرف كاملة إلى بايتات، والباقي ينتظر القطعة التالية. */
+  private addBase64(piece: string) {
+    if (!piece) return;
+    // الحشو (=) في آخر النص فقط، وقد يصل مقسومًا على قطعتين
+    if (!BASE64_PIECE.test(piece) || (this.padded && !/^=+$/.test(piece))) throw notUploads(WRONG_COLUMN);
+    if (piece.includes('=')) this.padded = true;
+    const s = this.carry + piece;
+    const whole = s.length - (s.length % 4);
+    if (whole) {
+      const bytes = Buffer.from(s.slice(0, whole), 'base64');
+      this.bytes += bytes.length;
+      if (this.bytes > MAX_IMAGE_BYTES) throw notUploads('an image is larger than any receipts backup holds');
+      this.pieces.push(bytes);
+    }
+    this.carry = s.slice(whole);
+  }
+
+  private async finishRow() {
+    if (this.closing?.trim() !== '}' || !this.meta || this.carry.length % 4 === 1 || this.carry.length > 4) {
+      throw notUploads('a row is not valid JSON');
+    }
+    if (this.carry) this.pieces.push(Buffer.from(this.carry, 'base64'));
+    const data = Buffer.concat(this.pieces);
+    const meta = this.meta;
+    this.meta = null;
+    this.pieces = [];
+    this.carry = '';
+    this.bytes = 0;
+    this.padded = false;
+    this.closing = null;
+    await this.restorer.row(meta, data);
   }
 
   _write(chunk: Buffer, _enc: BufferEncoding, done: (e?: Error | null) => void) {
@@ -355,19 +515,25 @@ class LineSink extends Writable {
 }
 
 /**
- * يفتح ملف نسخة الإيصالات (JSON أو `.patronbak`) من القرص كمجرى ويستعيده. على من يستدعيه أن يفحص
- * الملف كاملًا قبل ذلك (restore-runner يفعل: scanBackupFile) فلا يُكتب شيء من ملف تالف أو مقفل
- * بعبارة خاطئة، لأن GCM لا يتحقق من الملف إلا في آخره.
+ * يفتح ملف نسخة الإيصالات (`.patronbak`) من القرص كمجرى ويستعيده. على من يستدعيه أن يفحص الملف كاملًا
+ * قبل ذلك (restore-runner يفعل: scanBackupFile) فلا يُكتب شيء من ملف تالف أو مقفل بعبارة خاطئة، لأن
+ * GCM لا يتحقق من الملف إلا في آخره. ملف غير مشفّر يُرفض: التطبيق لا يكتب نسخة إيصالات إلا مشفّرة، فملف
+ * مكشوف إما عُدِّل أو صُنع خارجه (`allowPlain` للاختبارات فقط).
  */
 export async function restoreUploadsFile(
   prisma: Pick<PrismaService, 'upload'>,
   path: string,
   secrets: DecryptSecrets = {},
+  opts: { allowPlain?: boolean } = {},
 ): Promise<UploadsRestoreResult> {
-  const { stages, damaged } = await openBackupFile(path, secrets);
+  const { encrypted, stages, damaged } = await openBackupFile(path, secrets);
+  if (!encrypted && !opts.allowPlain) {
+    stages[0].destroy();
+    throw new BackupCryptoError('NOT_A_BACKUP', 'A receipts backup is only restored from an encrypted file (.patronbak)');
+  }
   const restorer = new UploadsRestorer(prisma);
   try {
-    await pipeline([...stages, new LineSink((line) => restorer.line(line))]);
+    await pipeline([...stages, new UploadsRowSink(restorer)]);
   } catch (e) {
     // خطأ في محتوى الملف يبقى كما هو؛ غيره في ملف مشفّر = عبارة خاطئة أو ملف تالف
     if (e instanceof BadRequestException || !damaged) throw e;

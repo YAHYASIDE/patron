@@ -34,8 +34,12 @@ description: >-
   `POST /admin/backup/uploads/encrypted` (passphrase only), Drive with every scheduled slot (tags
   `uploads-daily|weekly|manual`, retention `keepUploads`), `gdrive/run?kind=uploads`, its own failure notice
   `backup.uploads.failed`. Restore: `restore-runner <patron-uploads file>` after the main one: scans, then
-  inserts only missing ids (never overwrites). Proof: `test/integration/backup-uploads-memory.spec.ts`
-  (32 × 4 MB images, 64 MB heap) and `backup-restore.spec.ts`.
+  inserts only missing ids (never overwrites). The restore streams base64 piece by piece (`UploadsRowSink`)
+  and rejects (counts, never inserts) rows that fail the policy: encrypted file only (restore-runner and
+  `allowPlain` off by default), `kind` in `RESTORABLE_KINDS`, `size === data.length` and ≤ `MAX_UPLOAD_BYTES`,
+  magic bytes (`sniffImage`) equal to `mime`; private kinds forced `isPublic=false`. Proof:
+  `test/integration/backup-uploads-memory.spec.ts` (36 × 4 MB images, 128 MB heap, live bounds 24/24/40 MB,
+  peak ≤ 80 MB) and `backup-restore.spec.ts`.
 - Docs: `docs/DISASTER_RECOVERY.md`.
 
 ## Encrypted and scheduled

@@ -178,13 +178,15 @@ describe('Backup and restore', () => {
       ],
     });
     // الإيصالات والصور: إيصال الدفع، وإثبات USDT بالمعرّف الذي يحمله الطلب، وشعار عام
-    const receipt = randomBytes(64 * 1024);
-    const usdtProof = randomBytes(32 * 1024);
+    // صور حقيقية في أول بايتاتها كما يقبلها الرفع (JPEG وPNG)
+    const receipt = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), randomBytes(64 * 1024)]);
+    const usdtProof = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(32 * 1024)]);
+    const logo = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
     await prisma.upload.createMany({
       data: [
         { kind: 'payment_proof', mime: 'image/jpeg', size: receipt.length, data: receipt, userId: customer.id, paymentId: payment.id },
         { id: usdt.proofUploadId!, kind: 'usdt_proof', mime: 'image/png', size: usdtProof.length, data: usdtProof, userId: customer.id },
-        { kind: 'logo', mime: 'image/png', size: 3, data: Buffer.from([1, 2, 3]), isPublic: true },
+        { kind: 'logo', mime: 'image/png', size: logo.length, data: logo, isPublic: true },
       ],
     });
     return { owner, customer, agent, payment, usdt, receipt, usdtProof };
@@ -333,7 +335,7 @@ describe('Backup and restore', () => {
     expect(log[1].counts).toEqual({ upload: 3 });
     expect(log[1].sizeBytes).toBe(files['uploads-daily'].length);
     const overview = await runs.overview();
-    expect(overview.uploads).toMatchObject({ files: 3, bytes: shop.receipt.length + shop.usdtProof.length + 3, lastSizeBytes: files['uploads-daily'].length });
+    expect(overview.uploads).toMatchObject({ files: 3, bytes: shop.receipt.length + shop.usdtProof.length + 11, lastSizeBytes: files['uploads-daily'].length });
 
     const dir = await mkdtemp(join(tmpdir(), 'patron-uploads-it-'));
     try {
@@ -346,7 +348,7 @@ describe('Backup and restore', () => {
       await wipe();
       const { data } = await readBackupFile(files.daily, { keyHex: key });
       await backups.restore(data as BackupFile);
-      await expect(backups.restoreUploads(uploadsFile, { keyHex: key })).resolves.toMatchObject({ total: 3, inserted: 3, skipped: 0 });
+      await expect(backups.restoreUploads(uploadsFile, { keyHex: key })).resolves.toMatchObject({ total: 3, inserted: 3, skipped: 0, rejected: 0 });
 
       // إثبات USDT يُفتح من الطلب، وإيصال الدفع مرتبط بدفعته، والصور بايتًا ببايت
       const order = await prisma.usdtOrder.findFirstOrThrow();

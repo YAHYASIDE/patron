@@ -3,7 +3,7 @@
  * يُشغَّل في عملية منفصلة بذاكرة محدودة (backup-uploads-memory.spec.ts): نسخة الإيصالات مشفّرة بمفتاح
  * الخادم إلى ملف مؤقت كما تفعل النسخة المجدولة، ثم فحصها كما يفعل «تحقق من نسخة»، ثم حذف الصور
  * من القاعدة واستعادتها من الملف كما تفعل أداة الاستعادة. يطبع لكل مرحلة أعلى ما بلغته الذاكرة: heap
- * مع Buffers (الصور تُحمَّل في Buffers خارج الـ heap)، وrss.
+ * مع Buffers (الصور تُحمَّل في Buffers خارج الـ heap)، قبل جمع المهملات وبعده، وrss.
  *
  *   node --expose-gc --max-old-space-size=<MB> -r ts-node/register/transpile-only test/integration/backup-uploads-memory.child.ts
  */
@@ -18,23 +18,34 @@ const used = () => {
   return { used: m.heapUsed + m.external, rss: m.rss };
 };
 
-/** أعلى استهلاك أثناء `work`، بعد جمع المهملات قبلها. */
+/**
+ * أعلى استهلاك أثناء `work`، بعد جمع المهملات قبلها. مقياسان: `peakUsed` أعلى ما رُصد كل 5ms (يشمل
+ * مهملات لم تُجمع بعد، فيكبر مع حدّ الذاكرة)، و`peakLive` أعلى ما بقي حيًّا بعد جمع المهملات قسرًا كل
+ * 100ms: ما تحمله المرحلة فعلًا، ولا يتغير بحدّ الذاكرة ولا بتوقيت جامع المهملات.
+ */
 async function measure<T>(work: () => Promise<T>) {
-  (global as { gc?: () => void }).gc?.();
+  const gc = (global as { gc?: () => void }).gc ?? (() => undefined);
+  gc();
   const base = used();
   let peakUsed = base.used;
   let peakRss = base.rss;
+  let peakLive = base.used;
   const timer = setInterval(() => {
     const m = used();
     peakUsed = Math.max(peakUsed, m.used);
     peakRss = Math.max(peakRss, m.rss);
   }, 5);
+  const live = setInterval(() => {
+    gc();
+    peakLive = Math.max(peakLive, used().used);
+  }, 100);
   const started = Date.now();
   try {
     const result = await work();
-    return { result, baseUsed: base.used, peakUsed, baseRss: base.rss, peakRss, ms: Date.now() - started };
+    return { result, baseUsed: base.used, peakUsed, peakLive, baseRss: base.rss, peakRss, ms: Date.now() - started };
   } finally {
     clearInterval(timer);
+    clearInterval(live);
   }
 }
 
@@ -65,8 +76,8 @@ async function main() {
       const checked = await measure(() => scanBackupFile(artifact.path, secrets));
       await prisma.upload.deleteMany();
       const restored = await measure(() => backups.restoreUploads(artifact.path, secrets));
-      const phase = (m: { baseUsed: number; peakUsed: number; baseRss: number; peakRss: number; ms: number }) => ({
-        baseUsed: m.baseUsed, peakUsed: m.peakUsed, baseRss: m.baseRss, peakRss: m.peakRss, ms: m.ms,
+      const phase = (m: { baseUsed: number; peakUsed: number; peakLive: number; baseRss: number; peakRss: number; ms: number }) => ({
+        baseUsed: m.baseUsed, peakUsed: m.peakUsed, peakLive: m.peakLive, baseRss: m.baseRss, peakRss: m.peakRss, ms: m.ms,
       });
       console.log(JSON.stringify({
         sealed: { ...phase(sealed), bytes: artifact.sizeBytes, counts: artifact.summary.counts },

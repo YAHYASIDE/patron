@@ -4,18 +4,25 @@ import { join } from 'path';
 import { PrismaService } from '../../src/common/prisma/prisma.service';
 
 /**
- * نسخة الإيصالات والصور على خادم 512MB. يملأ الاختبار جدول uploads بـ 32 صورة من 4MB (أقصى حجم
- * مسموح، بايتات عشوائية لا تنضغط): 128MB من الصور، ونحو 130MB في الملف المضغوط المشفّر. ثم يصدّر
- * النسخة ويفحصها ويستعيدها في عملية ذاكرة JavaScript فيها 64MB، أي أقل من نصف الملف. قراءة الجدول
- * كاملًا (أو بناء الملف نصًا واحدًا) تتجاوز ذلك بكثير؛ الصور تُقرأ في دفعات صغيرة (UPLOADS_PAGING:
- * 4MB في القراءة الواحدة) وتُكتب قطعًا، فلا يكون في الذاكرة إلا صورة أو اثنتان.
+ * نسخة الإيصالات والصور على خادم 512MB (ذاكرة JavaScript في الإنتاج نحو 320MB). يملأ الاختبار جدول
+ * uploads بـ 36 صورة من 4MB (أقصى حجم مسموح، بايتات عشوائية لا تنضغط): 144MB من الصور، ونحو 150MB
+ * في الملف المضغوط المشفّر. ثم يصدّر النسخة ويفحصها ويستعيدها في عملية حدّ ذاكرة JavaScript فيها
+ * 128MB، أي أقل من الملف. قراءة الجدول كاملًا أو بناء الملف نصًا واحدًا تتجاوز ذلك؛ الصور تُقرأ في
+ * دفعات لا تتجاوز 4MB وتُكتب قطعًا، والاستعادة تفكّ نص كل صورة قطعة قطعة، فلا يكون في الذاكرة إلا صورة
+ * أو اثنتان.
+ *
+ * لكل مرحلة حدّان مذكوران أدناه: ما بقي حيًّا بعد جمع المهملات (peakLive، لا يتأثر بتوقيت الجامع)، وأعلى
+ * ما رُصد قبل الجمع (peakUsed). كلاهما heap مع Buffers، فوق ما كانت عليه العملية قبل المرحلة.
  */
-const IMAGES = 32;
+const IMAGES = 36;
 const IMAGE_BYTES = 4 * 1024 * 1024;
-const HEAP_MB = 64;
+const HEAP_MB = 128;
 const MB = 1024 * 1024;
+/** الحدود المقيسة (5 تشغيلات متتالية) مع هامش: حيّ بعد الجمع، وأعلى رصد. */
+const LIVE_BOUND_MB = { sealed: 24, verify: 24, restore: 40 } as const;
+const PEAK_BOUND_MB = 80;
 
-describe('Receipts backup memory (Postgres, 32 images of 4 MB)', () => {
+describe('Receipts backup memory (Postgres, 36 images of 4 MB)', () => {
   let prisma: PrismaService;
 
   beforeAll(async () => {
@@ -24,9 +31,11 @@ describe('Receipts backup memory (Postgres, 32 images of 4 MB)', () => {
   });
   afterAll(() => prisma.$disconnect());
 
-  it('exports, checks and restores 128 MB of images with memory bounded far below the file size', async () => {
+  it('exports, checks and restores 144 MB of images with memory bounded far below the file size', async () => {
     for (let i = 0; i < IMAGES; i++) {
+      // صورة JPEG كما يقبلها الرفع (أول بايتاتها FF D8 FF)، والباقي عشوائي لا ينضغط
       const data = randomBytes(IMAGE_BYTES);
+      data.set([0xff, 0xd8, 0xff]);
       await prisma.upload.create({ data: { kind: 'payment_proof', mime: 'image/jpeg', size: data.length, data } });
     }
 
@@ -37,7 +46,7 @@ describe('Receipts backup memory (Postgres, 32 images of 4 MB)', () => {
     );
     expect(child.stderr).toBe('');
     expect(child.status).toBe(0);
-    type Phase = { baseUsed: number; peakUsed: number; baseRss: number; peakRss: number; ms: number; bytes?: number };
+    type Phase = { baseUsed: number; peakUsed: number; peakLive: number; baseRss: number; peakRss: number; ms: number; bytes?: number };
     const out = JSON.parse(child.stdout.trim().split('\n').pop() ?? '{}') as {
       sealed: Phase & { bytes: number; counts: Record<string, number> };
       verify: Phase & { ok: boolean; kind: string; counts: Record<string, number> };
@@ -48,18 +57,23 @@ describe('Receipts backup memory (Postgres, 32 images of 4 MB)', () => {
     for (const [name, p] of Object.entries(out)) {
       process.stdout.write(
         `uploads ${name}: ${p.bytes === undefined ? '' : `${mb(p.bytes)} MB file, `}heap+buffers ${mb(p.baseUsed)} → peak ${mb(p.peakUsed)} MB ` +
-        `(+${mb(p.peakUsed - p.baseUsed)}), rss ${mb(p.baseRss)} → ${mb(p.peakRss)} MB, ${p.ms} ms\n`,
+        `(+${mb(p.peakUsed - p.baseUsed)}), live +${mb(p.peakLive - p.baseUsed)} MB, rss ${mb(p.baseRss)} → ${mb(p.peakRss)} MB, ${p.ms} ms\n`,
       );
     }
 
     expect(out.sealed.counts).toEqual({ upload: IMAGES });
-    // الملف المشفّر أكبر بكثير من كل ذاكرة JavaScript المسموحة للعملية
-    expect(out.sealed.bytes).toBeGreaterThan(1.5 * HEAP_MB * MB);
+    // الملف المشفّر أكبر من كل ذاكرة JavaScript المسموحة للعملية
+    expect(out.sealed.bytes).toBeGreaterThan(HEAP_MB * MB);
     expect(out.verify).toMatchObject({ ok: true, kind: 'uploads', counts: { upload: IMAGES } });
     expect(out.restore).toMatchObject({ total: IMAGES, inserted: IMAGES, same: true });
-    // كل مرحلة رفعت الذاكرة بجزء صغير من الملف: صورة أو اثنتان، لا الجدول كله. الاستعادة أعلى: Prisma
-    // يحوّل كل صورة إلى نص base64 في طلبه إلى المحرّك، ومهملات الصورة السابقة تُجمع متأخرة (قيس 40–60MB)
-    for (const p of [out.sealed, out.verify]) expect(p.peakUsed - p.baseUsed).toBeLessThan(32 * MB);
-    expect(out.restore.peakUsed - out.restore.baseUsed).toBeLessThan(96 * MB);
+    // كل مرحلة تحمل صورة أو اثنتين، لا الجدول: الحيّ بعد الجمع تحت حدّه، وأعلى رصد تحت PEAK_BOUND_MB
+    const over: string[] = [];
+    for (const name of ['sealed', 'verify', 'restore'] as const) {
+      const live = (out[name].peakLive - out[name].baseUsed) / MB;
+      const peak = (out[name].peakUsed - out[name].baseUsed) / MB;
+      if (live >= LIVE_BOUND_MB[name]) over.push(`${name}: live +${live.toFixed(1)} MB ≥ ${LIVE_BOUND_MB[name]} MB`);
+      if (peak >= PEAK_BOUND_MB) over.push(`${name}: peak +${peak.toFixed(1)} MB ≥ ${PEAK_BOUND_MB} MB`);
+    }
+    expect(over).toEqual([]);
   }, 300_000);
 });

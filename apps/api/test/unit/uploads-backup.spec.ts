@@ -9,11 +9,14 @@ import { pipeline } from 'stream/promises';
 import { BackupService, inspectBackup } from '../../src/modules/admin-tools/backup.service';
 import { encryptingStreams } from '../../src/modules/admin-tools/backup-crypto';
 import {
-  exportUploadsTo, readGroups, restoreUploadsFile, UPLOADS_PAGING, UploadsPaging, UploadsRestorer,
+  exportUploadsTo, readGroups, restoreUploadsFile, UPLOADS_PAGING, UploadsPaging, UploadsRestorer, UploadsRowSink,
 } from '../../src/modules/admin-tools/uploads-backup';
 
 type Row = Record<string, unknown>;
 const MB = 1024 * 1024;
+/** صورة JPEG كما يقبلها الرفع (أول بايتاتها FF D8 FF)، بطول `n`. */
+const jpeg = (n: number) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), randomBytes(Math.max(0, n - 3))]);
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 /** صف من جدول uploads كما يعيده Prisma: الصورة Uint8Array. */
@@ -84,6 +87,8 @@ function fakeTarget(existing: string[] = []) {
   return { prisma: { upload }, rows, batches };
 }
 
+/** ملفات الاختبار غير المشفّرة (الاستعادة الحقيقية ترفضها). */
+const PLAIN = { allowPlain: true };
 let dir = '';
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'patron-uploads-test-'));
@@ -160,7 +165,7 @@ describe('restoring a receipts file', () => {
   }
 
   it('adds what is missing, in small batches, and never writes over an image that is there', async () => {
-    const images = Array.from({ length: 5 }, () => randomBytes(1000));
+    const images = Array.from({ length: 5 }, () => jpeg(1000));
     const { text } = await exportText(images.map((b, i) => upload(i + 1, b, i === 2 ? { userId: null, paymentId: null, isPublic: true, kind: 'logo' } : {})));
 
     const { result, rows, batches } = await restore(text, [id(2)], 2);
@@ -176,6 +181,45 @@ describe('restoring a receipts file', () => {
     // مرة ثانية: لا شيء جديد
     const again = await restore(text, [...rows.keys()]);
     expect(again.result).toMatchObject({ total: 5, inserted: 0, skipped: 5 });
+  });
+
+  it('restores only what the upload path accepts: known kinds, real images of their declared type, true sizes up to 4 MB', async () => {
+    const png = Buffer.concat([PNG, randomBytes(50)]);
+    const rows = [
+      upload(1, jpeg(100)),
+      upload(2, png, { mime: 'image/png', kind: 'logo', isPublic: true, userId: null, paymentId: null }),
+      // إيصال يدّعي أنه عام: يُستعاد خاصًّا
+      upload(3, jpeg(100), { isPublic: true }),
+      upload(4, jpeg(100), { kind: 'usdt_proof', isPublic: true }),
+      upload(5, jpeg(100), { kind: 'avatar' }),
+      upload(6, Buffer.from('<html><script>alert(1)</script>'), { mime: 'text/html' }),
+      upload(7, png, { mime: 'image/jpeg' }),
+      upload(8, jpeg(100), { size: 99 }),
+      upload(9, jpeg(4 * MB + 1)),
+      upload(10, Buffer.from('GIF89a'), { mime: 'image/gif' }),
+    ];
+    const { text } = await exportText(rows);
+    const { result, rows: stored } = await restore(text);
+    expect(result).toMatchObject({ total: 10, inserted: 4, skipped: 0, rejected: 6 });
+    expect([...stored.keys()].sort()).toEqual([id(1), id(2), id(3), id(4)]);
+    expect(stored.get(id(2))).toMatchObject({ isPublic: true, kind: 'logo' });
+    expect(stored.get(id(3))).toMatchObject({ isPublic: false, kind: 'payment_proof' });
+    expect(stored.get(id(4))).toMatchObject({ isPublic: false, kind: 'usdt_proof' });
+    expect(result.rejections).toEqual([
+      `${id(5)}: kind "avatar" is not one this app writes`,
+      `${id(6)}: not a JPEG, PNG or WebP image`,
+      `${id(7)}: declared image/jpeg but the bytes are image/png`,
+      `${id(8)}: size 99 does not match its 100 bytes`,
+      `${id(9)}: larger than 4194304 bytes`,
+      `${id(10)}: not a JPEG, PNG or WebP image`,
+    ]);
+  });
+
+  it('lists only the first rejections, however many there are', async () => {
+    const { text } = await exportText(Array.from({ length: 30 }, (_, i) => upload(i + 1, Buffer.from('x'), { size: 1 })));
+    const { result } = await restore(text);
+    expect(result).toMatchObject({ total: 30, inserted: 0, rejected: 30 });
+    expect(result.rejections).toHaveLength(20);
   });
 
   it('refuses what is not a receipts file, a bad row, a cut file and a wrong count', async () => {
@@ -200,13 +244,45 @@ describe('restoring a receipts file', () => {
     expect(await why(text.replace(/\n,\{.*\n/, '\n,{broken\n'))).toContain('not valid JSON');
   });
 
+  it('decodes each image piece by piece, however the text is cut (even inside the data marker)', async () => {
+    // أطوال مختلفة بباقي القسمة على 3: base64 بحشو وبلا حشو
+    const images = [jpeg(10_000), jpeg(3), jpeg(4), jpeg(5), jpeg(7)];
+    const { text } = await exportText(images.map((b, i) => upload(i + 1, b)));
+    for (const size of [1, 3, 7, 4096]) {
+      const target = fakeTarget();
+      const restorer = new UploadsRestorer(target.prisma as never);
+      const parts = text.match(new RegExp(`[\\s\\S]{1,${size}}`, 'g')) ?? [];
+      await pipeline([Readable.from(parts), new UploadsRowSink(restorer)]);
+      await expect(restorer.end()).resolves.toMatchObject({ total: 5, inserted: 5 });
+      images.forEach((b, i) => expect((target.rows.get(id(i + 1)) as { data: Buffer }).data.equals(b)).toBe(true));
+    }
+    // صف قبل الرأس، ونص صورة بحشو في وسطه، وما بعد علامة الإغلاق
+    await expect(new UploadsRestorer(fakeTarget().prisma as never).row({}, Buffer.alloc(0))).rejects.toThrow('not its header');
+    const sink = async (t: string) => {
+      const restorer = new UploadsRestorer(fakeTarget().prisma as never);
+      await pipeline([Readable.from([t]), new UploadsRowSink(restorer)]);
+      return restorer.end();
+    };
+    const head = text.split('\n')[0].replace('"counts":{"upload":5}', '"counts":{}');
+    const row = (data: string, tail = '"}') => `${head}\n{"id":"${id(1)}","kind":"k","mime":"m","size":1,"isPublic":false,"createdAt":"2026-12-01T00:00:00.000Z","data":"${data}${tail}\n]}}\n`;
+    await expect(sink(row('AQ==')).then((r) => r.total)).resolves.toBe(1);
+    await expect(sink(row('AQ==AQ=='))).rejects.toThrow('wrong type');
+    await expect(sink(row('AQ==', '"} x'))).rejects.toThrow('not valid JSON');
+    await expect(sink(row('A'))).rejects.toThrow('not valid JSON');
+    await expect(sink(`${head}\n{"id":"${id(1)}","data":"AQ==`)).rejects.toThrow('cut short');
+    await expect(sink(`${head}\n,[1,"data":"AQ=="}\n`)).rejects.toThrow('not valid JSON');
+  });
+
   it('reads a file from the disk as a stream, plain or encrypted, and calls a wrong passphrase what it is', async () => {
-    const images = Array.from({ length: 3 }, () => randomBytes(300_000));
+    const images = Array.from({ length: 3 }, () => jpeg(300_000));
     const { text } = await exportText(images.map((b, i) => upload(i + 1, b)));
     const plain = join(dir, 'uploads.json');
     await writeFile(plain, text);
     const a = fakeTarget();
-    await expect(restoreUploadsFile(a.prisma as never, plain)).resolves.toMatchObject({ total: 3, inserted: 3, skipped: 0 });
+    // ملف غير مشفّر لا يُستعاد: التطبيق لا يكتبه إلا مشفّرًا
+    await expect(restoreUploadsFile(a.prisma as never, plain)).rejects.toMatchObject({ code: 'NOT_A_BACKUP' });
+    expect(a.rows.size).toBe(0);
+    await expect(restoreUploadsFile(a.prisma as never, plain, {}, PLAIN)).resolves.toMatchObject({ total: 3, inserted: 3, skipped: 0, rejected: 0 });
 
     const passphrase = `test-${randomUUID()}`;
     const locked = join(dir, 'uploads.patronbak');
@@ -227,18 +303,18 @@ describe('restoring a receipts file', () => {
     await expect(restoreUploadsFile(fakeTarget().prisma as never, bad, { passphrase })).rejects.toThrow('the first line is not its header');
     const notJson = join(dir, 'bad.json');
     await writeFile(notJson, '{"kind":"patron-uploads","version":1,"counts":{"upload":0},"tables":{"upload":[\n');
-    await expect(restoreUploadsFile(fakeTarget().prisma as never, notJson)).rejects.toThrow('cut short');
+    await expect(restoreUploadsFile(fakeTarget().prisma as never, notJson, {}, PLAIN)).rejects.toThrow('cut short');
 
     // دون سطر جديد في الآخر: يُقرأ السطر الأخير أيضًا
     const noNewline = join(dir, 'no-newline.json');
     await writeFile(noNewline, text.trimEnd());
-    await expect(restoreUploadsFile(fakeTarget().prisma as never, noNewline)).resolves.toMatchObject({ total: 3, inserted: 3 });
+    await expect(restoreUploadsFile(fakeTarget().prisma as never, noNewline, {}, PLAIN)).resolves.toMatchObject({ total: 3, inserted: 3 });
     // النسخة الكاملة (سطر واحد طويل) تُرفض من أول بايتاتها، وسطر أطول من أي صورة يُرفض
     const full = join(dir, 'full.json');
     await writeFile(full, JSON.stringify({ version: 4, exportedAt: 'x', counts: {}, tables: { currency: [{ code: 'USD', pad: 'x'.repeat(100_000) }] } }));
-    await expect(restoreUploadsFile(fakeTarget().prisma as never, full)).rejects.toThrow('restore it as a full backup');
+    await expect(restoreUploadsFile(fakeTarget().prisma as never, full, {}, PLAIN)).rejects.toThrow('restore it as a full backup');
     const long = join(dir, 'long.json');
     await writeFile(long, `${text.split('\n')[0]}\n{"id":"${'A'.repeat(17 * MB)}`);
-    await expect(restoreUploadsFile(fakeTarget().prisma as never, long)).rejects.toThrow('a line is longer than any receipts backup writes');
+    await expect(restoreUploadsFile(fakeTarget().prisma as never, long, {}, PLAIN)).rejects.toThrow('a line is longer than any receipts backup writes');
   });
 });

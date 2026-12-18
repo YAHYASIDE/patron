@@ -447,8 +447,8 @@ export class BackupService {
   }
 
   /** يستعيد ملف نسخة الإيصالات من القرص: يُدرج ما لا يوجد معرّفه فقط، ولا يكتب فوق شيء. */
-  restoreUploads(path: string, secrets?: DecryptSecrets): Promise<UploadsRestoreResult> {
-    return restoreUploadsFile(this.prisma, path, secrets);
+  restoreUploads(path: string, secrets?: DecryptSecrets, opts?: { allowPlain?: boolean }): Promise<UploadsRestoreResult> {
+    return restoreUploadsFile(this.prisma, path, secrets, opts);
   }
 
   /** صفحات جدول بالمفتاح الأساسي (keyset): كل صفحة تبدأ بعد آخر صف في سابقتها. */
