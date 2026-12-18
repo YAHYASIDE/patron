@@ -47,6 +47,7 @@ type Item = {
 function failReason(err: string): string {
   const e = err.toLowerCase();
   if (e.includes('daily_limit')) return 'وصل المورّد إلى حد الصرف اليومي. سلّمه يدويًا أو ارفع الحد من صفحة «المورّدون».';
+  if (e.includes('below_sale_price')) return 'سعر المورّد أعلى مما دفعه الزبون في هذا الطلب، فلم يُشترَ شيء. سلّمه يدويًا أو استرجع المبلغ.';
   if (e.includes('price_above_cost')) return 'سعر المورّد صار أعلى من التكلفة القصوى المسموحة، فلم يُشترَ شيء.';
   if (/insufficient|not_enough|balance/.test(e)) return 'رصيدك عند المورّد لا يكفي. اشحن رصيدك ثم سلّمه يدويًا.';
   if (e.includes('invalid_player')) return 'المورّد رفض رقم الحساب الذي كتبه الزبون. تأكد منه مع الزبون.';
