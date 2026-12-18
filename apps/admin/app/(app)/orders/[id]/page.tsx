@@ -46,6 +46,8 @@ type Item = {
 /** The supplier's failure in words the owner can act on; the raw reason is shown under it. */
 function failReason(err: string): string {
   const e = err.toLowerCase();
+  if (e.includes('supplier_closed_by_staff'))
+    return 'أُغلق الشراء المعلّق بعد أن أكّد المورّد أنه لم ينفّذه. أعد الشراء من المورّد، أو سلّمه يدويًا، أو استرجع المبلغ.';
   if (e.includes('daily_limit')) return 'وصل المورّد إلى حد الصرف اليومي. سلّمه يدويًا أو ارفع الحد من صفحة «المورّدون».';
   if (e.includes('below_sale_price')) return 'سعر المورّد أعلى مما دفعه الزبون في هذا الطلب، فلم يُشترَ شيء. سلّمه يدويًا أو استرجع المبلغ.';
   if (e.includes('price_above_cost')) return 'سعر المورّد صار أعلى من التكلفة القصوى المسموحة، فلم يُشترَ شيء.';
@@ -202,7 +204,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
               item={it}
               canDeliver={canDeliver && DELIVERABLE_ITEM.includes(it.status)}
               orderPaid={canDeliver}
-              busy={busy === `deliver-${it.id}` || busy === `supplier-${it.id}` || busy === 'stock'}
+              busy={busy === `deliver-${it.id}` || busy === `supplier-${it.id}` || busy === `close-${it.id}` || busy === 'stock'}
               onDeliver={(values, resultType) =>
                 act(`deliver-${it.id}`, () =>
                   api.post(`/admin/orders/${order.id}/items/${it.id}/deliver`, { values, resultType }),
@@ -210,6 +212,9 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
               }
               onFromStock={() => act('stock', () => api.post(`/admin/orders/${order.id}/deliver-from-stock`))}
               onSupplier={() => act(`supplier-${it.id}`, () => api.post(`/admin/providers/fulfil/${it.id}`, {}))}
+              onCloseSupplier={() =>
+                act(`close-${it.id}`, () => api.post(`/admin/orders/${order.id}/items/${it.id}/close-supplier-order`, {}))
+              }
               whatsapp={(codes) => deliveryMessage(order, it, codes)}
             />
           ))}
@@ -695,6 +700,7 @@ function ItemCard({
   onDeliver,
   onFromStock,
   onSupplier,
+  onCloseSupplier,
   whatsapp,
 }: {
   item: Item;
@@ -704,10 +710,12 @@ function ItemCard({
   onDeliver: (values: string[], resultType: 'code' | 'message') => void;
   onFromStock: () => void;
   onSupplier: () => void;
+  onCloseSupplier: () => void;
   whatsapp: (codes: string[]) => string | null;
 }) {
   const [text, setText] = useState('');
   const [askSupplier, setAskSupplier] = useState(false);
+  const [askClose, setAskClose] = useState(false);
   // what was just typed and delivered, so the WhatsApp message can carry it
   const [sent, setSent] = useState<string[]>([]);
   const [sentType, setSentType] = useState<'code' | 'message'>('code');
@@ -757,6 +765,38 @@ function ItemCard({
           يُشترى تلقائيًا من المورّد الآن، ولا تحتاج أن تفعل شيئًا. تتحدّث هذه الصفحة وحدها، ويُسلَّم للزبون فور تأكيد
           المورّد.
         </p>
+      )}
+
+      {/* شراء بقي معلّقًا عند المورّد (مهلة لم تُحسم أو توقف): يُغلقه المالك بعد تأكيد المورّد */}
+      {orderPaid && item.status === 'PROCESSING' && (
+        <button
+          type="button"
+          onClick={() => setAskClose(true)}
+          disabled={busy}
+          className="mt-3 w-full rounded-xl border border-bad/40 py-2.5 text-sm font-bold text-bad transition hover:bg-bad/10 disabled:opacity-60"
+        >
+          {busy ? 'جارٍ…' : 'المورّد أكّد عدم التنفيذ: أغلق الشراء المعلّق'}
+        </button>
+      )}
+      {askClose && (
+        <ConfirmDialog
+          title="إغلاق الشراء المعلّق عند المورّد؟"
+          tone="bad"
+          body={
+            <>
+              افعل هذا فقط بعد أن يؤكد لك المورّد نفسه أنه لم ينفّذ طلب «{item.productNameAr}» ×{item.quantity} ولم يخصم من
+              رصيدك. سيصير البند «فاشلًا»، ثم يمكنك إعادة الشراء أو التسليم اليدوي أو استرجاع المبلغ للزبون. إن كان المورّد قد
+              نفّذه فعلًا فلا تغلقه، وإلا قد تدفع مرتين.
+            </>
+          }
+          confirmLabel="نعم، أكّد المورّد عدم التنفيذ"
+          busy={busy}
+          onConfirm={() => {
+            setAskClose(false);
+            onCloseSupplier();
+          }}
+          onCancel={() => setAskClose(false)}
+        />
       )}
 
       {/* بند لم يُرسَل للمورّد بعد (مثل طلب دُفع قبل تفعيل الشراء التلقائي) أو فشل: يُرسله المالك بنفسه */}

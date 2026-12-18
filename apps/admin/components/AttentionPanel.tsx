@@ -24,6 +24,18 @@ type Attention = {
     count: number;
     items: { paymentId: string; gateway: string; amount: string | number; currency: string; order: OrderRef }[];
   };
+  /** بنود بقيت «قيد المعالجة» عند المورّد أكثر من 30 دقيقة (غائب في واجهة أقدم). */
+  stuckSupplier?: {
+    count: number;
+    items: {
+      itemId: string;
+      productNameAr: string;
+      minutes: number | null;
+      unconfirmed: boolean;
+      provider: string | null;
+      order: OrderRef;
+    }[];
+  };
 };
 
 /** How long ago, the way the owner says it: "منذ 25 د" / "منذ 3 س" / "منذ يومين". */
@@ -134,6 +146,23 @@ export default function AttentionPanel() {
         >
           {d?.duplicatePayments.items.slice(0, 5).map((p) => (
             <Row key={p.paymentId} href={`/orders/${p.order.id}`} number={p.order.orderNumber} who={who(p.order)} right={moneyIn(p.amount, p.currency)} />
+          ))}
+        </Group>
+        <Group
+          tone="bad"
+          title="مشتريات معلّقة عند المورّد"
+          hint="لم يُعرف هل نفّذ المورّد الطلب. اسأل المورّد، ثم سلّم يدويًا، أو أغلق الشراء المعلّق من صفحة الطلب إن أكّد عدم التنفيذ."
+          count={d?.stuckSupplier?.count ?? 0}
+        >
+          {d?.stuckSupplier?.items.slice(0, 5).map((i) => (
+            <Row
+              key={i.itemId}
+              href={`/orders/${i.order.id}`}
+              number={i.order.orderNumber}
+              who={who(i.order)}
+              right={ago(i.minutes)}
+              note={[i.productNameAr, i.provider, i.unconfirmed ? 'لم يؤكّد المورّد الاستلام' : null].filter(Boolean).join(' · ')}
+            />
           ))}
         </Group>
         <Group
