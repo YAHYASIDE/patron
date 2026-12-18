@@ -151,6 +151,19 @@ export class OrdersAdminController {
     return this.orders.closeSupplierOrder(id, itemId, actorId, typeof note === 'string' ? note : undefined);
   }
 
+  /**
+   * أكواد مورّد محجوزة: وصلت بعد أن سُلّم البند أو استُرجع (اشتباه دفع مزدوج). كشفها مدقَّق، ويحتاج
+   * صلاحيتي «التسليم اليدوي» و«مخزون الأكواد» معًا.
+   */
+  @RequirePermissions('orders.fulfil_manual', 'codes.manage') @HttpCode(200) @Post(':id/items/:itemId/held-results/reveal')
+  revealHeldResults(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.orders.revealHeldResults(id, itemId, actorId);
+  }
+
   @RequirePermissions('orders.cancel') @HttpCode(200) @Post(':id/cancel')
   cancel(@Param('id') id: string, @Body('reason') reason: string, @CurrentUser('id') actorId: string) {
     return this.orders.cancelUnpaid(id, reason ?? 'Cancelled by staff', actorId);

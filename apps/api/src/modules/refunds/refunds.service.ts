@@ -11,9 +11,12 @@ import { toAuditJson } from '../../common/audit/audit.service';
 import { StaffEventsService } from '../staff-notifications/staff-events.service';
 import { assertTransition } from '../orders/order-state.machine';
 
+/** بند عند المورّد: «قيد المعالجة»، أو له طلب شراء مفتوح لم يُحسم (provider_calls.openOrder). */
+const IN_FLIGHT_SELECT = { status: true, providerCalls: { where: { openOrder: true }, select: { id: true }, take: 1 } } as const;
+
 /** بند عند المورّد الآن: الاسترجاع الكامل ينتظر نتيجته. */
-function assertNothingInFlight(items: Array<{ status: OrderItemStatus }>) {
-  if (items.some((i) => i.status === 'PROCESSING')) {
+function assertNothingInFlight(items: Array<{ status: OrderItemStatus; providerCalls?: unknown[] }>) {
+  if (items.some((i) => i.status === 'PROCESSING' || !!i.providerCalls?.length)) {
     throw new BadRequestException({
       message: 'بند من هذا الطلب قيد التسليم عند المورّد؛ انتظر نتيجته قبل الاسترجاع الكامل، أو أغلق الشراء المعلّق إن أكّد لك المورّد أنه لم ينفّذه',
       error: 'ITEM_IN_FLIGHT',
@@ -52,7 +55,7 @@ export class RefundsService {
         include: {
           payments: { where: { status: { in: ['CAPTURED', 'PARTIALLY_REFUNDED'] } } },
           refunds: true,
-          items: { select: { status: true } },
+          items: { select: IN_FLIGHT_SELECT },
         },
       });
       if (!order) throw new NotFoundException('Order not found');
@@ -124,7 +127,7 @@ export class RefundsService {
     await this.prisma.$transaction(async (tx) => {
       await acquireLocks(tx, [{ rank: LockRank.ORDER, id: refund.orderId }]);
       if (await this.completesRefund(tx, refund.orderId, refund.amount, refund.order.total)) {
-        assertNothingInFlight(await tx.orderItem.findMany({ where: { orderId: refund.orderId }, select: { status: true } }));
+        assertNothingInFlight(await tx.orderItem.findMany({ where: { orderId: refund.orderId }, select: IN_FLIGHT_SELECT }));
       }
     });
 
@@ -180,7 +183,7 @@ export class RefundsService {
       // تحت قفل الطلب: حالته الآن، لا كما قُرئت قبل القفل
       const current = await tx.order.findUniqueOrThrow({
         where: { id: refund.orderId },
-        select: { status: true, items: { select: { status: true } } },
+        select: { status: true, items: { select: IN_FLIGHT_SELECT } },
       });
 
       const claimed = await tx.refund.updateMany({

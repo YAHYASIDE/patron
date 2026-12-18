@@ -1,5 +1,6 @@
 import { ProviderEngine } from '../../src/modules/providers/provider-engine.service';
 import { FulfilOutcome } from '../../src/modules/providers/adapters/provider-adapter.interface';
+import { supplierOrderMocks } from './support/supplier-order-mocks';
 
 const delivered = (ref = 'ext-1'): FulfilOutcome => ({
   status: 'DELIVERED', providerRef: ref, results: [{ resultType: 'code', value: 'ABC-123' }], raw: {},
@@ -31,6 +32,7 @@ describe('ProviderEngine — trial mode balance guard', () => {
       traceId: () => undefined,
     };
     const crypto = { sha256: (v: string) => `h(${v})`, encrypt: (v: string) => `enc(${v})`, decrypt: (v: string) => v };
+    supplierOrderMocks(prisma);
     engine = new ProviderEngine(prisma, registry, crypto as any, metrics as any, tracing as any, undefined, withTrial ? (trial as any) : undefined);
   };
 

@@ -129,6 +129,17 @@ describe('RefundsService', () => {
       expect(prisma.refund.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ toWallet: true }) }));
     });
 
+    it('refuses a full refund while a supplier order of a FAILED item is still open (unsettled purchase)', async () => {
+      prisma.order.findUnique.mockResolvedValue({ ...order, items: [{ status: 'DELIVERED' }, { status: 'FAILED', providerCalls: [{ id: 'call-1' }] }] });
+      await expect(service.request('ord1', undefined, 'all', 'admin')).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'ITEM_IN_FLIGHT' }),
+      });
+      expect(prisma.order.findUnique.mock.calls[0][0].include.items).toEqual({
+        select: { status: true, providerCalls: { where: { openOrder: true }, select: { id: true }, take: 1 } },
+      });
+      expect(prisma.refund.create).not.toHaveBeenCalled();
+    });
+
     it('looks for a payment that is captured or already partly refunded', async () => {
       await service.request('ord1', 10, 'part', 'admin');
       expect(prisma.order.findUnique.mock.calls[0][0].include.payments).toEqual({ where: { status: { in: ['CAPTURED', 'PARTIALLY_REFUNDED'] } } });

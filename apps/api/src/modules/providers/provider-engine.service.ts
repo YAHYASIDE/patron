@@ -15,6 +15,7 @@ import { TrialModeService } from '../catalog/trial-mode.service';
 import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
+import { OpenSupplierOrder, findOpenSupplierOrder, isUnconfirmed, supplierOrderOpen } from './supplier-order';
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
 const OPEN_PAID_STATUSES: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
@@ -40,6 +41,35 @@ export const CAP_STOP_KEY = 'supplierCapStop';
 
 /** هامش يبقى بين ما دفعه الزبون في القطعة وما يُدفع للمورّد (سنت بعملة الأساس). */
 const SALE_MARGIN = new Prisma.Decimal('0.01');
+
+/** ننتظر 20 ثانية بعد قبول المورّد (أو نية الشراء) قبل أول سؤال، و50 بندًا في كل دورة. */
+const POLL_AFTER_MS = 20_000;
+const POLL_BATCH = 50;
+/** المسح القديم (طلبات كتبها الكود السابق): يتوقف بعد 3 أيام كما كان. */
+const LEGACY_POLL_FOR_MS = 3 * 24 * 3_600_000;
+/**
+ * نية شراء بلا ردّ أقدم من هذا: توقف العامل أو انقطع الاتصال بعد كتابتها، فيُسأل المورّد نفسه بالمفتاح
+ * نفسه. أطول بكثير من أي مهلة محوّل (providers.timeoutMs، 20 ثانية افتراضيًا)، فلا يُسأل عن طلب ما زال يُرسل.
+ */
+const SUBMIT_STALE_MS = 5 * 60_000;
+/** حجزٌ بلا نية شراء بعد هذه المدة: توقف العامل قبل الإرسال، فلم يُرسل شيء ويُحرَّر البند للموظف. */
+const CLAIM_STALE_MS = 10 * 60_000;
+/** بعد هذا العدد من محاولات الحسم بلا نتيجة: تنبيه عاجل للمالك، ثم سؤال المورّد كل 30 دقيقة فقط. */
+export const RECONCILE_ALERT_CHECKS = 30;
+const SLOW_RECHECK_MS = 30 * 60_000;
+/** «غير موجود» لا يحرّر الطلب إلا بعد هذا العدد من الإجابات المتتالية، وبعد مهلة المحوّل notFoundFinalAfterMs. */
+export const NOT_FOUND_RELEASE_COUNT = 3;
+
+/** سبب وصول أكواد المورّد بعد حسم البند، بالعربية للمالك. */
+const HELD_REASON_AR: Record<string, string> = {
+  after_manual: 'بعد أن سلّمه موظف يدويًا',
+  after_stock: 'بعد أن سُلّم من المخزون',
+  second_delivery: 'وكان البند قد سُلّم من طلب شراء آخر',
+  after_failed: 'بعد أن عُلّم البند فاشلًا',
+  after_refunded: 'بعد استرجاع مبلغ الطلب',
+  after_cancelled: 'بعد إلغاء الطلب',
+  after_completed: 'بعد اكتمال الطلب بطريق آخر',
+};
 
 type EngineItem = Prisma.OrderItemGetPayload<{ include: { inputs: true; order: { select: { fxRate: true } } } }>;
 type SupplierLink = { providerId: string; providerSku: string; providerCost: Prisma.Decimal.Value };
@@ -81,6 +111,7 @@ export class ProviderEngine {
     @Optional() private liveQuotes?: LiveQuoteService,
     // وضع التجربة يُظهر ما حجبه رصيد المورّد، فيُفحص الرصيد قبل كل شراء ما دام مفعّلًا
     @Optional() private trial?: TrialModeService,
+    // التنبيهات العاجلة للمالك: اشتباه دفع مزدوج، وطلب عند المورّد لا يُحسم
     @Optional() private staff?: StaffNotificationsService,
   ) {}
 
@@ -107,12 +138,9 @@ export class ProviderEngine {
     if (paid.status !== 'PENDING' && paid.status !== 'FAILED') {
       throw new BadRequestException({ error: 'ITEM_NOT_RETRYABLE', message: 'هذا البند سُلّم أو أُلغي أو استُرجع، فلا شراء له من المورّد.' });
     }
-    const open = await this.openSupplierOrder(orderItemId);
+    const open = await findOpenSupplierOrder(this.prisma, orderItemId);
     if (open && forceProviderId && forceProviderId !== open.providerId) {
-      throw new BadRequestException({
-        error: 'SUPPLIER_ORDER_OPEN',
-        message: 'لدى مورّد آخر طلب لهذا البند لم يُعرف مصيره بعد: لا شراء من مورّد ثانٍ قبل حسمه.',
-      });
+      throw supplierOrderOpen('لدى مورّد آخر طلب لهذا البند لم يُعرف مصيره بعد: لا شراء من مورّد ثانٍ قبل حسمه.');
     }
     return { ...(await this.fulfilItem(orderItemId, forceProviderId)), orderId: paid.orderId };
   }
@@ -122,7 +150,11 @@ export class ProviderEngine {
     if (!item) return { status: 'PROCESSING' }; // another worker owns it
 
     // طلب سابق قَبِله مورّد ولم يُحسم: يُسأل المورّد نفسه بالمفتاح نفسه، ولا يُشترى من غيره
-    const open = await this.openSupplierOrder(item.id);
+    let open = await findOpenSupplierOrder(this.prisma, item.id);
+    if (open?.legacy) {
+      open = await this.adopt(open);
+      if (!open) return { status: 'PROCESSING' }; // طلب مفتوح آخر سبقه: لا شراء
+    }
     const onlyProviderId = open?.providerId ?? forceProviderId;
     let candidates = onlyProviderId
       ? await this.prisma.productProvider.findMany({
@@ -197,9 +229,14 @@ export class ProviderEngine {
       }
 
       const key = open?.key ?? (await this.supplierKey(item.id, candidate.providerId));
-      const outcome = await this.submit(item, candidate, supplier, inputs, key, true, compared);
+      // نية الشراء تُكتب وتُثبَّت قبل الإرسال: توقف العامل أو انقطاع الاتصال بعدها يترك طلبًا مفتوحًا ظاهرًا
+      // يحسمه المسوّي عند المورّد نفسه. تُرفض إن سُلّم البند بطريق آخر بعد الحجز، أو كان له طلب مفتوح آخر.
+      const callId = open?.id ?? (await this.openIntent(item, candidate, key, compared));
+      if (!callId) return { status: 'PROCESSING' };
+      const { outcome, durationMs } = await this.submit(item, candidate, supplier, inputs, key);
 
-      if (outcome.status !== 'FAILED') return this.apply(item.id, candidate.providerId, outcome);
+      if (outcome.status !== 'FAILED') return this.apply(item.id, candidate.providerId, outcome, callId, durationMs);
+      await this.closeFailed(callId, outcome, durationMs);
 
       lastError = `${outcome.errorCode}: ${outcome.errorMessage}`;
       previousProviderCode = code;
@@ -213,77 +250,189 @@ export class ProviderEngine {
     return this.fail(item.id, 'all_providers_failed', lastError);
   }
 
-  /** Poll a provider for an item left PENDING. */
+  /**
+   * حسم طلب مفتوح عند المورّد (الاستعلام الدوري والمسوّي): يُسأل المورّد نفسه فقط، بالمرجع المعروف أو
+   * بالمفتاح نفسه، ولا يُشترى من مورّد آخر أبدًا. نية بلا ردّ تُترك حتى تتقادم (ربما ما زال عامل يرسلها).
+   */
   async pollItem(orderItemId: string): Promise<FulfilmentResult> {
     const item = await this.prisma.orderItem.findUniqueOrThrow({
       where: { id: orderItemId },
-      include: {
-        providerCalls: { orderBy: { createdAt: 'desc' }, take: 1 },
-        inputs: true,
-        order: { select: { fxRate: true } },
-      },
+      include: { inputs: true, order: { select: { fxRate: true } } },
     });
-    // لا سؤال ولا إعادة إرسال لبند حُسم (سُلّم أو فشل أو أُلغي)
-    if (!item.fulfilledByProviderId || item.status !== 'PROCESSING') return { status: item.status };
-    const providerId = item.fulfilledByProviderId;
-
-    // Provider responses are stored as Json; each provider names its own
-    // reference field, so narrow rather than cast to `any`.
-    const body = item.providerCalls[0]?.responseBody as
-      | { order_id?: string; txn_id?: string }
-      | null
-      | undefined;
-    const ref = body?.order_id ?? body?.txn_id;
-    if (!ref) return { status: item.status };
-
-    const supplier = await this.registry.credentialsFor(providerId);
-    if (String(ref).startsWith(UNCONFIRMED_REF_PREFIX)) {
-      return this.replay(item, providerId, supplier, String(ref).slice(UNCONFIRMED_REF_PREFIX.length));
+    let open = await findOpenSupplierOrder(this.prisma, item.id);
+    if (!open) return { status: item.status };
+    if (open.legacy) {
+      // القاعدة القديمة لا تخصّ إلا بندًا ما زال «قيد المعالجة»
+      if (item.status !== 'PROCESSING') return { status: item.status };
+      open = await this.adopt(open);
+      if (!open) return { status: item.status };
     }
+    if (open.ref === null && Date.now() - open.createdAt.getTime() < SUBMIT_STALE_MS) return { status: item.status };
 
-    const outcome = await supplier.adapter.checkStatus(String(ref), supplier.creds);
-
-    if (outcome.status === 'DELIVERED') {
-      await this.deliver(item.id, providerId, outcome);
-      return { status: 'DELIVERED', providerId };
+    const checks = await this.noteCheck(open.id);
+    const supplier = await this.registry.credentialsFor(open.providerId);
+    const result = isUnconfirmed(open)
+      ? await this.replay(item, supplier, open)
+      : await this.settle(item, supplier, open, await this.check(supplier, open.ref!), { ref: open.ref! });
+    if (result.status === 'PROCESSING' && checks >= RECONCILE_ALERT_CHECKS && checks % RECONCILE_ALERT_CHECKS === 0) {
+      await this.alertUnresolved(item.id, open.providerId, checks);
     }
-    if (outcome.status === 'FAILED') {
-      // يُسجَّل الحسم حتى لا تُعدّ «إعادة المحاولة» الطلبَ السابق مفتوحًا عند المورّد
-      await this.recordCall(item.id, providerId, null, { ref: String(ref) }, outcome, 0, item.attemptCount, 'status');
-      return this.fail(item.id, outcome.errorCode, outcome.errorMessage);
-    }
-    await this.attention(item.id, providerId, outcome);
-    return { status: 'PROCESSING' };
+    return result;
   }
 
   /**
-   * طلب أُرسل ولم يُعرف مصيره (مهلة أو 5xx): يُسأل عنه المورّد نفسه بالمفتاح نفسه. المورّد الذي
-   * يبحث بالمفتاح (lookupByKey) يُسأل به فقط، فلا يُعاد التسعير ولا إنشاء الطلب. غيره يُعاد إليه
-   * الإرسال بالمفتاح نفسه، فيعيد طلبه الأصلي إن نفّذه، أو ينفّذه مرة واحدة إن لم يصله. لا مورّد آخر أبدًا.
+   * طلب أُرسل ولم يُعرف مصيره (نية بلا ردّ، أو مهلة، أو 5xx): يُسأل عنه المورّد نفسه بالمفتاح نفسه. المورّد
+   * الذي يبحث بالمفتاح (lookupByKey) يُسأل به فقط، فلا يُعاد التسعير ولا إنشاء الطلب. غيره يُعاد إليه
+   * الإرسال بالمفتاح نفسه، فيعيد طلبه الأصلي إن نفّذه، أو ينفّذه مرة واحدة إن لم يصله؛ وذلك لبند ما زال
+   * «قيد المعالجة» فقط. لا مورّد آخر أبدًا.
    */
-  private async replay(item: EngineItem, providerId: string, supplier: Supplier, idempotencyKey: string): Promise<FulfilmentResult> {
-    const link = await this.prisma.productProvider.findFirst({ where: { productId: item.productId, providerId } });
-    if (!link) return { status: 'PROCESSING' }; // حُذف الربط: يبقى البند للموظف ليحسمه مع المورّد
-
+  private async replay(item: EngineItem, supplier: Supplier, open: OpenSupplierOrder): Promise<FulfilmentResult> {
+    const key = open.key ?? (open.ref?.startsWith(UNCONFIRMED_REF_PREFIX) ? open.ref.slice(UNCONFIRMED_REF_PREFIX.length) : null);
+    if (!key) return { status: item.status }; // لا مفتاح يُسأل به: يحسمه الموظف
     const byKey = !!supplier.adapter.lookupByKey;
-    let outcome = byKey
-      ? await this.lookup(supplier, idempotencyKey)
-      : await this.submit(item, link, supplier, this.decryptInputs(item.inputs), idempotencyKey, false);
-    // فشل قابل لإعادة المحاولة (خطأ نقل، 5xx، نفاد مؤقت، سعر تغيّر…) لا يثبت أن الطلب الأول لم يُنفَّذ:
-    // يبقى «غير مؤكد» حتى يحسمه المورّد أو الموظف، ولا يُعامل رفضًا
+    let outcome: FulfilOutcome;
+    if (byKey) {
+      outcome = await this.lookup(supplier, key);
+    } else {
+      // إعادة الإرسال شراءٌ محتمل: لا لبند حُسم بطريق آخر
+      if (item.status !== 'PROCESSING') return { status: item.status };
+      const link = await this.prisma.productProvider.findFirst({ where: { productId: item.productId, providerId: open.providerId } });
+      if (!link) return { status: 'PROCESSING' }; // حُذف الربط: يبقى البند للموظف ليحسمه مع المورّد
+      outcome = (await this.submit(item, link, supplier, this.decryptInputs(item.inputs), key)).outcome;
+    }
+    return this.settle(item, supplier, open, outcome, { key });
+  }
+
+  /** نتيجة سؤال المورّد عن طلب مفتوح: لا جديد، أو «غير موجود»، أو حسم (تسليم، رفض، مرجع حقيقي). */
+  private async settle(
+    item: EngineItem,
+    supplier: Supplier,
+    open: OpenSupplierOrder,
+    outcome: FulfilOutcome,
+    asked: { key?: string; ref?: string },
+  ): Promise<FulfilmentResult> {
+    const providerId = open.providerId;
+    const waiting: FulfilmentResult = { status: item.status === 'PROCESSING' ? 'PROCESSING' : item.status };
+    if (outcome.status === 'FAILED' && outcome.errorCode === 'order_not_found') return this.notFound(item, supplier, open, outcome);
+    // فشل قابل لإعادة المحاولة (خطأ نقل، 5xx، نفاد مؤقت، سعر تغيّر…) لا يثبت أن الطلب الأول لم يُنفَّذ
     if (outcome.status === 'FAILED' && (outcome.retryable || outcome.errorCode === 'transport_error' || /^http_\d+$/.test(outcome.errorCode))) {
-      outcome = unconfirmed(idempotencyKey, outcome.errorMessage);
+      return waiting;
     }
-    // لا جديد (المرجع غير المؤكد نفسه، أو لم يجد البحث بالمفتاح طلبًا معروفًا بعد): لا سطر سجلّ في كل دورة
-    const noNews = outcome.status === 'PENDING'
-      && (outcome.providerRef.startsWith(UNCONFIRMED_REF_PREFIX) || (byKey && outcome.providerRef.endsWith(idempotencyKey)));
-    if (noNews) {
+    // لا جديد (المرجع نفسه، أو غير مؤكد، أو لم يجد البحث بالمفتاح طلبًا معروفًا بعد): لا سطر سجلّ في كل دورة
+    if (outcome.status === 'PENDING'
+      && (outcome.providerRef === open.ref || outcome.providerRef.startsWith(UNCONFIRMED_REF_PREFIX)
+        || (!!asked.key && outcome.providerRef.endsWith(asked.key)))) {
+      if (open.notFoundCount) await this.prisma.providerCall.updateMany({ where: { id: open.id }, data: { notFoundCount: 0 } });
       await this.attention(item.id, providerId, outcome);
-      return { status: 'PROCESSING' };
+      return waiting;
     }
-    await this.recordSubmit(item, providerId, idempotencyKey, link, outcome);
-    if (outcome.status === 'FAILED') return this.fail(item.id, outcome.errorCode, outcome.errorMessage);
-    return this.apply(item.id, providerId, outcome);
+    await this.recordCall(item.id, providerId, null, { ...asked, lookup: true }, outcome, 0, item.attemptCount, 'status');
+    if (outcome.status === 'FAILED') {
+      // رفض صريح: لم يُشترَ شيء، ويتجدّد المفتاح للمحاولة التالية عند هذا المورّد
+      await this.closeFailed(open.id, outcome, undefined);
+      return this.fail(item.id, outcome.errorCode, outcome.errorMessage);
+    }
+    if (outcome.status === 'DELIVERED') {
+      await this.deliver(item.id, providerId, outcome, open.id);
+      return { status: 'DELIVERED', providerId };
+    }
+    // وُجد الطلب عند المورّد بمرجع حقيقي وما زال يُنفَّذ
+    await this.prisma.providerCall.updateMany({
+      where: { id: open.id, openOrder: true },
+      data: { responseBody: (outcome.raw ?? Prisma.JsonNull) as Prisma.InputJsonValue, notFoundCount: 0 },
+    });
+    await this.attention(item.id, providerId, outcome);
+    if (item.status === 'PROCESSING') {
+      await this.prisma.orderItem.updateMany({ where: { id: item.id, status: 'PROCESSING' }, data: { fulfilledByProviderId: providerId } });
+      return { status: 'PROCESSING', providerId, providerRef: outcome.providerRef };
+    }
+    // البند حُسم بطريق آخر والمورّد نفّذ طلبه: دفعنا له مرتين على الأرجح
+    await this.alertDuplicate(item.id, providerId, outcome.providerRef, `after_${item.status.toLowerCase()}`, outcome.raw);
+    return waiting;
+  }
+
+  /**
+   * «غير موجود» عند المورّد. لا يحرّر الطلب إلا محوّلٌ يعرّف لنفسه نافذة آمنة (notFoundFinalAfterMs، مثل
+   * GamesDrop الذي يبحث بـ transactionId في طلباته مباشرة)، وبعد NOT_FOUND_RELEASE_COUNT إجابات متتالية
+   * وانقضاء النافذة منذ الإرسال. غير ذلك (Reloadly: قد يتأخر ظهور العملية في التقرير) يبقى مفتوحًا حتى
+   * يحسمه المورّد أو الموظف. التحرير لا يجدّد المفتاح: إعادة الشراء عند المورّد نفسه تُرسل المفتاح نفسه،
+   * فإن ظهر الطلب الأول متأخرًا أعاده المورّد بدل شراء ثانٍ.
+   */
+  private async notFound(item: EngineItem, supplier: Supplier, open: OpenSupplierOrder, outcome: Extract<FulfilOutcome, { status: 'FAILED' }>): Promise<FulfilmentResult> {
+    const { notFoundCount } = await this.prisma.providerCall.update({
+      where: { id: open.id },
+      data: { notFoundCount: { increment: 1 } },
+      select: { notFoundCount: true },
+    });
+    const window = supplier.adapter.notFoundFinalAfterMs;
+    const age = Date.now() - open.createdAt.getTime();
+    if (window === undefined || notFoundCount < NOT_FOUND_RELEASE_COUNT || age < window) {
+      return { status: item.status === 'PROCESSING' ? 'PROCESSING' : item.status };
+    }
+    const { count } = await this.prisma.providerCall.updateMany({
+      where: { id: open.id, openOrder: true },
+      // يبقى success كما هو (لا رفض صريح فلا يتجدّد المفتاح)؛ errorCode يُخرجه من صرف اليوم
+      data: { openOrder: false, errorCode: 'order_not_found', errorMessage: outcome.errorMessage.slice(0, 500) },
+    });
+    if (!count) return { status: item.status };
+    // سطر الحسم آخر سطر للبند، فلا تعدّه القاعدة القديمة مفتوحًا
+    await this.recordCall(item.id, open.providerId, null, { key: open.key, notFound: notFoundCount }, outcome, 0, item.attemptCount, 'status');
+    const minutes = Math.floor(age / 60_000);
+    return this.fail(item.id, 'order_not_found', `${outcome.errorMessage} (${notFoundCount} answers over ${minutes} min)`);
+  }
+
+  /**
+   * المسوّي (يستدعيه المسح الدوري كل دقيقة): الطلبات المفتوحة عند المورّدين التي حان سؤالها، والحجوزات
+   * التي توقف عاملها قبل أي نية شراء. بعد RECONCILE_ALERT_CHECKS محاولة يُسأل المورّد كل 30 دقيقة فقط.
+   */
+  async dueForReconcile(now = new Date()): Promise<{ open: string[]; abandoned: string[] }> {
+    const after = new Date(now.getTime() - POLL_AFTER_MS);
+    const slow = new Date(now.getTime() - SLOW_RECHECK_MS);
+    const open = await this.prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT c."orderItemId" AS id FROM provider_calls c
+      WHERE c."openOrder" AND c."orderItemId" IS NOT NULL AND c."createdAt" < ${after}
+        AND (c."checks" < ${RECONCILE_ALERT_CHECKS} OR c."checkedAt" IS NULL OR c."checkedAt" < ${slow})
+      ORDER BY c."checkedAt" ASC NULLS FIRST, c."createdAt" ASC
+      LIMIT ${POLL_BATCH}`;
+    // طلبات كتبها الكود السابق دون العلامة (أثناء النشر): تُتبنّى عند أول سؤال
+    const legacy = await this.prisma.orderItem.findMany({
+      where: {
+        status: 'PROCESSING',
+        fulfilledByProviderId: { not: null },
+        providerCalls: { none: { openOrder: true } },
+        updatedAt: { lt: after, gt: new Date(now.getTime() - LEGACY_POLL_FOR_MS) },
+        order: { is: { status: { in: OPEN_PAID_STATUSES } } },
+      },
+      select: { id: true },
+      orderBy: { updatedAt: 'asc' },
+      take: POLL_BATCH,
+    });
+    const abandoned = await this.prisma.orderItem.findMany({
+      where: { status: 'PROCESSING', claimedAt: { lt: new Date(now.getTime() - CLAIM_STALE_MS) }, providerCalls: { none: { openOrder: true } } },
+      select: { id: true },
+      orderBy: { claimedAt: 'asc' },
+      take: POLL_BATCH,
+    });
+    return { open: [...new Set([...open.map((r) => r.id), ...legacy.map((r) => r.id)])], abandoned: abandoned.map((r) => r.id) };
+  }
+
+  /**
+   * حجزٌ توقف عامله قبل كتابة نية الشراء: لم يُرسل إلى أي مورّد شيء (النية تُكتب دائمًا قبل الإرسال)،
+   * فيصير البند «فاشلًا» للموظف (إعادة المحاولة، أو التسليم اليدوي، أو الاسترجاع). تحت قفل الطلب، ولا
+   * يُمسّ بند له طلب مفتوح (ولو بالقاعدة القديمة) ولا بند حجزه الكود السابق (claimedAt فارغ).
+   */
+  async releaseAbandonedClaim(orderItemId: string, now = new Date()): Promise<boolean> {
+    const head = await this.prisma.orderItem.findUnique({ where: { id: orderItemId }, select: { orderId: true } });
+    if (!head) return false;
+    return this.prisma.$transaction(async (tx) => {
+      await acquireLocks(tx, [{ rank: LockRank.ORDER, id: head.orderId }]);
+      if (await findOpenSupplierOrder(tx, orderItemId)) return false;
+      const { count } = await tx.orderItem.updateMany({
+        where: { id: orderItemId, status: 'PROCESSING', claimedAt: { lt: new Date(now.getTime() - CLAIM_STALE_MS) } },
+        data: { status: 'FAILED', lastError: 'claim_abandoned: the worker stopped before sending anything to a supplier' },
+      });
+      return count > 0;
+    });
   }
 
   // ─────────────── internals ───────────────
@@ -328,6 +477,17 @@ export class ProviderEngine {
     return fresh && !storedUsd ? 'stored balance currency unknown' : 'balance unknown';
   }
 
+  /** سؤال المورّد عن طلب بمرجعه؛ استثناء منه لا يثبت شيئًا فيبقى الطلب كما هو. */
+  private async check({ adapter, creds, code }: Supplier, ref: string): Promise<FulfilOutcome> {
+    try {
+      const outcome = await adapter.checkStatus(ref, creds);
+      this.metrics.providerCalls.inc({ provider: code, operation: 'status', result: outcome.status.toLowerCase() });
+      return outcome;
+    } catch (err) {
+      return { status: 'PENDING', providerRef: ref, raw: { order_id: ref, note: `status_exception: ${(err as Error).message}` } };
+    }
+  }
+
   /** سؤال المورّد بالمفتاح دون شراء؛ استثناء منه لا يثبت شيئًا فيبقى الطلب «غير مؤكد». */
   private async lookup({ adapter, creds, code }: Supplier, idempotencyKey: string): Promise<FulfilOutcome> {
     try {
@@ -343,7 +503,7 @@ export class ProviderEngine {
   /**
    * طلب شراء واحد عند مورّد واحد، مع التتبع والقياس. استثناء من المحوّل لا يُعرف معه
    * هل وصل الطلب، فيُعامل «غير مؤكد» (قيد الانتظار) لا فشلًا يُنتقل بعده إلى مورّد آخر.
-   * يُسجَّل كل استدعاء في provider_calls إلا حين يطلب المستدعي تأجيل ذلك (record = false).
+   * لا يسجّل شيئًا: النية سُجّلت قبله، ويُحدَّث سطرها بالنتيجة.
    */
   private async submit(
     item: EngineItem,
@@ -351,9 +511,7 @@ export class ProviderEngine {
     { adapter, creds, code }: Supplier,
     inputs: Record<string, string>,
     idempotencyKey: string,
-    record = true,
-    compared?: LiveComparison,
-  ): Promise<FulfilOutcome> {
+  ): Promise<{ outcome: FulfilOutcome; durationMs: number }> {
     const cap = purchaseCap(item, link.providerCost);
     const stopTimer = this.metrics.providerDuration.startTimer({ provider: code, operation: 'fulfil' });
     const startedAt = Date.now();
@@ -397,20 +555,12 @@ export class ProviderEngine {
 
     stopTimer();
     this.metrics.providerCalls.inc({ provider: code, operation: 'fulfil', result: outcome.status.toLowerCase() });
-    if (record) await this.recordSubmit(item, link.providerId, idempotencyKey, link, outcome, Date.now() - startedAt, compared);
-    return outcome;
+    return { outcome, durationMs: Date.now() - startedAt };
   }
 
-  private recordSubmit(
-    item: EngineItem,
-    providerId: string,
-    idempotencyKey: string,
-    link: SupplierLink,
-    outcome: FulfilOutcome,
-    durationMs = 0,
-    compared?: LiveComparison,
-  ) {
-    return this.recordCall(item.id, providerId, idempotencyKey, {
+  /** ما يُحفظ مع طلب الشراء: الكمية والتكلفة المتفق عليها والمفتاح وأسماء الحقول فقط (لا قيمها). */
+  private requestBody(item: EngineItem, link: SupplierLink, idempotencyKey: string, compared?: LiveComparison) {
+    return {
       sku: link.providerSku,
       quantity: item.quantity,
       // the agreed cost at the time of this purchase (capped by what the customer paid):
@@ -419,20 +569,110 @@ export class ProviderEngine {
       idempotencyKey,
       inputKeys: item.inputs.map((i) => i.fieldKey), // values may be personal data — keys only
       // مقارنة الأسعار التي سبقت هذا الشراء (للوحة): كل مورّد وسعره الآن أو سببه، ومن اختير
-      ...(compared && { liveQuotes: { ...compared, chosen: providerId } }),
-    }, outcome, durationMs, item.attemptCount);
+      ...(compared && { liveQuotes: { ...compared, chosen: link.providerId } }),
+    };
+  }
+
+  /**
+   * نية الشراء: سطر provider_calls مفتوح (openOrder) يُكتب في معاملته وحده ويُثبَّت قبل الإرسال. تحت قفل
+   * الطلب وبعد إعادة قراءة البند: لا نية إن سُلّم البند أو أُغلق أو حجزه غيرنا (attemptCount حارس الملكية)،
+   * أو كان له طلب مفتوح آخر؛ والفهرس الفريد الجزئي يرفض الثاني حتى لو سبق كل ذلك. null = لا شراء.
+   */
+  private async openIntent(item: EngineItem, link: SupplierLink, idempotencyKey: string, compared?: LiveComparison): Promise<string | null> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await acquireLocks(tx, [{ rank: LockRank.ORDER, id: item.orderId }]);
+        const current = await tx.orderItem.findUnique({
+          where: { id: item.id },
+          select: { status: true, attemptCount: true, order: { select: { status: true } } },
+        });
+        if (!current || current.status !== 'PROCESSING' || current.attemptCount !== item.attemptCount) return null;
+        if (!OPEN_PAID_STATUSES.includes(current.order.status)) return null;
+        if (await tx.providerCall.findFirst({ where: { orderItemId: item.id, openOrder: true }, select: { id: true } })) return null;
+        // المفتاح ثابت عبر المحاولات والعمود فريد: سطر لاحق بالمفتاح نفسه يحفظه في requestBody فقط
+        const taken = await tx.providerCall.findUnique({ where: { idempotencyKey }, select: { id: true } });
+        const row = await tx.providerCall.create({
+          data: {
+            providerId: link.providerId,
+            orderItemId: item.id,
+            endpoint: 'fulfil',
+            httpMethod: 'POST',
+            idempotencyKey: taken ? null : idempotencyKey,
+            requestBody: this.requestBody(item, link, idempotencyKey, compared) as unknown as Prisma.InputJsonValue,
+            responseBody: Prisma.DbNull,
+            // يُعدّ في صرف اليوم من لحظة النية (الاتجاه الآمن)، ويُلغى إن رفض المورّد صراحة
+            success: true,
+            openOrder: true,
+            attemptNo: item.attemptCount,
+          },
+          select: { id: true },
+        });
+        return row.id;
+      });
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'P2002') throw err;
+      this.logger.error(`Item ${item.id} already has an open supplier order; no second purchase`);
+      return null;
+    }
+  }
+
+  /** طلب مفتوح كتبه الكود السابق: يُعلَّم صراحة، فتحميه الضمانة نفسها. null إن سبقه طلب مفتوح آخر. */
+  private async adopt(open: OpenSupplierOrder): Promise<OpenSupplierOrder | null> {
+    try {
+      await this.prisma.providerCall.updateMany({ where: { id: open.id, openOrder: false }, data: { openOrder: true } });
+      return { ...open, legacy: false };
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'P2002') throw err;
+      return null;
+    }
+  }
+
+  /** محاولة حسم أخرى لهذا الطلب: تُعدّ، ويُحفظ وقتها (للتنبيه والتباطؤ). */
+  private async noteCheck(callId: string): Promise<number> {
+    const row = await this.prisma.providerCall.update({
+      where: { id: callId },
+      data: { checks: { increment: 1 }, checkedAt: new Date() },
+      select: { checks: true },
+    });
+    return row.checks;
+  }
+
+  /** رفض صريح من المورّد: لم يُشترَ شيء، فيُغلق الطلب ويُسجَّل رفضًا (يتجدّد المفتاح ويخرج من صرف اليوم). */
+  private async closeFailed(callId: string, outcome: Extract<FulfilOutcome, { status: 'FAILED' }>, durationMs: number | undefined) {
+    await this.prisma.providerCall.updateMany({
+      where: { id: callId },
+      data: {
+        openOrder: false,
+        success: false,
+        errorCode: outcome.errorCode,
+        errorMessage: outcome.errorMessage.slice(0, 500),
+        responseBody: (outcome.raw ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+        ...(durationMs !== undefined && { durationMs }),
+      },
+    });
   }
 
   /** نتيجة قبلها المورّد: تسليم، أو «قيد المعالجة» حتى يحسمها الاستعلام الدوري. */
-  private async apply(itemId: string, providerId: string, outcome: Exclude<FulfilOutcome, { status: 'FAILED' }>): Promise<FulfilmentResult> {
+  private async apply(
+    itemId: string,
+    providerId: string,
+    outcome: Exclude<FulfilOutcome, { status: 'FAILED' }>,
+    callId: string,
+    durationMs: number,
+  ): Promise<FulfilmentResult> {
     const raw = outcome.raw && typeof outcome.raw === 'object' ? (outcome.raw as Record<string, unknown>) : null;
     if (raw?.priceAboveCap === true) await this.stopAboveCap(itemId, providerId, raw);
     await this.attention(itemId, providerId, outcome);
     if (outcome.status === 'DELIVERED') {
-      await this.deliver(itemId, providerId, outcome);
+      await this.deliver(itemId, providerId, outcome, callId, durationMs);
       this.metrics.fulfilmentAttempts.inc({ result: 'delivered' });
       return { status: 'DELIVERED', providerId, providerRef: outcome.providerRef };
     }
+    // الطلب يبقى مفتوحًا بمرجعه (حقيقي أو غير مؤكد) حتى يحسمه المسوّي عند المورّد نفسه
+    await this.prisma.providerCall.updateMany({
+      where: { id: callId, openOrder: true },
+      data: { responseBody: (outcome.raw ?? Prisma.JsonNull) as Prisma.InputJsonValue, durationMs },
+    });
     // شرطي: إن سلّم موظف البند يدويًا (أو أغلقه) أثناء انتظار المورّد، لا يُعاد إلى «قيد المعالجة»
     await this.prisma.orderItem.updateMany({
       where: { id: itemId, status: 'PROCESSING' },
@@ -443,30 +683,6 @@ export class ProviderEngine {
       await this.prisma.provider.update({ where: { id: providerId }, data: { isHealthy: false } });
     }
     return { status: 'PROCESSING', providerId, providerRef: outcome.providerRef };
-  }
-
-  /**
-   * المورّد الذي قَبِل آخر طلب شراء لهذا البند ولم يُسجَّل بعده حسم (فشل صريح أو نتيجة استعلام).
-   * ما دام موجودًا فلا شراء من مورّد آخر.
-   */
-  private async openSupplierOrder(orderItemId: string): Promise<{ providerId: string; key: string | null } | null> {
-    const last = await this.prisma.providerCall.findFirst({
-      where: { orderItemId },
-      orderBy: { createdAt: 'desc' },
-      select: { providerId: true, endpoint: true, success: true, idempotencyKey: true, requestBody: true, responseBody: true },
-    });
-    if (last?.endpoint !== 'fulfil' || !last.success) return null;
-    // المفتاح الذي أُرسل به ذلك الطلب، ليعيد المورّد الطلب نفسه (حتى للمفاتيح القديمة)
-    const sent = (last.requestBody as { idempotencyKey?: unknown } | null)?.idempotencyKey;
-    const key = last.idempotencyKey ?? (typeof sent === 'string' ? sent : null);
-    // طلب «غير مؤكد»: يُعاد بالمرجع المحفوظ كما كتبه المحوّل (قد يحمل وقت الإرسال الأول `~t<ms>`)،
-    // فلا يُعامل كإرسال أول وتبقى مهلة إعادة الإرسال محسوبة من الطلب الأصلي
-    const ref = (last.responseBody as { order_id?: unknown } | null)?.order_id;
-    if (key && typeof ref === 'string' && ref.startsWith(UNCONFIRMED_REF_PREFIX)) {
-      const stored = ref.slice(UNCONFIRMED_REF_PREFIX.length);
-      if (stored.startsWith(`${key}~t`)) return { providerId: last.providerId, key: stored };
-    }
-    return { providerId: last.providerId, key };
   }
 
   /**
@@ -503,6 +719,7 @@ export class ProviderEngine {
       WHERE "providerId" = ${providerId}::uuid
         AND endpoint = 'fulfil'
         AND success = true
+        AND "errorCode" IS NULL
         AND "createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC')`;
     return Number(row?.spent ?? 0);
   }
@@ -525,7 +742,7 @@ export class ProviderEngine {
       const claimed = await tx.orderItem.updateMany({
         // لا شراء من المورّد لطلب لم يُدفع أو أُلغي أو استُرجع، حتى عبر «إعادة المحاولة» اليدوية
         where: { id: orderItemId, status: { in: ['PENDING', 'FAILED'] }, order: { is: PAID_ORDER } },
-        data: { status: 'PROCESSING', attemptCount: { increment: 1 } },
+        data: { status: 'PROCESSING', attemptCount: { increment: 1 }, claimedAt: new Date() },
       });
       return claimed.count;
     });
@@ -544,20 +761,56 @@ export class ProviderEngine {
     );
   }
 
-  private async deliver(itemId: string, providerId: string, outcome: Extract<FulfilOutcome, { status: 'DELIVERED' }>) {
-    await this.prisma.$transaction(async (tx) => {
+  /**
+   * تسليم ما أعطاه المورّد. تحت قفل الطلب: يُغلق الطلب المفتوح (سطر النية) بالرد، ثم إن كان البند ما زال
+   * «قيد المعالجة» والطلب مفتوحًا تُشفَّر الأكواد في نتائج الطلب. التسليم نفسه إن رُئي مرتين (مسحان
+   * متزامنان) لا يُعدّ تكرارًا. وإلا فقد حُسم البند بطريق آخر (يدوي، مخزون، استرجاع، إلغاء، مورّد آخر):
+   * تُحفظ الأكواد مشفّرة في supplier_held_results ولا تصل إلى الزبون، ويُنبَّه المالك عاجلًا.
+   */
+  private async deliver(
+    itemId: string,
+    providerId: string,
+    outcome: Extract<FulfilOutcome, { status: 'DELIVERED' }>,
+    callId?: string,
+    durationMs?: number,
+  ) {
+    const held = await this.prisma.$transaction(async (tx) => {
       // قفل الطلب وإعادة قراءة حالته: طلب استُرجع أو أُلغي أثناء انتظار المورّد لا يُسلَّم له
-      // الكود، وإلا نال الزبون الكود والمال معًا. تبقى نتيجة المورّد في سجل الاستدعاءات.
+      // الكود، وإلا نال الزبون الكود والمال معًا.
       const { orderId } = await tx.orderItem.findUniqueOrThrow({ where: { id: itemId }, select: { orderId: true } });
       await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
       const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
+      if (callId) {
+        // سطر النية يحمل ردّ المورّد (بلا أكواد: المحوّلات تنزعها) ويُغلق؛ حتى لو أغلقه موظف قبلُ فهو دليل
+        await tx.providerCall.updateMany({
+          where: { id: callId },
+          data: {
+            openOrder: false,
+            success: true,
+            responseBody: (outcome.raw ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+            ...(durationMs !== undefined && { durationMs }),
+          },
+        });
+      }
+      const current = await tx.orderItem.findUniqueOrThrow({
+        where: { id: itemId },
+        select: { status: true, results: { select: { providerRef: true } } },
+      });
+      const refs = (current.results ?? []).map((r) => r.providerRef);
+      // التسليم نفسه رُئي مرة ثانية: ليس شراءً ثانيًا
+      if (refs.includes(outcome.providerRef)) return null;
+      // كيف حُسم البند قبل وصول هذا التسليم
+      const settledBy = () => (current.status === 'DELIVERED'
+        ? (refs.includes('manual') ? 'after_manual' : refs.some((r) => r?.startsWith('stock:')) ? 'after_stock' : 'second_delivery')
+        : `after_${String(current.status).toLowerCase()}`);
+
       if (!OPEN_PAID_STATUSES.includes(order.status)) {
         await tx.orderItem.updateMany({
           where: { id: itemId, status: 'PROCESSING' },
           data: { status: 'FAILED', lastError: `order_${order.status.toLowerCase()}: supplier delivered ${outcome.providerRef} after the order closed` },
         });
-        this.logger.error(`Order ${orderId} is ${order.status}; results of ${outcome.providerRef} for item ${itemId} not attached`);
-        return;
+        this.logger.error(`Order ${orderId} is ${order.status}; results of ${outcome.providerRef} for item ${itemId} held, not attached`);
+        return this.hold(tx, itemId, providerId, outcome, order.status === 'COMPLETED' ? settledBy() : `after_${order.status.toLowerCase()}`);
       }
       // شرطي: إن سلّم موظف البند يدويًا أثناء انتظار المورّد، لا يحصل الزبون على مجموعة أكواد ثانية
       const { count } = await tx.orderItem.updateMany({
@@ -570,9 +823,8 @@ export class ProviderEngine {
         },
       });
       if (count === 0) {
-        // البند سُلّم أو أُلغي بطريق آخر: تبقى نتيجة المورّد في سجل الاستدعاءات للمراجعة
-        this.logger.error(`Item ${itemId} was no longer PROCESSING when ${outcome.providerRef} delivered; results not attached`);
-        return;
+        this.logger.error(`Item ${itemId} was no longer PROCESSING when ${outcome.providerRef} delivered; results held, not attached`);
+        return this.hold(tx, itemId, providerId, outcome, settledBy());
       }
       await tx.orderResult.createMany({
         data: outcome.results.map((r) => ({
@@ -582,7 +834,98 @@ export class ProviderEngine {
           providerRef: outcome.providerRef,
         })),
       });
+      return null;
     });
+    if (held) await this.alertDuplicate(itemId, providerId, outcome.providerRef, held, outcome.raw);
+    await this.staff?.resolve(`supplier.unresolved:${itemId}`).catch(() => undefined);
+  }
+
+  /**
+   * أكواد مورّد وصلت بعد حسم البند: مشفّرة، محجوزة للموظف، مرة واحدة لكل تسليم (الفهرس الفريد مع
+   * skipDuplicates). يعيد السبب إن حُفظ شيء جديد (فيُنبَّه المالك)، وإلا null.
+   */
+  private async hold(
+    tx: Prisma.TransactionClient,
+    itemId: string,
+    providerId: string,
+    outcome: Extract<FulfilOutcome, { status: 'DELIVERED' }>,
+    reason: string,
+  ): Promise<string | null> {
+    const { count } = await tx.supplierHeldResult.createMany({
+      data: outcome.results.map((r, position) => ({
+        orderItemId: itemId,
+        providerId,
+        providerRef: outcome.providerRef,
+        reason,
+        resultType: r.resultType,
+        valueEnc: this.crypto.encrypt(r.value),
+        position,
+      })),
+      skipDuplicates: true,
+    });
+    return count > 0 ? reason : null;
+  }
+
+  /** تنبيه عاجل للمالك: المورّد نفّذ طلبًا لبند حُسم بطريق آخر. أرقام فقط، لا أكواد أبدًا. */
+  private async alertDuplicate(itemId: string, providerId: string, providerRef: string, reason: string, raw: unknown) {
+    if (!this.staff) return;
+    try {
+      const [item, provider] = await Promise.all([
+        this.prisma.orderItem.findUnique({
+          where: { id: itemId },
+          select: { productNameAr: true, quantity: true, unitPrice: true, order: { select: { id: true, orderNumber: true, currency: true } } },
+        }),
+        this.prisma.provider.findUnique({ where: { id: providerId }, select: { name: true, code: true } }),
+      ]);
+      if (!item) return;
+      const unitCost = Number((raw as { unitPrice?: unknown } | null)?.unitPrice);
+      const name = provider?.name ?? provider?.code ?? 'المورّد';
+      await this.staff.notify({
+        type: 'supplier.duplicate_purchase',
+        priority: 'URGENT',
+        title: `اشتباه دفع مزدوج للمورّد — ${item.order.orderNumber}`,
+        body: `نفّذ ${name} طلب الشراء ${providerRef} للبند «${item.productNameAr}» (×${item.quantity}) ${HELD_REASON_AR[reason] ?? `(${reason})`}. `
+          + `سعر البيع ${Number(item.unitPrice)} ${item.order.currency} للقطعة`
+          + (Number.isFinite(unitCost) ? `، وتكلفة المورّد ${unitCost} دولار للقطعة` : '')
+          + '. حُفظ ما سلّمه مشفّرًا ولم يُعطَ للزبون. راجع المورّد (إلغاء أو استرداد الرصيد)، أو استعمل الأكواد المحجوزة من صفحة الطلب.',
+        link: `/orders/${item.order.id}`,
+        dedupeKey: `supplier.duplicate_purchase:${itemId}:${providerRef}`,
+        entityType: 'Order',
+        entityId: item.order.id,
+        data: { itemId, providerId, providerRef, reason, quantity: item.quantity, unitPrice: Number(item.unitPrice), ...(Number.isFinite(unitCost) && { unitCost }) },
+      });
+    } catch (err) {
+      this.logger.warn(`duplicate purchase alert for item ${itemId} not raised: ${(err as Error).message}`);
+    }
+  }
+
+  /** تنبيه عاجل: طلب عند المورّد سُئل عنه مرارًا ولم يُحسم، فلا شراء آخر ولا تسليم يدوي حتى يحسمه الموظف. */
+  private async alertUnresolved(itemId: string, providerId: string, checks: number) {
+    if (!this.staff) return;
+    try {
+      const [item, provider] = await Promise.all([
+        this.prisma.orderItem.findUnique({
+          where: { id: itemId },
+          select: { productNameAr: true, quantity: true, unitPrice: true, order: { select: { id: true, orderNumber: true, currency: true } } },
+        }),
+        this.prisma.provider.findUnique({ where: { id: providerId }, select: { name: true, code: true } }),
+      ]);
+      if (!item) return;
+      await this.staff.notify({
+        type: 'supplier.unresolved',
+        priority: 'URGENT',
+        title: `طلب عند المورّد لم يُحسم — ${item.order.orderNumber}`,
+        body: `سُئل ${provider?.name ?? provider?.code ?? 'المورّد'} ${checks} مرة عن البند «${item.productNameAr}» (×${item.quantity}، ${Number(item.unitPrice)} ${item.order.currency} للقطعة) ولم يُعرف هل نفّذه. `
+          + 'لا شراء من مورّد آخر ولا تسليم يدوي حتى يُحسم: راجع المورّد، فإن أكّد أنه لم ينفّذه فاضغط «المورّد أكّد عدم التنفيذ».',
+        link: `/orders/${item.order.id}`,
+        dedupeKey: `supplier.unresolved:${itemId}`,
+        entityType: 'Order',
+        entityId: item.order.id,
+        data: { itemId, providerId, checks },
+      });
+    } catch (err) {
+      this.logger.warn(`unresolved supplier alert for item ${itemId} not raised: ${(err as Error).message}`);
+    }
   }
 
   private async fail(itemId: string, code: string, message: string): Promise<FulfilmentResult> {
@@ -776,7 +1119,7 @@ export function purchaseCap(
   return { maxUnitCost: Prisma.Decimal.min(cost, ceiling).toNumber(), saleCeiling: ceiling.toNumber() };
 }
 
-/** نتيجة طلب أُرسل ولم يُعرف مصيره: يحلّها ProviderEngine.pollItem بإعادة الإرسال بالمفتاح نفسه. */
+/** نتيجة طلب أُرسل ولم يُعرف مصيره: يحلّها ProviderEngine.pollItem بالسؤال بالمفتاح نفسه عند المورّد نفسه. */
 function unconfirmed(idempotencyKey: string, note: string): FulfilOutcome {
   const ref = `${UNCONFIRMED_REF_PREFIX}${idempotencyKey}`;
   return { status: 'PENDING', providerRef: ref, raw: { order_id: ref, note } };

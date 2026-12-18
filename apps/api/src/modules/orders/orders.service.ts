@@ -15,6 +15,7 @@ import { agentForOrder } from '../agents/referrals';
 import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { TRANSFER_UNDER_REVIEW_SQL, transferUnderReview } from '../payments/transfer-review';
 import { STAFF_CLOSED_CODE, UNCONFIRMED_REF_PREFIX } from '../providers/adapters/provider-adapter.interface';
+import { findOpenSupplierOrder, supplierOrderOpen } from '../providers/supplier-order';
 
 /** حالات طلب مدفوع ما زال ينتظر التسليم. */
 const DELIVERABLE: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
@@ -287,6 +288,13 @@ export class OrdersService {
           include: {
             inputs: true,
             results: true,
+            // أكواد مورّد وصلت بعد حسم البند (اشتباه دفع مزدوج): بيانات وصفية فقط، والقيم بالكشف المدقَّق
+            heldResults: {
+              orderBy: [{ createdAt: 'asc' }, { position: 'asc' }],
+              select: {
+                id: true, providerId: true, providerRef: true, reason: true, resultType: true, createdAt: true, revealedAt: true,
+              },
+            },
             product: {
               select: {
                 sku: true, delivery: true, imageUrl: true,
@@ -364,6 +372,11 @@ export class OrdersService {
           order.status === 'PENDING_PAYMENT' ? 'This order is not paid yet' : `An order that is ${order.status} cannot be delivered`,
         );
       }
+      // طلب شراء مفتوح عند المورّد (نية، أو قبول، أو مهلة): التسليم اليدوي الآن قد يدفع ثمن البند مرتين.
+      // تحت قفل الطلب نفسه الذي تُكتب تحته نية الشراء، فلا يتسلّل أحدهما بين قراءة الآخر وكتابته.
+      if (['PENDING', 'PROCESSING', 'FAILED'].includes(item.status) && (await findOpenSupplierOrder(tx, orderItemId))) {
+        throw supplierOrderOpen();
+      }
 
       // PAID/FAILED → PROCESSING first: the machine has no direct PAID → COMPLETED.
       if (order.status === 'PAID' || order.status === 'FAILED') {
@@ -427,13 +440,17 @@ export class OrdersService {
         });
       }
 
-      // المورّد صاحب آخر طلب لهذا البند؛ بلا أي طلب مسجّل (توقف العامل قبل الإرسال) لا شيء يُغلق عنده
+      // المورّد صاحب الطلب المفتوح، وإلا صاحب آخر طلب لهذا البند؛ بلا أي طلب مسجّل (توقف العامل قبل
+      // الإرسال) لا شيء يُغلق عنده
+      const open = await findOpenSupplierOrder(tx, orderItemId);
       const last = await tx.providerCall.findFirst({
         where: { orderItemId },
         orderBy: { createdAt: 'desc' },
         select: { providerId: true },
       });
-      const providerId = last?.providerId ?? item.fulfilledByProviderId;
+      const providerId = open?.providerId ?? last?.providerId ?? item.fulfilledByProviderId;
+      // الطلب المفتوح يُغلق: بعده يجوز التسليم اليدوي أو الاسترجاع أو الشراء من جديد
+      await tx.providerCall.updateMany({ where: { orderItemId, openOrder: true }, data: { openOrder: false } });
       if (providerId) {
         await tx.providerCall.create({
           data: {
@@ -472,6 +489,40 @@ export class OrdersService {
   }
 
   /**
+   * كشف أكواد مورّد محجوزة (وصلت بعد حسم البند بطريق آخر) للموظف: فك تشفير مدقَّق، يُسجَّل من كشفها
+   * ومتى في سجل التدقيق (العدد فقط، لا القيم). لا تصل إلى الزبون بهذا الطريق.
+   */
+  async revealHeldResults(orderId: string, orderItemId: string, actorId: string) {
+    const item = await this.prisma.orderItem.findFirst({
+      where: { id: orderItemId, orderId },
+      select: { id: true, heldResults: { orderBy: [{ createdAt: 'asc' }, { position: 'asc' }] } },
+    });
+    if (!item) throw new NotFoundException('This item is not part of the order');
+    if (!item.heldResults.length) throw new NotFoundException('لا أكواد محجوزة لهذا البند');
+    await this.prisma.$transaction(async (tx) => {
+      await tx.supplierHeldResult.updateMany({
+        where: { orderItemId, revealedAt: null },
+        data: { revealedAt: new Date(), revealedById: actorId },
+      });
+      await this.audit.record(tx, {
+        actorId,
+        action: 'orders.reveal_held_result',
+        entityType: 'OrderItem',
+        entityId: orderItemId,
+        after: { orderId, count: item.heldResults.length },
+      });
+    });
+    return item.heldResults.map((r) => ({
+      id: r.id,
+      resultType: r.resultType,
+      value: this.crypto.decrypt(r.valueEnc),
+      providerRef: r.providerRef,
+      reason: r.reason,
+      createdAt: r.createdAt,
+    }));
+  }
+
+  /**
    * Hand out codes from the owner's stock to each paid item that has enough of
    * them. An item without enough stock is left as it is: for staff (MANUAL) or
    * the provider engine. Codes are claimed with SKIP LOCKED, so two orders paid
@@ -494,6 +545,8 @@ export class OrdersService {
         await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
         const current = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
         if (!DELIVERABLE.includes(current.status)) return false;
+        // بند له طلب شراء مفتوح عند مورّد: لا كود من المخزون حتى يُحسم، وإلا دُفع ثمنه مرتين
+        if (await findOpenSupplierOrder(tx, item.id)) return false;
 
         const codes = await tx.$queryRaw<{ id: string; codeEnc: string; serialEnc: string | null }[]>`
           SELECT "id", "codeEnc", "serialEnc" FROM "product_codes"
@@ -832,7 +885,12 @@ export class OrdersService {
         select: {
           id: true, productNameAr: true, updatedAt: true,
           order: { select: orderSelect },
-          providerCalls: { orderBy: { createdAt: 'desc' }, take: 1, select: { responseBody: true, provider: { select: { name: true } } } },
+          // الطلب المفتوح أولًا، وإلا آخر سطر
+          providerCalls: {
+            orderBy: [{ openOrder: 'desc' }, { createdAt: 'desc' }],
+            take: 1,
+            select: { responseBody: true, openOrder: true, provider: { select: { name: true } } },
+          },
         },
         orderBy: { updatedAt: 'asc' },
         take: 20,
@@ -879,8 +937,8 @@ export class OrdersService {
             itemId: i.id,
             productNameAr: i.productNameAr,
             minutes: minutesSince(i.updatedAt),
-            // أُرسل الطلب ولم يُعرف هل نفّذه المورّد
-            unconfirmed: typeof ref === 'string' && ref.startsWith(UNCONFIRMED_REF_PREFIX),
+            // أُرسل الطلب ولم يُعرف هل نفّذه المورّد (أو كُتبت نية الشراء ولم يصل ردّ)
+            unconfirmed: (typeof ref === 'string' && ref.startsWith(UNCONFIRMED_REF_PREFIX)) || (!!call?.openOrder && ref === undefined),
             provider: call?.provider?.name ?? null,
             order: i.order,
           };
@@ -923,7 +981,7 @@ export class OrdersService {
 /** Order columns only staff may read; the customer's API never carries them. */
 const STAFF_ONLY_ORDER_FIELDS = ['adminNote', 'idempotencyKey', 'ipAddress', 'userAgent', 'fxRateId', 'quoteId', 'version', 'agentId'] as const;
 /** Order line columns only staff may read: what it cost us and how it was routed. */
-const STAFF_ONLY_ITEM_FIELDS = ['unitCost', 'plannedProviderId', 'fulfilledByProviderId', 'attemptCount', 'lastError', 'version'] as const;
+const STAFF_ONLY_ITEM_FIELDS = ['unitCost', 'plannedProviderId', 'fulfilledByProviderId', 'attemptCount', 'lastError', 'version', 'claimedAt'] as const;
 
 function omit<T extends object>(row: T, keys: readonly string[]): T {
   const out = { ...row } as Record<string, unknown>;

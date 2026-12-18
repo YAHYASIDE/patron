@@ -1,5 +1,6 @@
 import { ProviderEngine } from '../../src/modules/providers/provider-engine.service';
 import { FulfilOutcome } from '../../src/modules/providers/adapters/provider-adapter.interface';
+import { callUpdates, supplierOrderMocks } from './support/supplier-order-mocks';
 
 const delivered = (ref = 'ext-1'): FulfilOutcome => ({
   status: 'DELIVERED', providerRef: ref, results: [{ resultType: 'code', value: 'ABC-123' }], raw: {},
@@ -82,6 +83,7 @@ describe('ProviderEngine', () => {
       traceId: () => undefined,
     };
 
+    supplierOrderMocks(prisma);
     engine = new ProviderEngine(prisma, registry, crypto, metrics, tracing);
   });
 
@@ -239,10 +241,58 @@ describe('ProviderEngine', () => {
       where: { id: 'item-1', status: 'PROCESSING' }, data: { fulfilledByProviderId: 'prov-1' },
     });
     expect(prisma.orderItem.update).not.toHaveBeenCalled();
-    // المرجع غير المؤكد محفوظ ليحلّه الاستعلام الدوري
-    expect(prisma.providerCall.create.mock.calls[0][0].data).toMatchObject({
-      success: true, responseBody: { order_id: 'unconfirmed:h(item-1:prov-1)' },
+    // نية الشراء كُتبت قبل الإرسال، ثم حُفظ فيها المرجع غير المؤكد ليحلّه المسوّي، والطلب يبقى مفتوحًا
+    expect(prisma.providerCall.create.mock.calls[0][0].data).toMatchObject({ success: true, openOrder: true, endpoint: 'fulfil' });
+    expect(callUpdates(prisma)).toContainEqual({
+      where: { id: 'call-1', openOrder: true },
+      data: expect.objectContaining({ responseBody: expect.objectContaining({ order_id: 'unconfirmed:h(item-1:prov-1)' }) }),
     });
+  });
+
+  it('writes the purchase intent (under the order lock, after re-reading the item) before calling the supplier', async () => {
+    primary.fulfil.mockResolvedValue(delivered());
+    await engine.fulfilItem('item-1');
+    const intent = prisma.providerCall.create.mock.invocationCallOrder[0];
+    const sent = primary.fulfil.mock.invocationCallOrder[0];
+    expect(intent).toBeLessThan(sent);
+    expect(prisma.providerCall.create.mock.calls[0][0].data).toMatchObject({
+      openOrder: true, providerId: 'prov-1', orderItemId: 'item-1', idempotencyKey: 'h(item-1:prov-1)',
+    });
+    // يُغلق مع التسليم
+    expect(callUpdates(prisma)).toContainEqual(expect.objectContaining({ where: { id: 'call-1' }, data: expect.objectContaining({ openOrder: false }) }));
+  });
+
+  it('buys nothing when the item was delivered by hand between the claim and the purchase intent', async () => {
+    const reread = prisma.orderItem.findUnique.getMockImplementation();
+    prisma.orderItem.findUnique.mockImplementation((args: any) =>
+      Promise.resolve(args?.select?.attemptCount ? { status: 'DELIVERED', attemptCount: 1, order: { status: 'PROCESSING' } } : reread(args)));
+    expect((await engine.fulfilItem('item-1')).status).toBe('PROCESSING');
+    expect(primary.fulfil).not.toHaveBeenCalled();
+    expect(prisma.providerCall.create).not.toHaveBeenCalled();
+  });
+
+  it('buys nothing when another claim took the item meanwhile (attempt count moved on)', async () => {
+    const reread = prisma.orderItem.findUnique.getMockImplementation();
+    prisma.orderItem.findUnique.mockImplementation((args: any) =>
+      Promise.resolve(args?.select?.attemptCount ? { status: 'PROCESSING', attemptCount: 2, order: { status: 'PAID' } } : reread(args)));
+    await engine.fulfilItem('item-1');
+    expect(primary.fulfil).not.toHaveBeenCalled();
+  });
+
+  it('buys nothing when the database refuses a second open supplier order (unique index)', async () => {
+    prisma.providerCall.create.mockRejectedValueOnce(Object.assign(new Error('Unique constraint'), { code: 'P2002' }));
+    expect((await engine.fulfilItem('item-1')).status).toBe('PROCESSING');
+    expect(primary.fulfil).not.toHaveBeenCalled();
+    expect(secondary.fulfil).not.toHaveBeenCalled();
+  });
+
+  it('a definitive refusal closes the order as a refusal (renews the key, leaves today\'s spend)', async () => {
+    primary.fulfil.mockResolvedValue(permanent());
+    await engine.fulfilItem('item-1');
+    expect(callUpdates(prisma)).toContainEqual(expect.objectContaining({
+      where: { id: 'call-1' },
+      data: expect.objectContaining({ openOrder: false, success: false, errorCode: 'invalid_player_id' }),
+    }));
   });
 
   it('a timeout reported by the adapter (unconfirmed) is pending, not a failover, and the supplier is marked unhealthy', async () => {
@@ -258,16 +308,16 @@ describe('ProviderEngine', () => {
   });
 
   it('stores a repeated key without breaking the unique column (key kept in the request body)', async () => {
-    prisma.providerCall.create
-      .mockRejectedValueOnce(Object.assign(new Error('Unique constraint'), { code: 'P2002' }))
-      .mockResolvedValueOnce({});
+    // سطر سابق يحمل المفتاح نفسه في العمود الفريد
+    prisma.providerCall.findUnique.mockResolvedValue({ id: 'older' });
     primary.fulfil.mockResolvedValue(delivered());
 
     expect((await engine.fulfilItem('item-1')).status).toBe('DELIVERED');
-    const [first, second] = prisma.providerCall.create.mock.calls.map((c: any[]) => c[0].data);
-    expect(first.idempotencyKey).toBe('h(item-1:prov-1)');
-    expect(second.idempotencyKey).toBeNull();
-    expect(second.requestBody.idempotencyKey).toBe('h(item-1:prov-1)');
+    const [intent] = prisma.providerCall.create.mock.calls.map((c: any[]) => c[0].data);
+    expect(prisma.providerCall.findUnique).toHaveBeenCalledWith({ where: { idempotencyKey: 'h(item-1:prov-1)' }, select: { id: true } });
+    expect(intent.idempotencyKey).toBeNull();
+    expect(intent.requestBody.idempotencyKey).toBe('h(item-1:prov-1)');
+    expect(primary.fulfil.mock.calls[0][0].idempotencyKey).toBe('h(item-1:prov-1)');
   });
 
   it('a non-unique database error while recording still surfaces', async () => {
@@ -277,7 +327,7 @@ describe('ProviderEngine', () => {
   });
 
   describe('an order a supplier accepted but never resolved', () => {
-    const open = { providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'K-old', requestBody: {} };
+    const open = { id: 'call-open', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'K-old', requestBody: {} };
 
     it('manual retry may not force another supplier', async () => {
       prisma.providerCall.findFirst.mockResolvedValue(open);
@@ -296,6 +346,18 @@ describe('ProviderEngine', () => {
       expect(result.status).toBe('DELIVERED');
       expect(prisma.productProvider.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { productId: 'p1', providerId: 'prov-1' } }));
       expect(registry.candidatesFor).not.toHaveBeenCalled();
+      expect(primary.fulfil.mock.calls[0][0].idempotencyKey).toBe('K-old');
+      // لا نية ثانية: الطلب المفتوح نفسه يُستأنف ويُغلق بنتيجته
+      expect(prisma.providerCall.create).not.toHaveBeenCalled();
+    });
+
+    it('a legacy open order (no openOrder mark) is adopted under the unique index before resuming', async () => {
+      prisma.providerCall.findFirst.mockImplementation((args: any) => Promise.resolve(args?.where?.openOrder ? null : open));
+      prisma.productProvider.findMany.mockResolvedValue([{ providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '8' }]);
+      primary.fulfil.mockResolvedValue(delivered());
+      await engine.fulfilItem('item-1', 'prov-2');
+      expect(callUpdates(prisma)[0]).toEqual({ where: { id: 'call-open', openOrder: false }, data: { openOrder: true } });
+      expect(secondary.fulfil).not.toHaveBeenCalled();
       expect(primary.fulfil.mock.calls[0][0].idempotencyKey).toBe('K-old');
     });
 
@@ -324,7 +386,7 @@ describe('ProviderEngine', () => {
     });
 
     it('a resolved order (explicit failure or a status row last) does not block a new purchase', async () => {
-      prisma.providerCall.findFirst.mockResolvedValue({ ...open, endpoint: 'status', success: false });
+      prisma.providerCall.findFirst.mockImplementation((args: any) => Promise.resolve(args?.where?.openOrder ? null : { ...open, endpoint: 'status', success: false }));
       primary.fulfil.mockResolvedValue(delivered());
       await engine.retry('item-1', 'prov-2').catch(() => undefined);
       expect(prisma.productProvider.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { productId: 'p1', providerId: 'prov-2' } }));
@@ -491,11 +553,56 @@ describe('ProviderEngine', () => {
     });
   });
 
-  describe('pollItem', () => {
-    const pending = (ref: string, status = 'PROCESSING') => ({
-      id: 'item-1', productId: 'p1', quantity: 1, attemptCount: 1, inputs: [], unitPrice: '10', order: { fxRate: '1' },
-      status, fulfilledByProviderId: 'prov-1', providerCalls: [{ responseBody: { order_id: ref } }],
+  describe('the reconciler (dueForReconcile / releaseAbandonedClaim)', () => {
+    it('selects open supplier orders, legacy accepted items of paid orders and abandoned claims', async () => {
+      prisma.$queryRaw = jest.fn().mockResolvedValue([{ id: 'open-1' }, { id: 'both' }]);
+      prisma.orderItem.findMany = jest.fn()
+        .mockResolvedValueOnce([{ id: 'legacy-1' }, { id: 'both' }])
+        .mockResolvedValueOnce([{ id: 'stale-claim' }]);
+
+      const due = await engine.dueForReconcile(new Date());
+
+      expect(due).toEqual({ open: ['open-1', 'both', 'legacy-1'], abandoned: ['stale-claim'] });
+      const [legacy, abandoned] = prisma.orderItem.findMany.mock.calls.map((c: any[]) => c[0]);
+      // المسح القديم كما كان: بنود قَبِلها مورّد، لطلبات مدفوعة، الأقدم أولًا، 50 في الدورة
+      expect(legacy.where).toMatchObject({ status: 'PROCESSING', fulfilledByProviderId: { not: null }, providerCalls: { none: { openOrder: true } } });
+      expect(legacy.where.order.is.status.in).toEqual(['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED']);
+      expect(legacy.where.updatedAt.lt).toBeInstanceOf(Date);
+      expect(legacy.where.updatedAt.gt).toBeInstanceOf(Date);
+      expect(legacy).toMatchObject({ orderBy: { updatedAt: 'asc' }, take: 50 });
+      // حجز بلا نية شراء منذ أكثر من 10 دقائق (بنود الكود السابق بلا claimedAt لا تُمسّ)
+      expect(abandoned.where).toMatchObject({ status: 'PROCESSING', providerCalls: { none: { openOrder: true } } });
+      expect(Date.now() - abandoned.where.claimedAt.lt.getTime()).toBeGreaterThanOrEqual(10 * 60_000 - 50);
     });
+
+    it('releases an abandoned claim under the order lock, only with no open supplier order', async () => {
+      expect(await engine.releaseAbandonedClaim('item-1')).toBe(true);
+      expect(prisma.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'o-1');
+      expect(prisma.orderItem.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ id: 'item-1', status: 'PROCESSING' }),
+        data: expect.objectContaining({ status: 'FAILED', lastError: expect.stringMatching(/^claim_abandoned/) }),
+      }));
+
+      prisma.orderItem.updateMany.mockClear();
+      prisma.providerCall.findFirst.mockResolvedValue({ id: 'c', providerId: 'prov-1', endpoint: 'fulfil', success: true, requestBody: {} });
+      expect(await engine.releaseAbandonedClaim('item-1')).toBe(false);
+      expect(prisma.orderItem.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('pollItem', () => {
+    /** سطر الطلب المفتوح عند المورّد (provider_calls.openOrder) بمرجعه، وقد مضت عليه دقيقة. */
+    const openRow = (ref: string | null, extra: Record<string, unknown> = {}) => ({
+      id: 'call-open', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'K1', requestBody: {},
+      responseBody: ref === null ? null : { order_id: ref }, createdAt: new Date(Date.now() - 60_000), checks: 0, notFoundCount: 0,
+      ...extra,
+    });
+    /** بند عند المورّد: الطلب المفتوح صريح (openOrder)، أو بالقاعدة القديمة (legacy) لسطر كتبه الكود السابق. */
+    const pending = (ref: string | null, status = 'PROCESSING', legacy = false, extra: Record<string, unknown> = {}) => {
+      const row = openRow(ref, extra);
+      prisma.providerCall.findFirst.mockImplementation((args: any) => Promise.resolve(args?.where?.openOrder ? (legacy ? null : row) : row));
+      return { id: 'item-1', productId: 'p1', quantity: 1, attemptCount: 1, inputs: [], unitPrice: '10', order: { fxRate: '1' }, status, fulfilledByProviderId: 'prov-1' };
+    };
 
     beforeEach(() => {
       primary.checkStatus = jest.fn();
@@ -572,7 +679,52 @@ describe('ProviderEngine', () => {
         prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending('unconfirmed:K1'));
         primary.lookupByKey.mockResolvedValue({ status: 'PENDING', providerRef: '777', raw: { order_id: '777' } });
         expect((await engine.pollItem('item-1')).status).toBe('PROCESSING');
-        expect(prisma.providerCall.create.mock.calls[0][0].data).toMatchObject({ endpoint: 'fulfil', success: true, responseBody: { order_id: '777' } });
+        // الطلب يبقى مفتوحًا بمرجعه الحقيقي، وسطر «status» للتاريخ
+        expect(callUpdates(prisma)).toContainEqual({
+          where: { id: 'call-open', openOrder: true }, data: { responseBody: { order_id: '777' }, notFoundCount: 0 },
+        });
+        expect(prisma.providerCall.create.mock.calls[0][0].data).toMatchObject({ endpoint: 'status', success: true, responseBody: { order_id: '777' } });
+      });
+
+      it('"not found" is final only for a supplier that declares a safe window, after repeated answers past it', async () => {
+        primary.notFoundFinalAfterMs = 15 * 60_000;
+        const notFound = { status: 'FAILED', errorCode: 'order_not_found', errorMessage: 'none', retryable: true, raw: {} };
+        primary.lookupByKey.mockResolvedValue(notFound);
+
+        // الإجابة الثالثة لكن بعد دقيقة فقط: يبقى مفتوحًا
+        prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending('unconfirmed:K1', 'PROCESSING', false, { notFoundCount: 2 }));
+        prisma.providerCall.update.mockResolvedValue({ checks: 1, notFoundCount: 3 });
+        expect((await engine.pollItem('item-1')).status).toBe('PROCESSING');
+        expect(prisma.orderItem.updateMany).not.toHaveBeenCalled();
+
+        // بعد 20 دقيقة: يُغلق دون تجديد المفتاح (لا success:false) ويصير البند فاشلًا
+        prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending('unconfirmed:K1', 'PROCESSING', false, { createdAt: new Date(Date.now() - 20 * 60_000) }));
+        expect((await engine.pollItem('item-1')).status).toBe('FAILED');
+        expect(callUpdates(prisma)).toContainEqual(expect.objectContaining({
+          where: { id: 'call-open', openOrder: true }, data: expect.objectContaining({ openOrder: false, errorCode: 'order_not_found' }),
+        }));
+        expect(callUpdates(prisma).some((u: any) => u.data.success === false)).toBe(false);
+        expect(primary.fulfil).not.toHaveBeenCalled();
+      });
+
+      it('an executed order found for an item already settled is held and raises an urgent alert, never handed to the customer', async () => {
+        const staff = { notify: jest.fn().mockResolvedValue(null), resolve: jest.fn().mockResolvedValue(undefined) };
+        engine = new ProviderEngine(prisma, registry, crypto, metrics, tracing, undefined, undefined, staff as any);
+        prisma.orderItem.findUniqueOrThrow.mockResolvedValue({ ...pending('unconfirmed:K1', 'FAILED'), results: [] });
+        prisma.orderItem.updateMany.mockResolvedValue({ count: 0 });
+        prisma.orderItem.findUnique.mockResolvedValue({ productNameAr: 'بطاقة', quantity: 1, unitPrice: '10', order: { id: 'o-1', orderNumber: 'PTN-1', currency: 'USD' } });
+        prisma.provider.findUnique = jest.fn().mockResolvedValue({ name: 'GamesDrop', code: 'gamesdrop' });
+        primary.lookupByKey.mockResolvedValue(delivered('gd-9'));
+
+        await engine.pollItem('item-1');
+
+        expect(prisma.orderResult.createMany).not.toHaveBeenCalled();
+        const held = prisma.supplierHeldResult.createMany.mock.calls[0][0];
+        expect(held).toMatchObject({ skipDuplicates: true, data: [expect.objectContaining({ providerRef: 'gd-9', reason: 'after_failed', valueEnc: 'enc(ABC-123)' })] });
+        expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'supplier.duplicate_purchase', priority: 'URGENT', dedupeKey: 'supplier.duplicate_purchase:item-1:gd-9',
+        }));
+        expect(JSON.stringify(staff.notify.mock.calls)).not.toContain('ABC-123');
       });
     });
 
@@ -581,7 +733,11 @@ describe('ProviderEngine', () => {
       primary.fulfil.mockResolvedValue(permanent());
 
       expect((await engine.pollItem('item-1')).status).toBe('FAILED');
-      expect(prisma.providerCall.create.mock.calls[0][0].data).toMatchObject({ endpoint: 'fulfil', success: false, idempotencyKey: 'K1' });
+      // الطلب المفتوح يُغلق رفضًا صريحًا (يتجدّد المفتاح بعده)، ويُسجَّل سطر «status»
+      expect(callUpdates(prisma)).toContainEqual(expect.objectContaining({
+        where: { id: 'call-open' }, data: expect.objectContaining({ openOrder: false, success: false, errorCode: 'invalid_player_id' }),
+      }));
+      expect(prisma.providerCall.create.mock.calls[0][0].data).toMatchObject({ endpoint: 'status', success: false });
     });
 
     it('a re-ask that is accepted but still running stays processing', async () => {
@@ -613,8 +769,29 @@ describe('ProviderEngine', () => {
       expect(await engine.pollItem('item-1')).toEqual({ status: 'DELIVERED', providerId: 'prov-1' });
     });
 
-    it('never touches the supplier for an item that is no longer processing', async () => {
+    it('an intent with no answer yet is left alone until it is stale (a worker may still be sending it)', async () => {
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending(null, 'PROCESSING', false, { createdAt: new Date() }));
+      expect((await engine.pollItem('item-1')).status).toBe('PROCESSING');
+      expect(registry.credentialsFor).not.toHaveBeenCalled();
+      expect(primary.fulfil).not.toHaveBeenCalled();
+    });
+
+    it('a stale intent with no answer is asked about with the same key at the same supplier', async () => {
+      primary.lookupByKey = jest.fn().mockResolvedValue(delivered('gd-1'));
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending(null, 'PROCESSING', false, { createdAt: new Date(Date.now() - 10 * 60_000) }));
+      expect((await engine.pollItem('item-1')).status).toBe('DELIVERED');
+      expect(primary.lookupByKey).toHaveBeenCalledWith('K1', {});
+      expect(primary.fulfil).not.toHaveBeenCalled();
+    });
+
+    it('never re-sends an order for an item settled another way', async () => {
       prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending('unconfirmed:K1', 'DELIVERED'));
+      expect((await engine.pollItem('item-1')).status).toBe('DELIVERED');
+      expect(primary.fulfil).not.toHaveBeenCalled();
+    });
+
+    it('never touches the supplier for a legacy order whose item is no longer processing', async () => {
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending('unconfirmed:K1', 'DELIVERED', true));
       expect((await engine.pollItem('item-1')).status).toBe('DELIVERED');
       expect(primary.fulfil).not.toHaveBeenCalled();
       expect(registry.credentialsFor).not.toHaveBeenCalled();

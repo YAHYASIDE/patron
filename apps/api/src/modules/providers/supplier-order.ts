@@ -1,0 +1,98 @@
+import { ConflictException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+
+import { UNCONFIRMED_REF_PREFIX } from './adapters/provider-adapter.interface';
+
+/**
+ * طلب الشراء المفتوح عند المورّد (أمر المالك 002، P0-1).
+ *
+ * قبل أي إرسال إلى المورّد يُكتب في provider_calls سطرٌ بعلامة `openOrder` ويُثبَّت في معاملته وحده
+ * (نية الشراء، responseBody فارغ). يبقى مفتوحًا بعد القبول أو المهلة حتى يُحسم: تسليم، أو رفض صريح، أو
+ * تأكيد المورّد عدم التنفيذ، أو إغلاق الموظف. الفهرس الفريد الجزئي `provider_calls_one_open_per_item`
+ * يمنع على مستوى القاعدة وجود طلبين مفتوحين للبند نفسه عند أي مورّد. ما دام مفتوحًا: لا شراء من مورّد
+ * آخر، ولا تسليم يدوي ولا من المخزون، ولا استرجاع كامل.
+ */
+export const OPEN_ORDER_INDEX = 'provider_calls_one_open_per_item';
+
+export interface OpenSupplierOrder {
+  /** سطر provider_calls الذي يمثّل الطلب المفتوح. */
+  id: string;
+  providerId: string;
+  /** المفتاح الذي أُرسل (أو سيُرسل) به الطلب، ليعيد المورّد الطلب نفسه بدل شراء ثانٍ. */
+  key: string | null;
+  /** مرجع المورّد كما سُجّل (order_id / txn_id)، أو null إن لم يصل ردّ بعد (نية لم يُعرف ما بعدها). */
+  ref: string | null;
+  createdAt: Date;
+  checks: number;
+  notFoundCount: number;
+  /** سطر كتبه الكود السابق (قبل علامة openOrder): مفتوح بقاعدة «آخر سطر شراء ناجح». */
+  legacy: boolean;
+}
+
+type Db = Pick<Prisma.TransactionClient, 'providerCall'>;
+
+const OPEN_SELECT = {
+  id: true, providerId: true, endpoint: true, success: true, idempotencyKey: true, requestBody: true, responseBody: true,
+  createdAt: true, checks: true, notFoundCount: true, openOrder: true,
+} as const;
+
+/**
+ * الطلب المفتوح لهذا البند إن وُجد. أولًا العلامة الصريحة، ثم (لسطور كتبها الكود السابق أثناء النشر)
+ * القاعدة القديمة: آخر سطر للبند شراءٌ قَبِله المورّد ولم يُسجَّل بعده حسم.
+ */
+export async function findOpenSupplierOrder(db: Db, orderItemId: string): Promise<OpenSupplierOrder | null> {
+  const open = await db.providerCall.findFirst({ where: { orderItemId, openOrder: true }, select: OPEN_SELECT });
+  if (open) return toOpen(open, false);
+  const last = await db.providerCall.findFirst({
+    where: { orderItemId },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: OPEN_SELECT,
+  });
+  if (!last || last.endpoint !== 'fulfil' || !last.success) return null;
+  return toOpen(last, true);
+}
+
+function toOpen(row: {
+  id: string; providerId: string; idempotencyKey: string | null; requestBody: Prisma.JsonValue; responseBody: Prisma.JsonValue;
+  createdAt: Date; checks: number; notFoundCount: number;
+}, legacy: boolean): OpenSupplierOrder {
+  const sent = (row.requestBody as { idempotencyKey?: unknown } | null)?.idempotencyKey;
+  let key = row.idempotencyKey ?? (typeof sent === 'string' ? sent : null);
+  const ref = refOf(row.responseBody);
+  // طلب «غير مؤكد»: يُعاد بالمرجع المحفوظ كما كتبه المحوّل (قد يحمل وقت الإرسال الأول `~t<ms>`)، فلا
+  // يُعامل كإرسال أول وتبقى مهلة إعادة الإرسال محسوبة من الطلب الأصلي
+  if (key && ref?.startsWith(UNCONFIRMED_REF_PREFIX)) {
+    const stored = ref.slice(UNCONFIRMED_REF_PREFIX.length);
+    if (stored.startsWith(`${key}~t`)) key = stored;
+  }
+  return {
+    id: row.id,
+    providerId: row.providerId,
+    key,
+    ref,
+    createdAt: row.createdAt,
+    checks: row.checks,
+    notFoundCount: row.notFoundCount,
+    legacy,
+  };
+}
+
+/** مرجع المورّد المحفوظ في ردّه (كل محوّل يسمّيه باسمه). */
+export function refOf(body: Prisma.JsonValue | null | undefined): string | null {
+  const b = body as { order_id?: unknown; txn_id?: unknown } | null | undefined;
+  const ref = b?.order_id ?? b?.txn_id;
+  return ref === undefined || ref === null || ref === '' ? null : String(ref);
+}
+
+/** هل ما زال مصير الطلب مجهولًا (نية بلا ردّ، أو مهلة/5xx)؟ */
+export function isUnconfirmed(open: Pick<OpenSupplierOrder, 'ref'>): boolean {
+  return open.ref === null || open.ref.startsWith(UNCONFIRMED_REF_PREFIX);
+}
+
+/** خطأ 409 الموحّد: لا تسليم يدوي ولا شراء من مورّد آخر ما دام طلب المورّد مفتوحًا. */
+export function supplierOrderOpen(message?: string) {
+  return new ConflictException({
+    error: 'SUPPLIER_ORDER_OPEN',
+    message: message ?? 'لهذا البند طلب شراء مفتوح عند المورّد لم يُحسم بعد. انتظر نتيجته، أو إن أكّد لك المورّد أنه لم ينفّذه فاضغط «المورّد أكّد عدم التنفيذ» أولًا.',
+  });
+}
