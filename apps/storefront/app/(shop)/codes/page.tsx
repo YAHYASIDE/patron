@@ -111,7 +111,7 @@ export default function CodesPage() {
                 </span>
               </div>
               {shown ? (
-                <CodeList values={shown} product={name(c)} />
+                <CodeList values={shown} product={name(c)} productId={c.productId} />
               ) : (
                 <button
                   onClick={() => reveal(c.itemId)}
