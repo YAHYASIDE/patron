@@ -326,6 +326,8 @@ const WIDE_AREAS: Array<[RegExp, Omit<Area, 'rank'>, number]> = [
 const COUNTRY_ALIASES: Record<string, string> = {
   usa: 'US', 'united states of america': 'US', uk: 'GB', 'great britain': 'GB', england: 'GB', uae: 'AE', ksa: 'SA',
   turkey: 'TR', 'czech republic': 'CZ', russia: 'RU', 'south korea': 'KR', korea: 'KR', vietnam: 'VN',
+  // اختصارات ثلاثية يكتبها المورّد في أسماء العروض («PlayStation Network Card $10 QAT»)
+  qat: 'QA', kuw: 'KW',
 };
 let isoByName: Map<string, string> | null = null;
 let isoCodes: Set<string> | null = null;
@@ -345,7 +347,8 @@ export function areaOf(region: string | null | undefined): Area {
   if (!isoByName || !isoCodes || !namesAr || !namesEn) {
     isoByName = new Map();
     isoCodes = new Set();
-    namesAr = new Intl.DisplayNames('ar', { type: 'region' });
+    // الاسم العربي المختصر: «هونغ كونغ» لا «هونغ كونغ الصينية (منطقة إدارية خاصة)» داخل قوسي اسم المنتج
+    namesAr = new Intl.DisplayNames('ar', { type: 'region', style: 'short' });
     namesEn = new Intl.DisplayNames('en', { type: 'region' });
     const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
     for (const a of A) for (const b of A) {
@@ -366,4 +369,38 @@ export function areaOf(region: string | null | undefined): Area {
   if (iso) return { code: iso, ar: namesAr.of(iso) ?? raw, en: namesEn.of(iso) ?? raw, rank: 5 };
   const code = raw.normalize('NFKD').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').toUpperCase().slice(0, 30) || 'OTHER';
   return { code, ar: regionAr(raw) ?? raw, en: raw.slice(0, 40), rank: 8 };
+}
+
+/**
+ * رموز من حرفين يعرفها Intl لكنها ليست دولًا تُباع لها البطاقات، أو تصادف كلمات في أسماء العروض:
+ * «EA Play» ليست سبتة ومليلية، و«Rakuten TV» ليست توفالو، و«VC Pack» ليست سانت فنسنت، و«Grand Theft Auto VI» ليست جزر فيرجن.
+ */
+const NOT_COUNTRY = new Set(['AC', 'AI', 'CP', 'DG', 'EA', 'EZ', 'IC', 'QO', 'TA', 'TV', 'UN', 'VC', 'VI', 'XA', 'XB', 'ZZ']);
+
+/**
+ * كلمة من اسم العرض كرمز دولة: «HN» ← هندوراس، «UK» أو «UAE» ← رمزها المعياري. null لما ليس دولة
+ * (USD، PC…)، و«wide» لمنطقة واسعة صريحة (EU، NA، ROW…).
+ */
+export function countryWord(word: string): Area | 'wide' | null {
+  if (!/^[A-Z]{2,3}$/.test(word)) return null;
+  const a = areaOf(word);
+  if (a.rank < 5) return 'wide';
+  return a.rank === 5 && !NOT_COUNTRY.has(a.code) ? a : null;
+}
+
+/**
+ * الدولة التي يكتبها المورّد في اسم البطاقة بينما حقل المنطقة واسع («Other» أو «Europe» أو «Africa»):
+ * «Steam Wallet USD 2 Gift Card HN - Steam - Other» ← هندوراس. يُفحص العنوان (قبل « - العلامة - المنطقة»)
+ * من آخره: أول رمز دولة يُعتمد، ومنطقة واسعة صريحة («Gift Card EU») توقف البحث.
+ */
+export function countryInName(offerName: string): Area | null {
+  const words = offerName.split(' - ')[0].trim().split(/\s+/);
+  for (let i = words.length - 1; i >= 0; i--) {
+    // «10 GB» سعة بيانات لا المملكة المتحدة
+    if (words[i] === 'GB' && /^\d+([.,]\d+)?$/.test(words[i - 1] ?? '')) continue;
+    const c = countryWord(words[i]);
+    if (c === 'wide') return null;
+    if (c) return c;
+  }
+  return null;
 }

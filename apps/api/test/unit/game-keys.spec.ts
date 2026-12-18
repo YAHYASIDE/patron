@@ -1,4 +1,4 @@
-import { isGameKey, keyGame, keyNames, keysPlan, keysPriceCheck, keysPrune, keyTitle, PLATFORMS } from '../../src/modules/providers/game-keys';
+import { isGameKey, keyArea, keyCountry, keyGame, keyNames, keysPlan, keysPriceCheck, keysPrune, keyTitle, PLATFORMS } from '../../src/modules/providers/game-keys';
 import type { CensusOffer } from '../../src/modules/providers/catalog-census';
 
 /** مفاتيح الألعاب: الاختيار والأسماء والدفعات وفحص الأسعار من الكتالوج. */
@@ -82,5 +82,24 @@ describe('game keys', () => {
     expect(keyGame(key('4', 'Call of Duty: Black Ops 6 - Vault Edition XBOX Series X|S CD Key', { platform: 'Xbox' }))).toMatchObject({
       key: 'call-of-duty-black-ops-6-vault',
     });
+  });
+  it('the country written before the platform wins over a wide region; game names that look like codes do not', () => {
+    const other = (sku: string, offerName: string, patch: Partial<CensusOffer> = {}) =>
+      key(sku, offerName, { platform: 'Xbox', region: 'Other / custom restrictions', ...patch });
+    const ca = other('1', 'Mafia: The Omertà Collection CA XBOX One / Xbox Series X|S CD Key');
+    expect(keyCountry(ca, xbox)).toMatchObject({ code: 'CA', ar: 'كندا' });
+    expect(keyNames(ca, xbox)).toMatchObject({ nameAr: 'مفتاح إكس بوكس: Mafia: The Omertà Collection (كندا)', nameEn: 'Mafia: The Omertà Collection — Xbox key (Canada)' });
+    expect(keyArea(ca)).toMatchObject({ code: 'CA', rank: 5 });
+    expect(keyNames(ca, xbox, null).nameAr).toBe('مفتاح إكس بوكس: Mafia: The Omertà Collection (دول محددة)');
+    const steam = PLATFORMS.find((p) => p.code === 'STEAM')!;
+    expect(keyCountry(key('2', 'Death Stranding 2: On the Beach BR PC Steam CD Key', { region: 'Other / custom restrictions' }), steam)).toMatchObject({ code: 'BR' });
+    expect(keyCountry(other('3', 'Call of Duty: Black Ops 6 Vault Edition UK XBOX One / Xbox Series X|S CD Key', { region: 'Europe' }), xbox)).toMatchObject({ code: 'GB' });
+    expect(keyCountry(other('4', 'Grand Theft Auto VI Xbox Series X|S CD Key'), xbox)).toBeNull();
+    expect(keyCountry(key('5', 'MY HERO ACADEMIA: All\'s Justice PC Steam CD Key', { region: 'Other / custom restrictions' }), steam)).toBeNull();
+    expect(keyCountry(key('6', 'Marvel\'s Spider-Man 2 NA PC Steam CD Key', { region: 'Other / custom restrictions' }), steam)).toBeNull();
+    expect(keyCountry(other('7', 'Grand Theft Auto VI US Xbox Series X|S CD Key', { region: 'AU' }), xbox)).toBeNull();
+    // «… CA XBOX» و«… US XBOX» بمنطقة «Other» مفتاحان لا واحد
+    const plan = keysPlan([ca, other('8', 'Mafia: The Omertà Collection US XBOX One / Xbox Series X|S CD Key', { price: 12 })], new Set(), 10);
+    expect(plan.offers.map((o) => o.area.code).sort()).toEqual(['CA', 'US']);
   });
 });

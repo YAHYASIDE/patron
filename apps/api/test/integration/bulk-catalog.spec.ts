@@ -150,4 +150,64 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     expect((await products.brandAreas('google-play')).areas.map((a) => [a.code, a.nameAr])).toEqual([['DE', 'ألمانيا'], ['US', 'الولايات المتحدة']]);
     expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-23' } })).metadata).toMatchObject({ area: { code: 'DE', ar: 'ألمانيا', rank: 5 } });
   });
+
+  it('cards and keys whose country is only in the offer name: named and grouped by that country, also those added before', async () => {
+    const card = (sku: string, offerName: string, region: string) =>
+      key(sku, offerName, { productName: 'Steam Wallet', category: 'Gift Cards', platform: undefined, region });
+    rows = [
+      card('31', 'Steam Wallet USD 10 Gift Card MA - Steam - Africa', 'AF'),
+      card('32', 'Steam Wallet USD 10 Gift Card DZ - Steam - Africa', 'AF'),
+      card('33', 'Steam Wallet USD 2 Gift Card HN - Steam - Other', 'Other / custom restrictions'),
+      card('34', 'Steam Wallet EUR 10 Gift Card EU - Steam - Europe', 'Europe'),
+      key('35', 'Mafia: The Omertà Collection CA XBOX One / Xbox Series X|S CD Key', { platform: 'Xbox', region: 'Other / custom restrictions' }),
+    ];
+    const { svc, census } = service();
+    await svc.run('boot');
+    // الإضافة الجديدة بالدولة مباشرة
+    expect(await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-31' } })).toMatchObject({
+      nameAr: 'رصيد ستيم بعملات دولية 10$ (المغرب)', metadata: expect.objectContaining({ area: { code: 'MA', ar: 'المغرب', en: 'Morocco', rank: 5 } }),
+    });
+    expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-34' } })).metadata).toMatchObject({ area: { code: 'EU' } });
+
+    // ما أُضيف قبل التصحيح: الاسم بالمنطقة الواسعة وmetadata.area واسعة، والتصحيح لم يجرِ بعد
+    const old = (sku: string, nameAr: string, area: object) =>
+      prisma.$executeRaw`UPDATE products SET "nameAr" = ${nameAr}, "nameEn" = 'old', metadata = metadata || jsonb_build_object('area', ${JSON.stringify(area)}::jsonb) WHERE sku = ${sku}`;
+    const africa = { code: 'AFRICA', ar: 'أفريقيا', en: 'Africa', rank: 3 };
+    await old('GD-31', 'رصيد ستيم بعملات دولية 10$ (أفريقيا)', africa);
+    // المالك أعاد تسمية بطاقة الجزائر بنفسه: الاسم يبقى، والمنطقة تُصحَّح
+    await old('GD-32', 'ستيم الجزائر 10 دولار', africa);
+    await old('GD-33', 'رصيد ستيم بعملات دولية 2$ (دول محددة)', { code: 'OTHER', ar: 'دول محددة', en: 'Specific countries', rank: 9 });
+    await old('KEY-XBOX-35', 'مفتاح إكس بوكس: Mafia: The Omertà Collection (دول محددة)', { code: 'OTHER', ar: 'دول محددة', en: 'Specific countries', rank: 9 });
+    // المالك أخفى بطاقة المغرب وغيّر سعرها: التصحيح لا يمسّهما
+    await prisma.product.update({ where: { sku: 'GD-31' }, data: { isActive: false, sellPrice: 13.5 } });
+    await prisma.systemSetting.delete({ where: { key: 'supplier.name_countries.v1' } });
+
+    expect(await svc.run('schedule')).toEqual({ skipped: 'recent' });
+    expect(census.readCatalog).toHaveBeenCalledTimes(2);
+    const ma = await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-31' } });
+    expect(ma).toMatchObject({ nameAr: 'رصيد ستيم بعملات دولية 10$ (المغرب)', nameEn: expect.stringMatching(/\(Morocco\)$/), isActive: false });
+    expect(Number(ma.sellPrice)).toBe(13.5);
+    expect(ma.description).toContain('بطاقة من المغرب');
+    expect(ma.metadata).toMatchObject({ area: { code: 'MA', rank: 5 }, cardBrand: { key: 'steam-wallet' } });
+    expect(await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-32' } })).toMatchObject({
+      nameAr: 'ستيم الجزائر 10 دولار', nameEn: 'old', metadata: expect.objectContaining({ area: expect.objectContaining({ code: 'DZ', ar: 'الجزائر' }) }),
+    });
+    expect(await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-33' } })).toMatchObject({
+      nameAr: 'رصيد ستيم بعملات دولية 2$ (هندوراس)', metadata: expect.objectContaining({ area: expect.objectContaining({ code: 'HN' }) }),
+    });
+    expect(await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-XBOX-35' } })).toMatchObject({
+      nameAr: 'مفتاح إكس بوكس: Mafia: The Omertà Collection (كندا)', metadata: expect.objectContaining({ area: expect.objectContaining({ code: 'CA' }) }),
+    });
+    expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'GD-34' } })).metadata).toMatchObject({ area: { code: 'EU' } });
+    expect(await prisma.systemSetting.findUnique({ where: { key: 'supplier.name_countries.v1' } })).toMatchObject({ value: expect.objectContaining({ fixed: 4 }) });
+
+    // دول ستيم بأعلامها بدل «أفريقيا» و«دول محددة» (المغرب مخفية فلا تظهر)
+    const areas = await new ProductsService(prisma as never, {} as never).brandAreas('steam-wallet');
+    expect(areas.areas.map((a) => a.code).sort()).toEqual(['DZ', 'EU', 'HN']);
+
+    // مرة ثانية: لا شيء يتغيّر
+    await prisma.systemSetting.delete({ where: { key: 'supplier.name_countries.v1' } });
+    await svc.run('schedule');
+    expect(await prisma.systemSetting.findUnique({ where: { key: 'supplier.name_countries.v1' } })).toMatchObject({ value: expect.objectContaining({ fixed: 0 }) });
+  });
 });
