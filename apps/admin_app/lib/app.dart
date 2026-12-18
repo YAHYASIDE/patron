@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'alerts/alert_center.dart';
+import 'alerts/alert_platform.dart';
 import 'api/api_client.dart';
 import 'auth/session.dart';
 import 'bank/bank_sync.dart';
@@ -18,12 +20,25 @@ class AppServices {
     required this.session,
     required this.bank,
     Future<bool> Function(Uri uri)? openUrl,
-  }) : openUrl = openUrl ?? _launch;
+    AlertCenter Function(Future<bool> Function(Uri uri) openUrl)? alerts,
+  }) : openUrl = openUrl ?? _launch {
+    this.alerts = alerts?.call(this.openUrl) ??
+        AlertCenter(
+          settings: settings,
+          api: api,
+          platform: const NoAlertPlatform(),
+          openUrl: this.openUrl,
+          canPoll: () => session.state == SessionState.signedIn,
+        );
+  }
 
   final AppSettings settings;
   final ApiClient api;
   final SessionController session;
   final BankSync bank;
+
+  /// تنبيهات الفريق: الفحص الدوري، الأصوات، الشريط، والشارة.
+  late final AlertCenter alerts;
 
   /// Opens a dashboard page in the browser.
   final Future<bool> Function(Uri uri) openUrl;
@@ -68,12 +83,20 @@ class _PatronAdminAppState extends State<PatronAdminApp> with WidgetsBindingObse
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final s = widget.services;
-    if (state == AppLifecycleState.paused) s.session.didEnterBackground();
+    if (state == AppLifecycleState.paused) {
+      s.session.didEnterBackground();
+      // في الخلفية يصل التنبيه إشعارًا في شريط الهاتف بدل الشريط داخل التطبيق.
+      s.alerts.foreground = false;
+    }
     if (state == AppLifecycleState.resumed) {
+      s.alerts.foreground = true;
       s.session.didResume();
       // Back from Android's notification-access screen, or a while away.
       s.bank.refreshState();
-      if (s.session.state == SessionState.signedIn) s.bank.sync();
+      if (s.session.state == SessionState.signedIn) {
+        s.bank.sync();
+        s.alerts.poll();
+      }
     }
   }
 
