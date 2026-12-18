@@ -1,3 +1,4 @@
+import { RequestMethod } from '@nestjs/common';
 import { Params } from 'nestjs-pino';
 import { randomUUID } from 'crypto';
 import { RequestContextStore } from '../context/request-context';
@@ -13,6 +14,8 @@ import type { IncomingMessage, ServerResponse } from 'http';
  * developers to remember is how tokens end up in log aggregators.
  */
 export const loggerConfig = (isProduction: boolean): Params => ({
+  // صيغة Nest 11 لكل المسارات؛ القيمة الافتراضية في nestjs-pino هي '*' القديمة فتطبع تحذير LegacyRouteConverter عند كل إقلاع
+  forRoutes: [{ path: '{*splat}', method: RequestMethod.ALL }],
   pinoHttp: {
     level: process.env.LOG_LEVEL ?? (isProduction ? 'info' : 'debug'),
 
