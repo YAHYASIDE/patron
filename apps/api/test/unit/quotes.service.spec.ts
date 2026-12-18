@@ -443,6 +443,36 @@ describe('QuotesService', () => {
     });
   });
 
+  describe('supplier price check before accepting the order (SUPPLY_CHECK)', () => {
+    let supply: { assertFeasible: jest.Mock };
+    beforeEach(() => {
+      supply = { assertFeasible: jest.fn().mockResolvedValue(undefined) };
+      service = new QuotesService(prisma, pricing, crypto, reference, supply);
+    });
+
+    it('passes every priced line with its delivery mode, the FX rate, the subtotal and the coupon discount', async () => {
+      prisma.product.findFirst.mockResolvedValue(makeProduct({ delivery: DeliveryMode.AUTO_PROVIDER }));
+      pricing.getRate.mockResolvedValue({ rate: D(40), id: 'fx1' });
+      await service.create('u1', dto());
+      const [lines, ctx] = supply.assertFeasible.mock.calls[0];
+      expect(lines).toEqual([
+        expect.objectContaining({ productId: 'p1', productNameAr: 'منتج', delivery: DeliveryMode.AUTO_PROVIDER, quantity: 2 }),
+      ]);
+      expect(lines[0].unitPrice.toString()).toBe('10');
+      expect(ctx.fxRate.toString()).toBe('40');
+      expect(ctx.subtotal.toString()).toBe('20');
+      expect(ctx.discount.toString()).toBe('0');
+      // the check runs before anything is stored
+      expect(supply.assertFeasible.mock.invocationCallOrder[0]).toBeLessThan(prisma.$transaction.mock.invocationCallOrder[0]);
+    });
+
+    it('a refusal (no supplier sells it at this price) stops the quote: nothing is stored', async () => {
+      supply.assertFeasible.mockRejectedValue(new BadRequestException({ error: 'NO_SUPPLIER_AT_PRICE', productId: 'p1' }));
+      await expect(service.create('u1', dto())).rejects.toMatchObject({ response: { error: 'NO_SUPPLIER_AT_PRICE', productId: 'p1' } });
+      expect(tx.checkoutQuote.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('findOne', () => {
     it('throws when the quote is missing', async () => {
       prisma.checkoutQuote.findUnique.mockResolvedValue(null);

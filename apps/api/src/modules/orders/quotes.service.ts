@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { DeliveryMode, Prisma, QuoteStatus } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -9,6 +9,7 @@ import { AvailabilityProduct, NO_SOURCES, hasDeliverySource, loadDeliverySources
 import { ZERO, sum } from '../../common/money/money';
 import { currencyNotOffered, servedMarkets } from '../markets/served-markets';
 import { CreateQuoteDto, CreateQuoteItemDto } from './dto/order.dto';
+import { SUPPLY_CHECK, SupplyCheck } from './supply-check';
 
 /** The shape `present()` reads; see the note on PresentableOrder. */
 interface PresentableQuote {
@@ -53,6 +54,8 @@ export class QuotesService {
     private pricing: PricingService,
     private crypto: CryptoService,
     private reference: ReferenceService,
+    // فحص أسعار المورّدين قبل قبول الطلب (SupplyCheckModule)؛ غيابه في الاختبارات = السلوك القديم
+    @Optional() @Inject(SUPPLY_CHECK) private supply?: SupplyCheck,
   ) {}
 
   async create(userId: string, dto: CreateQuoteDto, ip?: string) {
@@ -96,6 +99,15 @@ export class QuotesService {
     const taxAmount = ZERO();
     const fees = ZERO();
     const total = subtotal.minus(discount).plus(fees).plus(taxAmount);
+
+    // قبل قبول الطلب: منتج يُسلَّم آليًا من مورّد يجب أن يبيعه مورّد الآن بما لا يتجاوز ما سيدفعه
+    // الزبون فيه (بعد الخصم والكوبون). يُرفض فقط بجواب نهائي من كل المورّدين؛ مورّد لا يجيب لا يمنعه.
+    if (this.supply) {
+      await this.supply.assertFeasible(
+        priced.map((p) => ({ productId: p.productId, productNameAr: p.productNameAr, delivery: p.delivery, quantity: p.quantity, unitPrice: p.unitPrice })),
+        { fxRate: rate, subtotal, discount },
+      );
+    }
 
     return this.prisma.$transaction(async (tx) => {
       const quote = await tx.checkoutQuote.create({
@@ -256,6 +268,7 @@ export class QuotesService {
       unitCostBase,
       lineTotal: price.amount.mul(item.quantity),
       plannedProviderId: planned?.providerId ?? null,
+      delivery: product.delivery,
       inputs,
     };
   }

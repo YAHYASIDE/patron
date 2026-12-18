@@ -42,6 +42,7 @@ import { AdminToolsModule } from './modules/admin-tools/admin-tools.module';
 import { RefundsModule } from './modules/refunds/refunds.module';
 import { WalletModule } from './modules/wallet/wallet.module';
 import { ProvidersModule } from './modules/providers/providers.module';
+import { SupplyCheckModule } from './modules/providers/supply-check.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { FxModule } from './modules/fx/fx.module';
 import { QueuesModule } from './modules/queues/queues.module';
@@ -100,6 +101,7 @@ import { optInTier } from './common/guards/throttle-tiers';
     InsightsModule,
     AdminToolsModule,
     ProvidersModule,
+    SupplyCheckModule, // فحص أسعار المورّدين قبل قبول الطلب (QuotesService)
     NotificationsModule,
     FxModule,
     ReportsModule,

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { BaseHttpAdapter, ProviderHttpError } from './base-http.adapter';
 import {
   CatalogOffer, DeliveredResult, FulfilOutcome, FulfilRequest, ProviderAdapter, ProviderAdapterCatalog,
-  ProviderCredentials,
+  ProviderCredentials, SupplierQuote,
 } from './provider-adapter.interface';
 
 /** GamesDrop's documented test offer: synthetic quote, no real stock. */
@@ -112,6 +112,31 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
     const price = Number(quote.price);
     if (!Number.isFinite(price) || price <= 0) return { ok: false, reason: 'out_of_stock' };
     return { ok: true, price, currency: quote.currency ?? 'USD' };
+  }
+
+  /**
+   * سعر العرض الآن بالدولار لمقارنة المورّدين (find-one لقطعة واحدة، قراءة فقط). لا يُعدّ جوابًا
+   * نهائيًا إلا «العرض غير موجود» و«نفد» و«محظور في البلد»؛ أي رمز خطأ آخر (مصادقة، ازدحام…)
+   * أو عملة غير الدولار لا يثبت شيئًا فيعود `error`، حتى لا يُرفض طلب زبون بسبب عطل عندنا.
+   */
+  async quote(providerSku: string, creds: ProviderCredentials): Promise<SupplierQuote> {
+    const offerId = Number(providerSku);
+    if (!Number.isInteger(offerId) || offerId <= 0) return { ok: false, reason: 'not_found' };
+    let quote: Quote;
+    try {
+      quote = await this.post<Quote>(creds, '/api/v1/offers/find-one', { offerId, quantity: 1, countryCode: this.country(creds) });
+    } catch (err) {
+      return { ok: false, reason: /timed out/i.test((err as Error)?.message ?? '') ? 'timeout' : 'error' };
+    }
+    const code = errorCode(quote);
+    if (code === 'OFFER_NOT_FOUND') return { ok: false, reason: 'not_found' };
+    if (code) return { ok: false, reason: 'error' };
+    if (quote.canFulfillQuantity === false) return { ok: false, reason: 'out_of_stock' };
+    if (quote.countryCompatibility === 'blocked') return { ok: false, reason: 'blocked' };
+    const price = Number(quote.price);
+    if (!Number.isFinite(price) || price <= 0) return { ok: false, reason: 'error' };
+    if ((quote.currency ?? 'USD').toUpperCase() !== 'USD') return { ok: false, reason: 'error' };
+    return { ok: true, cost: price, currency: 'USD' };
   }
 
   async fulfil(req: FulfilRequest, creds: ProviderCredentials): Promise<FulfilOutcome> {

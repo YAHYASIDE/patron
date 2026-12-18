@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { BaseHttpAdapter, ProviderHttpError } from './base-http.adapter';
 import {
-  DeliveredResult, FulfilOutcome, FulfilRequest, ProviderAdapter, ProviderCredentials, UNCONFIRMED_REF_PREFIX,
+  DeliveredResult, FulfilOutcome, FulfilRequest, ProviderAdapter, ProviderCredentials, SupplierQuote, UNCONFIRMED_REF_PREFIX,
 } from './provider-adapter.interface';
 
 /** خادم الشحن الحقيقي وخادم التجربة عند Reloadly؛ الرمز يُطلب لأحدهما بعينه (audience). */
@@ -203,20 +203,9 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
     if (!iso || !/^[A-Z]{2}$/.test(iso)) return fail('bad_operator', 'Reloadly operator has no country', false);
     // رقم الهاتف مطلوب لكل شحن إلا رموز PIN (الرمز يصل في النتيجة)
     if (!phoneInput && op.pin !== true) return fail('missing_phone', 'This top-up needs the customer phone number', false);
-    let cost: number;
-    if (sku.local) {
-      if (op.supportsLocalAmounts === false) return fail('local_amount_unsupported', 'This operator does not accept local amounts', false);
-      if (!amountAllowed(op, sku.amount)) return fail('bad_amount', `Amount ${sku.amount} is not offered by this operator`, false);
-      const rate = Number(op.fx?.rate);
-      if (!Number.isFinite(rate) || rate <= 0) return fail('bad_quote', 'Reloadly returned no usable exchange rate', true);
-      cost = withFees(sku.amount / rate, op.fees);
-    } else {
-      // قيمة بعملة الحساب: يجب أن يكون الحساب بالدولار (عملة تكلفتنا وأسعارنا)
-      const sender = (op.senderCurrencyCode ?? 'USD').toUpperCase();
-      if (sender !== 'USD') return fail('bad_currency', `Operator sender currency ${sender} is not USD`, false);
-      if (!senderAmountAllowed(op, sku.amount)) return fail('bad_amount', `Amount ${sku.amount} USD is not offered by this operator`, false);
-      cost = withFees(sku.amount, op.fees);
-    }
+    const priced = costNow(op, sku);
+    if (priced.status === 'FAILED') return priced;
+    const cost = priced.cost;
     const tooDear = priceCheck(cost, req);
     if (tooDear) return tooDear;
 
@@ -263,6 +252,29 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
       return this.toSubmitFailure(err, req.idempotencyKey);
     }
     return this.guardPin(this.toOutcome(topup, req.idempotencyKey, cost), op.pin === true);
+  }
+
+  /**
+   * تكلفة القطعة الآن بالدولار لمقارنة المورّدين: قراءة المشغّل وسعر صرفه فقط، بالحساب نفسه الذي
+   * يسبق الشراء (`costNow`). فئة لا يقدّمها المشغّل أو مشغّل غير موجود جواب نهائي (`not_found`)؛
+   * خطأ الشبكة أو سعر صرف غير صالح لا يثبت شيئًا (`error`).
+   */
+  async quote(providerSku: string, creds: ProviderCredentials): Promise<SupplierQuote> {
+    const sku = parseSku(providerSku);
+    if (!sku) return { ok: false, reason: 'not_found' };
+    let op: Operator;
+    try {
+      op = await this.call<Operator>(creds, `/operators/${sku.operatorId}`);
+    } catch (err) {
+      const e = err as ProviderHttpError;
+      if (e?.status === 404) return { ok: false, reason: 'not_found' };
+      return { ok: false, reason: /timed out/i.test(e?.message ?? '') ? 'timeout' : 'error' };
+    }
+    const priced = costNow(op, sku);
+    if (priced.status === 'FAILED') return { ok: false, reason: priced.retryable ? 'error' : 'not_found' };
+    // القيمة المحلية مقسومة على سعر صرف حساب غير دولاري ليست دولارًا: لا مقارنة بها
+    if (sku.local && (op.senderCurrencyCode ?? 'USD').toUpperCase() !== 'USD') return { ok: false, reason: 'error' };
+    return { ok: true, cost: priced.cost, currency: 'USD' };
   }
 
   /**
@@ -460,6 +472,30 @@ function priceCheck(cost: number, req: FulfilRequest): FulfilOutcome | null {
     return fail('price_above_cost', `Supplier price ${cost} is above the agreed cost ${maxUnitCost}`, false, { unitPrice: cost });
   }
   return null;
+}
+
+/**
+ * تكلفة الفئة الآن بعملة الحساب مع الرسوم: القيمة المحلية ÷ سعر صرف المشغّل، أو القيمة نفسها لفئة بالدولار.
+ * الحساب الوحيد للسعر، يستعمله الشراء (fulfil) والمقارنة (quote) فلا يختلفان.
+ */
+function costNow(
+  op: Operator,
+  sku: { amount: number; local: boolean },
+): { status: 'OK'; cost: number } | Extract<FulfilOutcome, { status: 'FAILED' }> {
+  const failed = (code: string, message: string, retryable: boolean) =>
+    fail(code, message, retryable) as Extract<FulfilOutcome, { status: 'FAILED' }>;
+  if (sku.local) {
+    if (op.supportsLocalAmounts === false) return failed('local_amount_unsupported', 'This operator does not accept local amounts', false);
+    if (!amountAllowed(op, sku.amount)) return failed('bad_amount', `Amount ${sku.amount} is not offered by this operator`, false);
+    const rate = Number(op.fx?.rate);
+    if (!Number.isFinite(rate) || rate <= 0) return failed('bad_quote', 'Reloadly returned no usable exchange rate', true);
+    return { status: 'OK', cost: withFees(sku.amount / rate, op.fees) };
+  }
+  // قيمة بعملة الحساب: يجب أن يكون الحساب بالدولار (عملة تكلفتنا وأسعارنا)
+  const sender = (op.senderCurrencyCode ?? 'USD').toUpperCase();
+  if (sender !== 'USD') return failed('bad_currency', `Operator sender currency ${sender} is not USD`, false);
+  if (!senderAmountAllowed(op, sku.amount)) return failed('bad_amount', `Amount ${sku.amount} USD is not offered by this operator`, false);
+  return { status: 'OK', cost: withFees(sku.amount, op.fees) };
 }
 
 /** `<operatorId>:<قيمة محلية>` أو `<operatorId>:usd:<قيمة بعملة الحساب>`. */

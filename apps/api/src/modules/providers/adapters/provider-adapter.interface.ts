@@ -62,6 +62,15 @@ export interface DeliveredResult {
   value: string;
 }
 
+/**
+ * سعر المورّد الآن لقطعة واحدة، بلا أي شراء. `ok: false` بسبب نهائي (`not_found`، `out_of_stock`،
+ * `blocked`) جواب صريح من المورّد؛ `error` و`timeout` و`unsupported` لا تثبت شيئًا.
+ */
+export type SupplierQuote =
+  | { ok: true; cost: number; currency: 'USD' }
+  | { ok: false; reason: SupplierQuoteFailure };
+export type SupplierQuoteFailure = 'not_found' | 'out_of_stock' | 'blocked' | 'error' | 'timeout' | 'unsupported';
+
 export interface ProviderAdapter {
   readonly code: string;
 
@@ -70,6 +79,13 @@ export interface ProviderAdapter {
    * غير ذلك فالسعر هو التكلفة المتفق عليها، ويتحقق المحرّك منها قبل الإرسال.
    */
   readonly quotesLivePrice?: boolean;
+
+  /**
+   * سعر القطعة الآن عند المورّد بالدولار (قراءة فقط، لا تشتري ولا تُنشئ طلبًا). يستعمله المحرّك
+   * لمقارنة المورّدين قبل الشراء، والطلب قبل الدفع ليتحقق أن مورّدًا يبيعه بأقل مما سيدفعه الزبون.
+   * لا يرمي: خطأ الشبكة يعود `{ ok: false, reason: 'error' }`.
+   */
+  quote?(providerSku: string, creds: ProviderCredentials): Promise<SupplierQuote>;
 
   /** Submit a fulfilment request. MUST be safe to call twice with the same key. */
   fulfil(req: FulfilRequest, creds: ProviderCredentials): Promise<FulfilOutcome>;
