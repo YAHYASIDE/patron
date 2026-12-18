@@ -81,6 +81,6 @@ export class ActivateAvailableDto {
 export class PriceWatchDto {
   /** الفحص اليومي لأسعار المورّد يعمل أم لا. */
   @ApiProperty() @IsBoolean() enabled!: boolean;
-  /** أقل ربح مقبول (بالمئة من سعر المورّد)؛ تحته يُجمَّد المنتج تلقائيًا. */
+  /** أقل ربح مقبول (بالمئة من سعر المورّد): تحته يُرفع سعر البيع إلى 10% على الأقل، أو يُحذَّر المالك إن جمّد السعر. */
   @ApiProperty() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100) minMarginPercent!: number;
 }

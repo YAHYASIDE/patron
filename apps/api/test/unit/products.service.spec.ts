@@ -1,6 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { DeliveryMode, Prisma } from '@prisma/client';
-import { ProductsService } from '../../src/modules/catalog/products.service';
+import { keepInternalMetadata, ProductsService } from '../../src/modules/catalog/products.service';
 
 const D = (v: any) => new Prisma.Decimal(v);
 
@@ -420,6 +420,40 @@ describe('ProductsService', () => {
       prisma.orderItem.count.mockResolvedValue(2);
       await expect(service.remove('p1', 'admin1')).rejects.toBeInstanceOf(BadRequestException);
       expect(prisma.product.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('تجميد سعر البيع', () => {
+    it('locks: stores who and when in metadata.priceLocked, with an audit entry', async () => {
+      prisma.product.findFirst.mockResolvedValue({ id: 'p1', metadata: { guide: 1 } });
+      const res = await service.setPriceLock('p1', true, 'owner');
+      expect(res).toEqual({ id: 'p1', priceLocked: { at: expect.any(String), by: 'owner' } });
+      expect(prisma.product.update).toHaveBeenCalledWith({
+        where: { id: 'p1' }, data: { metadata: { guide: 1, priceLocked: { at: expect.any(String), by: 'owner' } } },
+      });
+      expect(prisma.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ userId: 'owner', action: 'catalog.product.price_lock', entityId: 'p1' }) });
+    });
+
+    it('unlocks, and does nothing when already in the asked state', async () => {
+      prisma.product.findFirst.mockResolvedValue({ id: 'p1', metadata: { priceLocked: { at: 'x', by: 'o' }, lockedStop: { at: 'y' } } });
+      await service.setPriceLock('p1', false, 'owner');
+      // إيقاف التجميد يبقى: الفحص التالي يعيده بالقاعدة العادية (يرفع السعر ويعيده للبيع)
+      expect(prisma.product.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { metadata: { lockedStop: { at: 'y' } } } });
+      prisma.product.update.mockClear();
+      prisma.product.findFirst.mockResolvedValue({ id: 'p1', metadata: {} });
+      expect(await service.setPriceLock('p1', false, 'owner')).toEqual({ id: 'p1', priceLocked: null });
+      expect(prisma.product.update).not.toHaveBeenCalled();
+    });
+
+    it('a deleted or unknown product is a 404', async () => {
+      prisma.product.findFirst.mockResolvedValue(null);
+      await expect(service.setPriceLock('nope', true, 'owner')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('an ordinary edit that sends metadata keeps the lock and the stop marks', () => {
+      expect(keepInternalMetadata({ priceLocked: { at: 'x' }, lockedStop: { at: 'y' }, guide: 1 }, { guide: 2 }))
+        .toEqual({ guide: 2, priceLocked: { at: 'x' }, lockedStop: { at: 'y' } });
+      expect(keepInternalMetadata({ priceLocked: { at: 'x' } }, undefined)).toBeUndefined();
     });
   });
 });

@@ -291,13 +291,40 @@ export class ProductsService {
       }
       return tx.product.update({
         where: { id },
-        data: { ...scalars, metadata: dto.metadata as Prisma.InputJsonValue },
+        data: { ...scalars, metadata: keepInternalMetadata(before.metadata, dto.metadata) },
         include: { prices: true },
       });
     });
 
     await this.audit(actorId, 'catalog.product.update', id, before, after);
     return after;
+  }
+
+  /**
+   * «تجميد سعر البيع» (قاعدة المالك، 18 ديسمبر 2026): metadata.priceLocked = {at, by}. المجمّد لا يرفع
+   * الفحص اليومي سعره، ويوقف بيعه إن بلغ سعر الشراء سعر البيع. فكّ التجميد يُبقي المنتج كما هو، والفحص
+   * التالي يطبّق عليه القاعدة العادية (يرفع السعر ويعيده للبيع إن كان التجميد قد أوقفه).
+   */
+  async setPriceLock(id: string, locked: boolean, actorId: string) {
+    const before = await this.prisma.product.findFirst({ where: { id, deletedAt: null }, select: { id: true, metadata: true } });
+    if (!before) throw new NotFoundException('Product not found');
+    const meta = before.metadata && typeof before.metadata === 'object' && !Array.isArray(before.metadata)
+      ? { ...(before.metadata as Record<string, Prisma.JsonValue>) } : {};
+    const wasLocked = meta.priceLocked != null;
+    if (locked === wasLocked) return { id, priceLocked: meta.priceLocked ?? null };
+    if (locked) meta.priceLocked = { at: new Date().toISOString(), by: actorId };
+    else delete meta.priceLocked;
+    await this.prisma.$transaction([
+      this.prisma.product.update({ where: { id }, data: { metadata: meta as Prisma.InputJsonValue } }),
+      this.prisma.auditLog.create({
+        data: {
+          userId: actorId, action: locked ? 'catalog.product.price_lock' : 'catalog.product.price_unlock',
+          entityType: 'Product', entityId: id,
+          before: { priceLocked: wasLocked }, after: { priceLocked: locked },
+        },
+      }),
+    ]);
+    return { id, priceLocked: meta.priceLocked ?? null };
   }
 
   async remove(id: string, actorId: string) {
@@ -352,6 +379,17 @@ export class ProductsService {
       data: { userId, action, entityType: 'Product', entityId, before: toAuditJson(before), after: toAuditJson(after) },
     });
   }
+}
+
+/** علامات تضعها الأنظمة وحدها (التجميد وإيقافاته): تعديل المنتج العادي لا يمحوها. */
+const INTERNAL_METADATA_KEYS = ['priceLocked', 'lockedStop', 'autoFrozen', 'keyPaused', 'keyPruned'] as const;
+
+export function keepInternalMetadata(before: Prisma.JsonValue, next: Record<string, unknown> | undefined): Prisma.InputJsonValue | undefined {
+  if (next === undefined) return undefined;
+  const old = before && typeof before === 'object' && !Array.isArray(before) ? (before as Record<string, unknown>) : {};
+  const out: Record<string, unknown> = { ...next };
+  for (const k of INTERNAL_METADATA_KEYS) if (old[k] !== undefined && out[k] === undefined) out[k] = old[k];
+  return out as Prisma.InputJsonValue;
 }
 
 /**

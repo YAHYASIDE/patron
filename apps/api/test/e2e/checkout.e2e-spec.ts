@@ -239,6 +239,10 @@ describe('Checkout (e2e)', () => {
   it('denies admin reports to a customer token', () =>
     http().get('/admin/reports/dashboard').set('authorization', `Bearer ${token}`).expect(403));
 
+  it('denies the sell-price lock to a customer token', () =>
+    http().patch(`/admin/catalog/products/${productId}/price-lock`).set('authorization', `Bearer ${token}`)
+      .send({ locked: true }).expect(403));
+
   it('serves health and metrics without authentication', async () => {
     await http().get('/health/live').expect(200);
     await http().get('/metrics').expect(200);

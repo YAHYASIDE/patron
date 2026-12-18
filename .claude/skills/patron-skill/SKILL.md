@@ -123,7 +123,7 @@ second purchase. Test offer 999 proves the token without real stock.
 **Supplier automation (Dec 2026, owner's rules):**
 - A paid AUTO_PROVIDER item is bought after payment approval. Accepted-but-pending
   supplier orders are polled every minute (`JOBS.POLL_PENDING`).
-- «أظهر وفعّل» (`activateAvailable`): a supplier price above `providerCost`
+- «أظهر وفعّل» (`activateAvailable`, owner-triggered): a supplier price above `providerCost`
   or above our price **raises our selling price** (never lowers it) to cost
   +10% after discount, and fixed MRU prices to the same floor. It sets
   `providerCost` = cost +3% and then activates. A jump of more than 3× our
@@ -131,13 +131,33 @@ second purchase. Test offer 999 proves the token without real stock.
   `gamesdrop-activation.ts`).
 - Daily price watch (`PriceWatchService`, maintenance job `price-watch`
   05:43 UTC; settings `supplier.price_watch` {enabled, minMarginPercent=5};
-  last run `supplier.price_watch.last_run`):
-  - a price rise → notice `supplier.price_rose`; our price is NOT changed;
-  - margin below the minimum → the product is hidden with
-    `metadata.autoFrozen` and an URGENT `supplier.product_frozen` notice;
-  - price above `providerCost` with the margin still fine → only
-    `providerCost` is raised.
-  - Activation clears the freeze.
+  last run `supplier.price_watch.last_run`). **Owner's rule of 18 Dec 2026**
+  (replaces the old "freeze when the margin is thin"): pure logic in
+  `providers/price-follow.ts` (`followDecision`), DB helpers in `price-context.ts`.
+  - not locked + supplier cost rose → every sell price (USD `sellPrice` and every
+    active `ProductPrice`) is multiplied by the same factor so the margin
+    (lowest sell after discount, all currencies at today's FX ÷ cost) stays as it
+    was; unknown previous cost or previous margin below the minimum → target
+    max(previous, 10%, minMargin). Round UP: USD/EUR to the cent, MRU to a whole
+    ouguiya (`stepFor`). `costPrice` updated, `providerCost` raised with
+    `maxCost()` (never lowered). Audit `product.price_followed`; notice
+    `supplier.price_raised:<id>:<day>` (URGENT only if the jump is > 3×).
+    A product is **never hidden for a price rise**; prices are never lowered.
+  - cost dropped → one summary notice per run (`supplier.price_dropped:<day>`).
+  - «تجميد سعر البيع»: `metadata.priceLocked = {at, by}`, set with
+    `PATCH /admin/catalog/products/:id/price-lock {locked}` (catalog.write +
+    catalog.pricing, audited), toggle `components/PriceLock.tsx` on the product
+    page, badge «سعر مجمّد» in lists and on supplier links. Locked: prices never
+    change; cost ≥ lowest sell → `isActive=false` + `metadata.lockedStop` and an
+    URGENT `supplier.locked_stop:<id>`; resumes by itself when the cost drops
+    below; margin under the minimum → `supplier.locked_thin` warning only.
+    «أظهر وفعّل» does not raise a locked price either (status `locked`).
+  - Old state: products hidden by the old rule (`metadata.autoFrozen`) come back
+    on the next run with raised prices (one `supplier.price_rule_migrated`
+    notice, audit `providers.price_follow.migrate`), unless deleted or locked.
+  - Ordinary product PATCH keeps the internal marks (`keepInternalMetadata`).
+  - Purchase-time guards (`saleCeiling`/`maxUnitCost` in the adapters) are
+    unchanged: nothing is ever bought at a loss.
 - Catalog census (`supplier.catalog_census`, once after boot), 17 Dec 2026:
   - GamesDrop lists ~98.5k offers;
   - ~22k are sellable in MR and not ours: ~18k Steam/PC keys, ~4k cards
@@ -170,8 +190,11 @@ second purchase. Test offer 999 proves the token without real stock.
   - `intl-cards` «بطاقات الدول الأخرى»: Gift Cards not `allowed` for MR
     (`intl-cards.ts`), SKU `GD-<offerId>`, name with the country in Arabic
     (`regionAr`), 5000/day, known brands first;
-  - prices of both are checked from that same catalog read (pause above
-    max cost / out of stock, metadata.keyPaused; resume only what it paused).
+  - prices of both are checked from that same catalog read with the same rule
+    (`keysPriceCheck` → `followDecision`): out of stock / gone pauses
+    (metadata.keyPaused) and resumes when back; a rise raises the prices in bulk
+    (unnest updates); a locked price stops (lockedStop) at cost ≥ sell; old
+    keyPaused products come back. One summary notice per run.
     `PriceWatchService` skips these categories (it quotes one offer at a time).
   - The store never loads these categories in `useCatalog`
     (`excludeCategory=pc-keys,intl-cards`); they have their own search pages

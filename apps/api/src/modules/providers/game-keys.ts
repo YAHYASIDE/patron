@@ -8,6 +8,7 @@ import type { Area } from '../../bootstrap/supplier-names';
 import { areaOf, countryWord, regionAr } from '../../bootstrap/supplier-names';
 import { floorPrice, maxCost } from '../../bootstrap/supplier-pack';
 import type { CensusOffer } from './catalog-census';
+import { followDecision, PRICE_EPS, type FollowContext, type FollowDecision, type FollowProduct } from './price-follow';
 import { EXCLUDED } from './catalog-import';
 
 export const KEYS_CATEGORY = { slug: 'pc-keys', nameAr: 'مفاتيح الألعاب', nameEn: 'Game keys', sortOrder: 6 };
@@ -217,25 +218,64 @@ export function keysPrune(rows: CensusOffer[], links: KeyLink[]): string[] {
   }).map((l) => l.productId);
 }
 
-/** pausedByUs: أوقفه هذا الفحص (metadata.keyPaused)، فيعيده؛ ما أخفاه المالك يبقى مخفيًا. */
-export type KeyLink = { productId: string; providerSku: string; maxCost: number; isActive: boolean; pausedByUs: boolean };
+/**
+ * pausedByUs: أوقفه فحص سابق (نفاد metadata.keyPaused، أو تجميد السعر metadata.lockedStop، أو القاعدة
+ * القديمة autoFrozen)، فيعيده؛ ما أخفاه المالك بنفسه يبقى مخفيًا ولا تُلمس أسعاره.
+ * price: أسعار المنتج وتجميده لقاعدة متابعة سعر المورّد (price-follow.ts).
+ */
+export type KeyLink = {
+  productId: string; providerSku: string; maxCost: number; isActive: boolean; pausedByUs: boolean;
+  price: FollowProduct;
+};
+
+export type KeysPriceCheck = {
+  /** نفد أو اختفى عند المورّد: يتوقف (keyPaused)، ويعود وحده حين يرجع. */
+  pause: string[];
+  /** سعره مجمّد وبلغت التكلفة سعر البيع: يتوقف (lockedStop). */
+  stop: Array<{ productId: string; cost: number; sellUsd: number }>;
+  /** يعود للبيع: رجع للمورّد، أو نزلت التكلفة تحت السعر المجمّد، أو أخفته القاعدة القديمة بسبب السعر. */
+  resume: string[];
+  /** غير مجمّد وارتفع سعر المورّد: يُرفع سعر البيع بالنسبة نفسها. */
+  raise: Array<{ productId: string; sellPrice: number; fixed: FollowDecision['fixed']; from: number; cost: number; lastCost: number | null }>;
+  /** آخر سعر مورّد (costPrice) حين تغيّر. */
+  costs: Array<{ productId: string; cost: number }>;
+  /** أقصى تكلفة جديدة للشراء التلقائي (تُرفع ولا تُخفض). */
+  limits: Array<{ productId: string; providerCost: number }>;
+  dropped: number;
+  /** مجمّد وربحه تحت الحد الأدنى: تحذير فقط. */
+  thin: number;
+};
 
 /**
- * فحص أسعار المفاتيح المضافة من الكتالوج نفسه (بدل سؤال المورّد عن آلاف العروض واحدًا واحدًا):
- * يُوقف ما اختفى أو نفد أو صار سعره فوق أقصى تكلفة، ويعيد ما رجع ضمن الحد.
+ * فحص أسعار المنتجات المضافة في الأقسام الكبيرة من الكتالوج نفسه (بدل سؤال المورّد عن آلاف العروض
+ * واحدًا واحدًا)، بقاعدة المالك (18 ديسمبر 2026): ما نفد أو اختفى يتوقف ويعود حين يرجع؛ ارتفاع السعر
+ * يرفع سعر البيع ولا يوقف المنتج، إلا إن جمّد المالك سعره وبلغت التكلفة ذلك السعر.
  */
-export function keysPriceCheck(rows: CensusOffer[], links: KeyLink[]) {
+export function keysPriceCheck(rows: CensusOffer[], links: KeyLink[], ctx: FollowContext): KeysPriceCheck {
   const now = new Map<string, CensusOffer>();
   for (const r of rows) if (!now.has(r.sku)) now.set(r.sku, r);
-  const pause: string[] = [];
-  const resume: string[] = [];
-  const costs: Array<{ productId: string; cost: number }> = [];
+  const out: KeysPriceCheck = { pause: [], stop: [], resume: [], raise: [], costs: [], limits: [], dropped: 0, thin: 0 };
   for (const l of links) {
     const o = now.get(l.providerSku);
-    const fine = !!o && o.inStock && o.currency === 'USD' && o.price > 0 && o.price <= l.maxCost;
-    if (o && fine) costs.push({ productId: l.productId, cost: o.price });
-    if (l.isActive && !fine) pause.push(l.productId);
-    if (!l.isActive && l.pausedByUs && fine) resume.push(l.productId);
+    const available = !!o && o.inStock && o.currency === 'USD' && o.price > 0;
+    if (!available) {
+      if (l.isActive) out.pause.push(l.productId);
+      continue;
+    }
+    // أخفاه المالك بنفسه: لا يُلمس
+    if (!l.isActive && !l.pausedByUs) continue;
+    // منتج أوقفه فحص سابق (نفاد أو القاعدة القديمة) يعامل غير المجمّد منه كإيقاف قديم: يعود بسعر يحفظ الربح
+    const d = followDecision({ ...l.price, oldFreeze: l.price.oldFreeze || (!l.isActive && !l.price.locked) }, o.price, ctx);
+    if (d.action === 'stop') {
+      if (l.isActive || !l.price.lockedStop) out.stop.push({ productId: l.productId, cost: d.cost, sellUsd: d.sellUsdBefore });
+    } else if (!l.isActive) out.resume.push(l.productId);
+    if (d.action === 'raise') {
+      out.raise.push({ productId: l.productId, sellPrice: d.sellPrice, fixed: d.fixed, from: l.price.sellPrice, cost: d.cost, lastCost: l.price.lastCost });
+    }
+    if (l.price.lastCost === null || Math.abs(d.cost - l.price.lastCost) > PRICE_EPS) out.costs.push({ productId: l.productId, cost: d.cost });
+    if (d.newProviderCost !== null) out.limits.push({ productId: l.productId, providerCost: d.newProviderCost });
+    if (d.dropped) out.dropped++;
+    if (d.action === 'thin') out.thin++;
   }
-  return { pause, resume, costs };
+  return out;
 }
