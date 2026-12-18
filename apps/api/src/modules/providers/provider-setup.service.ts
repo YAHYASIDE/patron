@@ -13,10 +13,12 @@ import { activationStatus, afterDiscount, mapLimit, raisedPrices, type OfferNow 
 import { hasCatalog, type CatalogOffer } from './adapters/provider-adapter.interface';
 import { ProviderHttpError } from './adapters/base-http.adapter';
 import { BULK_CATEGORIES } from './bulk-catalog.service';
-import { ConnectProviderDto, LinkProductDto, ProviderLimitsDto } from './dto/provider-setup.dto';
+import { ConnectProviderDto, LinkProductDto, NEEDS_SECRET, ProviderLimitsDto, SECRET_REQUIRED_MESSAGE } from './dto/provider-setup.dto';
+import { RELOADLY_TOPUPS_URL } from './adapters/reloadly.adapter';
 
 const DEFAULTS: Record<string, { name: string; baseUrl: string }> = {
   gamesdrop: { name: 'GamesDrop', baseUrl: 'https://partner.gamesdrop.io' },
+  reloadly: { name: 'Reloadly', baseUrl: RELOADLY_TOPUPS_URL },
 };
 
 /** Why a supplier did not answer, as a short code the dashboard explains. */
@@ -36,7 +38,9 @@ export type ConnectionProblem = {
 
 export function connectionProblem(err: unknown): ConnectionProblem {
   if (!(err instanceof ProviderHttpError)) return { reason: 'unexpected', code: null };
-  const raw = (err.body as { error?: { code?: unknown } | unknown } | null)?.error;
+  const body = err.body as { error?: { code?: unknown } | unknown; errorCode?: unknown } | null;
+  // GamesDrop: error أو error.code؛ Reloadly: errorCode
+  const raw = body?.error ?? body?.errorCode;
   const supplierCode = typeof raw === 'string' ? raw : (raw as { code?: unknown } | undefined)?.code;
   // only a plain upper-case code is echoed: nothing the supplier writes can carry text into the page
   const code = typeof supplierCode === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(supplierCode) ? supplierCode : err.status ? String(err.status) : null;
@@ -67,14 +71,23 @@ export class ProviderSetupService {
   async connect(dto: ConnectProviderDto, actorId: string) {
     const def = DEFAULTS[dto.code];
     this.registry.getAdapter(dto.code); // an adapter must exist
+    // المعرّف وحده لا يكفي لمورّد OAuth2: رفض واضح قبل أي حفظ
+    const needsSecret = NEEDS_SECRET.has(dto.code);
+    const secret = dto.apiSecret?.trim() ?? '';
+    if (needsSecret && secret.length < 8) {
+      throw new BadRequestException({ error: 'API_SECRET_REQUIRED', message: SECRET_REQUIRED_MESSAGE });
+    }
     const existing = await this.prisma.provider.findUnique({ where: { code: dto.code } });
     const extra = {
       ...((existing?.extraConfig as Record<string, unknown> | null) ?? {}),
       ...(dto.countryCode && { countryCode: dto.countryCode }),
       ...(dto.dailyLimit !== undefined && { dailyLimit: dto.dailyLimit }),
+      // وضع التجربة يُحفظ صراحةً في كل ربط، فإلغاء العلامة يعيد الخادم الحقيقي
+      ...(needsSecret && { sandbox: dto.sandbox === true }),
     };
     const data = {
       apiKeyEnc: this.crypto.encrypt(dto.apiKey.trim()),
+      ...(needsSecret && { apiSecretEnc: this.crypto.encrypt(secret) }),
       extraConfig: extra as Prisma.InputJsonValue,
       ...(dto.lowBalanceAlert !== undefined && { lowBalanceAlert: dto.lowBalanceAlert }),
       isHealthy: true,
@@ -130,6 +143,7 @@ export class ProviderSetupService {
       dailyLimit: typeof extra.dailyLimit === 'number' ? extra.dailyLimit : null,
       spentToday: await this.engine.spentToday(p.id),
       countryCode: typeof extra.countryCode === 'string' ? extra.countryCode : 'MR',
+      sandbox: extra.sandbox === true,
       linkedProducts: p._count.products,
     };
   }

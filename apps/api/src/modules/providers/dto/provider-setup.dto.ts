@@ -1,17 +1,31 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min,
+  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateIf,
 } from 'class-validator';
 
 /** Suppliers the owner can connect from the dashboard (each has an adapter). */
-export const CONNECTABLE = ['gamesdrop'] as const;
+export const CONNECTABLE = ['gamesdrop', 'reloadly'] as const;
+
+/** المورّدون الذين يحتاجون مفتاحًا سريًا مع المعرّف (OAuth2 client credentials). */
+export const NEEDS_SECRET: ReadonlySet<string> = new Set(['reloadly']);
+
+export const SECRET_REQUIRED_MESSAGE = 'المفتاح السري (Client Secret) مطلوب لربط Reloadly.';
 
 export class ConnectProviderDto {
   @ApiProperty({ enum: CONNECTABLE }) @IsIn(CONNECTABLE) code!: (typeof CONNECTABLE)[number];
 
   /** The shop token from the supplier's dashboard. Stored encrypted, never returned. */
   @ApiProperty() @IsString() @Length(8, 512) apiKey!: string;
+
+  /** المفتاح السري (Reloadly: Client Secret). مطلوب لـReloadly، يُحفظ مشفّرًا ولا يُعاد أبدًا. */
+  @ApiPropertyOptional()
+  @ValidateIf((o: ConnectProviderDto) => NEEDS_SECRET.has(o.code) || o.apiSecret !== undefined)
+  @IsString({ message: SECRET_REQUIRED_MESSAGE }) @Length(8, 512, { message: SECRET_REQUIRED_MESSAGE })
+  apiSecret?: string;
+
+  /** وضع التجربة عند المورّد (Reloadly sandbox): لا شحن حقيقي ولا مال حقيقي. */
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() sandbox?: boolean;
 
   @ApiPropertyOptional({ example: 'MR' })
   @IsOptional() @Matches(/^[A-Z]{2}$/) countryCode?: string;
