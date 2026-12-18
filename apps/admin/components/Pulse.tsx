@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { api, isNotReady } from '@/lib/api';
+import { ackAlerts, type AlertEvent } from '@/lib/alerts';
+import { SOUND_PREF_EVENT, play, setSoundsOn, soundsOn } from '@/lib/sounds';
 
 /** What the dashboard polls every 20 s (GET /admin/insights/pulse). */
 export type Pulse = {
@@ -13,64 +15,16 @@ export type Pulse = {
   pendingVerifications: number;
   openTickets: number;
 };
-export type PulseEvent = { title: string; body: string; href: string };
+/** حدث من النبض: طلب جديد أو تحويل جديد (kind يميّزهما كي لا يُعلَن التحويل مرتين). */
+export type PulseEvent = AlertEvent & { kind?: 'order' | 'transfer' };
 
 const POLL_MS = 20_000;
-const SOUND_KEY = 'patron.sound';
-
-// Browsers only let a page make sound after the owner touched it once.
-let audio: AudioContext | null = null;
-function unlockAudio() {
-  try {
-    const Ctx =
-      window.AudioContext ??
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) return;
-    audio ??= new Ctx();
-    if (audio.state === 'suspended') void audio.resume();
-  } catch {
-    /* no audio on this device */
-  }
-}
-
-/** Two short rising tones, made on the spot (no sound file). */
-export function beep() {
-  if (!audio || audio.state !== 'running') return;
-  const now = audio.currentTime;
-  [880, 1320].forEach((freq, i) => {
-    const osc = audio!.createOscillator();
-    const gain = audio!.createGain();
-    const t = now + i * 0.16;
-    osc.type = 'sine';
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(0.25, t + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
-    osc.connect(gain).connect(audio!.destination);
-    osc.start(t);
-    osc.stop(t + 0.15);
-  });
-}
-
-export function soundOn(): boolean {
-  try {
-    return localStorage.getItem(SOUND_KEY) !== 'off';
-  } catch {
-    return true;
-  }
-}
-function setSoundPref(on: boolean) {
-  try {
-    localStorage.setItem(SOUND_KEY, on ? 'on' : 'off');
-  } catch {
-    /* private window */
-  }
-}
 
 /** What changed between two polls that the owner should hear about. */
 function diff(prev: Pulse, next: Pulse): PulseEvent | null {
   if (next.latestOrderId && next.latestOrderId !== prev.latestOrderId) {
     return {
+      kind: 'order',
       title: 'طلب جديد',
       body: next.latestOrderNumber ? `وصل الطلب ${next.latestOrderNumber}` : 'وصل طلب جديد إلى المتجر',
       href: `/orders/${next.latestOrderId}`,
@@ -78,6 +32,7 @@ function diff(prev: Pulse, next: Pulse): PulseEvent | null {
   }
   if (next.pendingTransfers > prev.pendingTransfers) {
     return {
+      kind: 'transfer',
       title: 'تحويل بانتظار تأكيدك',
       body: 'أرسل زبون إيصال تحويل، تحقّق منه ثم أكّد الدفع.',
       href: '/orders',
@@ -101,9 +56,6 @@ export function usePulse(enabled: boolean, onEvent: (e: PulseEvent) => void): Pu
     if (!enabled) return;
     let alive = true;
     let fallback = false;
-    const unlock = () => unlockAudio();
-    window.addEventListener('pointerdown', unlock);
-    window.addEventListener('keydown', unlock);
 
     const poll = async () => {
       try {
@@ -139,8 +91,6 @@ export function usePulse(enabled: boolean, onEvent: (e: PulseEvent) => void): Pu
     return () => {
       alive = false;
       clearInterval(t);
-      window.removeEventListener('pointerdown', unlock);
-      window.removeEventListener('keydown', unlock);
     };
   }, [enabled]);
 
@@ -148,11 +98,17 @@ export function usePulse(enabled: boolean, onEvent: (e: PulseEvent) => void): Pu
 }
 
 /** Browser notification, when the owner allowed it and is looking at another tab or app. */
-export function systemNotify(ev: PulseEvent, open: (href: string) => void) {
+export function systemNotify(ev: AlertEvent, open: (href: string) => void, tag = 'patron-pulse') {
   try {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     if (document.visibilityState === 'visible' && document.hasFocus()) return; // the toast is enough
-    const n = new Notification(ev.title, { body: ev.body, tag: 'patron-pulse', lang: 'ar', dir: 'rtl' });
+    const n = new Notification(ev.title, {
+      body: ev.body,
+      tag,
+      lang: 'ar',
+      dir: 'rtl',
+      requireInteraction: !!ev.urgent, // العاجل يبقى ظاهرًا حتى يفتحه المالك
+    });
     n.onclick = () => {
       window.focus();
       open(ev.href);
@@ -163,77 +119,109 @@ export function systemNotify(ev: PulseEvent, open: (href: string) => void) {
   }
 }
 
-/** Header button: turns on browser notifications (asked on click, never on load) and the sound. */
-export function AlertsButton() {
-  const [perm, setPerm] = useState<NotificationPermission | 'unsupported'>('unsupported');
-  const [sound, setSound] = useState(true);
-
+/** حالة مفتاح «الأصوات» العام، متزامنة بين كل الأزرار وبين التبويبات. */
+export function useSoundsOn(): boolean {
+  const [on, setOn] = useState(true);
   useEffect(() => {
-    setPerm('Notification' in window ? Notification.permission : 'unsupported');
-    setSound(soundOn());
+    const sync = () => setOn(soundsOn());
+    sync();
+    window.addEventListener(SOUND_PREF_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(SOUND_PREF_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
   }, []);
+  return on;
+}
 
-  async function click() {
-    unlockAudio();
-    if (perm === 'default') {
-      const p = await Notification.requestPermission().catch(() => 'denied' as const);
-      setPerm(p);
-      setSoundPref(true);
-      setSound(true);
-      beep();
-      return;
-    }
-    const next = !sound;
-    setSoundPref(next);
-    setSound(next);
-    if (next) beep();
+/** مكبّر صوت: مفعّل بموجتين، ومكتوم بعلامة ×. */
+export function SpeakerIcon({ muted, size = 18 }: { muted?: boolean; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z" />
+      {muted ? (
+        <path d="m16 9.5 5 5M21 9.5l-5 5" />
+      ) : (
+        <>
+          <path d="M15.5 9a4.2 4.2 0 0 1 0 6" />
+          <path d="M18.2 6.5a7.8 7.8 0 0 1 0 11" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+/**
+ * زر الشريط العلوي: «الأصوات: تشغيل / إيقاف» لكل أصوات اللوحة (التنبيهات ونقرات اللمس).
+ * إذن إشعارات المتصفح يُطلب من زر في قائمة الإشعارات فقط، لا من هنا.
+ */
+export function SoundButton() {
+  const on = useSoundsOn();
+  function click() {
+    const next = !on;
+    setSoundsOn(next);
+    if (next) play('success'); // يسمع المالك أن الصوت عاد
   }
-
-  const asking = perm === 'default';
-  const label = asking ? 'فعّل التنبيهات' : sound ? 'صوت الطلبات مفعّل' : 'صوت الطلبات مكتوم';
+  const label = on ? 'الأصوات: تشغيل' : 'الأصوات: إيقاف';
   return (
     <button
+      type="button"
+      role="switch"
+      aria-checked={on}
       onClick={click}
       title={label}
       aria-label={label}
+      data-silent
       className={
-        'flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-bold transition ' +
-        (asking ? 'bg-teal text-white' : sound ? 'bg-teal/12 text-teal' : 'surface-2 text-muted')
+        'grid h-9 w-9 flex-none place-items-center rounded-full transition ' +
+        (on ? 'bg-teal/12 text-teal' : 'surface-2 text-muted')
       }
     >
-      <svg
-        width="18"
-        height="18"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden
-      >
-        <path d="M6 9a6 6 0 1 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9Z" />
-        <path d="M10 20a2 2 0 0 0 4 0" />
-        {!asking && !sound && <path d="M3 3l18 18" />}
-      </svg>
-      {asking && <span className="hidden sm:inline">{label}</span>}
+      <SpeakerIcon muted={!on} />
     </button>
   );
 }
 
-/** A short message at the bottom of the screen; tap to open what it is about. */
-export function Toast({ ev, onClose }: { ev: PulseEvent; onClose: () => void }) {
+/**
+ * إشعار منبثق أعلى الشاشة: العنوان ورابط لما يخصه. العادي يختفي بعد 8 ثوانٍ،
+ * والعاجل يبقى حتى يفتحه المالك أو يغلقه (وكلاهما يوقف تكرار صوته).
+ */
+export function Toast({ ev, onClose }: { ev: AlertEvent; onClose: () => void }) {
   useEffect(() => {
+    if (ev.urgent) return;
     const t = setTimeout(onClose, 8000);
     return () => clearTimeout(t);
   }, [ev, onClose]);
 
+  const close = () => {
+    ackAlerts();
+    onClose();
+  };
   return (
     <div
-      role="status"
-      className="surface fixed inset-x-4 bottom-4 z-50 flex items-center gap-3 rounded-2xl p-3.5 shadow-float sm:inset-x-auto sm:end-4 sm:w-96"
+      role={ev.urgent ? 'alert' : 'status'}
+      className={
+        'surface fixed inset-x-3 top-[4.5rem] z-50 flex items-center gap-3 rounded-2xl p-3.5 shadow-float sm:inset-x-auto sm:end-4 sm:w-[26rem] ' +
+        (ev.urgent ? 'border-2 border-bad' : 'border-2 border-teal/40')
+      }
     >
-      <span className="grid h-10 w-10 flex-none place-items-center rounded-xl bg-teal/12 text-teal">
+      <span
+        className={
+          'grid h-10 w-10 flex-none place-items-center rounded-xl ' +
+          (ev.urgent ? 'animate-pulse bg-bad text-white' : 'bg-teal/12 text-teal')
+        }
+      >
         <svg
           width="20"
           height="20"
@@ -249,14 +237,22 @@ export function Toast({ ev, onClose }: { ev: PulseEvent; onClose: () => void }) 
           <path d="M10 20a2 2 0 0 0 4 0" />
         </svg>
       </span>
-      <Link href={ev.href} onClick={onClose} className="min-w-0 flex-1">
-        <div className="text-sm font-extrabold">{ev.title}</div>
-        <div className="truncate text-xs text-muted">{ev.body}</div>
+      <Link href={ev.href} onClick={close} className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          {ev.urgent && (
+            <span className="flex-none rounded-full bg-bad/12 px-2 text-[11px] font-bold text-bad">عاجل</span>
+          )}
+          <span className="truncate text-sm font-extrabold">{ev.title}</span>
+        </div>
+        <div className="line-clamp-2 text-xs text-muted">{ev.body}</div>
+        <div className="mt-1 text-[11px] font-bold text-teal">
+          افتح{ev.more ? ` · و${ev.more} غيره في الإشعارات` : ''}
+        </div>
       </Link>
       <button
-        onClick={onClose}
+        onClick={close}
         aria-label="إغلاق"
-        className="grid h-8 w-8 flex-none place-items-center rounded-lg text-muted hover:text-[rgb(var(--text))]"
+        className="grid h-9 w-9 flex-none place-items-center rounded-lg text-muted hover:text-[rgb(var(--text))]"
       >
         <svg
           width="16"

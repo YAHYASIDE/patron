@@ -13,6 +13,7 @@ import { getCurrency, repriceCart, setCurrency } from '@/lib/currency';
 import { servedCurrencies } from '@/lib/regions';
 import { dropUnavailable, removeProduct, takeRemovedNotice } from '@/lib/cart-check';
 import { useT, useLang, tNow } from '@/lib/i18n';
+import { play } from '@/lib/sounds';
 import { CheckIcon, BoltIcon, CloseIcon } from '@/components/icons';
 import VerifyPanel from '@/components/VerifyPanel';
 import PastPurchases from '@/components/my/PastPurchases';
@@ -255,6 +256,7 @@ export default function CheckoutPage() {
       setOrder(o);
       if (gateway === 'MANUAL') {
         // the order page shows the transfer accounts and takes the reference
+        play('success'); // أُرسل الطلب
         cart.clear();
         router.push(`/orders/${o.id}?pay=MANUAL`);
         return;
@@ -269,6 +271,7 @@ export default function CheckoutPage() {
       const fresh = await shop.order(o.id).catch(() => o);
       setOrder(fresh);
       cart.clear();
+      play('success'); // أُرسل الطلب ودُفع
       setStep('done');
     } catch (err) {
       // the price ran out before the order was placed: price the cart again and let the customer confirm

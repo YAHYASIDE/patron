@@ -6,6 +6,7 @@ import { money } from '@/lib/format';
 import { gatewayLabel, useUsableMethods, PAYMENT_WINDOW_MIN } from '@/lib/payments';
 import { activeRegions, regionLabel, servesRegion, setRegion, useRegion } from '@/lib/regions';
 import { compressImage } from '@/lib/image';
+import { play } from '@/lib/sounds';
 import { useMe } from '@/lib/session';
 import { useT, tNow } from '@/lib/i18n';
 import type { ManualAccount, Order } from '@/lib/types';
@@ -277,6 +278,7 @@ function TransferForm({
   async function copy(id: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
+      play('success');
       setCopied(id);
       setTimeout(() => setCopied(null), 1500);
     } catch {
@@ -312,6 +314,7 @@ function TransferForm({
         payerPhone: payerPhone.trim(),
         reference: reference.trim() || undefined,
       });
+      play('success'); // وصل الإيصال
       onDone();
     } catch (err) {
       setError(

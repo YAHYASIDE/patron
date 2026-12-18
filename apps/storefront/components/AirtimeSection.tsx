@@ -8,6 +8,7 @@ import { bulkSection } from '@/lib/bulk';
 import { cart } from '@/lib/cart';
 import { useCurrency } from '@/lib/currency';
 import { money } from '@/lib/format';
+import { play } from '@/lib/sounds';
 import { tNow, useLang, useT } from '@/lib/i18n';
 import type { GameInput, Product } from '@/lib/types';
 import { CartIcon, CloseIcon, SearchIcon } from './icons';
@@ -327,6 +328,7 @@ function Amounts({ country, op }: { country: string; op: string }) {
       maxPerOrder: selected.maxPerOrder,
       inputs: field ? [{ key: 'phone', value: cleanPhone(phone) }] : [],
     });
+    play('success'); // أُضيف إلى السلّة
     return true;
   }
 

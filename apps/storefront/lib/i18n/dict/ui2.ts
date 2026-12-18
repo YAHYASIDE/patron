@@ -17,6 +17,12 @@ const dict: Dict = {
 
     // orders list
     '+{n} أخرى': '+{n} autres',
+
+    // مفتاح الأصوات في الشريط وقائمة الهاتف (SoundToggle)
+    'الأصوات': 'Sons',
+    'الأصوات: {state}': 'Sons : {state}',
+    'تشغيل': 'Activés',
+    'إيقاف': 'Désactivés',
   },
   en: {
     'مسح البحث': 'Clear search',
@@ -28,6 +34,11 @@ const dict: Dict = {
     'الأقسام': 'Categories',
 
     '+{n} أخرى': '+{n} more',
+
+    'الأصوات': 'Sounds',
+    'الأصوات: {state}': 'Sounds: {state}',
+    'تشغيل': 'On',
+    'إيقاف': 'Off',
   },
 };
 export default dict;
