@@ -18,5 +18,12 @@ export const plainAccountWhere: Prisma.UserWhereInput = {
   roles: { every: { role: { name: { in: [...PLAIN_ROLES] } } } },
 };
 
+/**
+ * أي رموز «رموز التحقق» يراها هذا الموظف: المالك يرى الكل، وغيره رموز الزبائن
+ * والمندوبين فقط. صفحة الرموز وعدّاد لوحة التحكم يستعملان الشرط نفسه.
+ */
+export const relayVisibleUserWhere = (viewer?: { roles?: string[] } | null): Prisma.UserWhereInput =>
+  isOwnerActor(viewer) ? { deletedAt: null } : { deletedAt: null, ...plainAccountWhere };
+
 /** أسماء أدوار حساب من صيغة `roles: { role: { name } }[]`. */
 export const roleNamesOf = (roles: { role: { name: string } }[] | undefined) => (roles ?? []).map((r) => r.role.name);

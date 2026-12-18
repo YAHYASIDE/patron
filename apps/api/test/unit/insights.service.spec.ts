@@ -60,9 +60,18 @@ describe('InsightsService', () => {
       await service.overview(new OverviewQueryDto());
       expect(prisma.payment.count).toHaveBeenCalledWith({ where: { gateway: 'MANUAL', status: 'AUTHORIZED' } });
       const vt = prisma.verificationToken.count.mock.calls[0][0].where;
-      expect(vt).toMatchObject({ codeEnc: { not: null }, consumedAt: null, user: { deletedAt: null } });
+      expect(vt).toMatchObject({ codeEnc: { not: null }, consumedAt: null });
+      // بلا مالك: رموز الزبائن والمندوبين فقط، كما في صفحة الرموز
+      expect(vt.user).toEqual({ deletedAt: null, roles: { every: { role: { name: { in: ['customer', 'agent'] } } } } });
       expect(vt.expiresAt.gt).toBeInstanceOf(Date);
       expect(prisma.supportTicket.count).toHaveBeenCalledWith({ where: { status: 'OPEN' } });
+    });
+
+    it('counts staff-account codes for the owner only', async () => {
+      await service.overview(new OverviewQueryDto(), { roles: ['super_admin'] });
+      expect(prisma.verificationToken.count.mock.calls[0][0].where.user).toEqual({ deletedAt: null });
+      await service.pulse({ roles: ['support'] });
+      expect(prisma.verificationToken.count.mock.calls[1][0].where.user).toHaveProperty('roles');
     });
 
     it('binds the low-stock threshold and passes the rows through', async () => {
@@ -141,9 +150,12 @@ describe('InsightsController', () => {
     const insights: any = { overview: jest.fn(() => 'o'), pulse: jest.fn(() => 'p'), locations: jest.fn(() => 'l') };
     const controller = new InsightsController(insights);
     const q = new OverviewQueryDto();
-    expect(controller.overview(q)).toBe('o');
-    expect(insights.overview).toHaveBeenCalledWith(q);
-    expect(controller.pulse()).toBe('p');
+    const viewer = { id: 'a1', email: null, roles: ['support'], permissions: ['reports.read'] };
+    expect(controller.overview(q, viewer)).toBe('o');
+    // من يطلب يُمرَّر: عدّاد الرموز يحسب ما يراه هو فقط
+    expect(insights.overview).toHaveBeenCalledWith(q, viewer);
+    expect(controller.pulse(viewer)).toBe('p');
+    expect(insights.pulse).toHaveBeenCalledWith(viewer);
     expect(controller.locations()).toBe('l');
   });
 

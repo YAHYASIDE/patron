@@ -21,9 +21,8 @@ export class RegisterDto {
   @ApiProperty({ example: 'Amina Sy', minLength: 2, maxLength: 80 })
   @CleanPersonName() @IsString() @Length(2, 80) fullName!: string;
 
-  @ApiPropertyOptional({ example: '+22212345678', description: 'E.164 format' })
-  @IsOptional() @IsString() @Matches(/^\+[1-9]\d{7,14}$/, { message: 'Phone must be E.164, e.g. +22212345678' })
-  phone?: string;
+  // لا رقم هاتف عند التسجيل بالبريد: رقم غير مُثبت كان يحجز رقم غيره على حساب المسجّل.
+  // الرقم يُضاف ويوثَّق بعد الدخول من /auth/phone/request-code فقط.
 
   @ApiPropertyOptional({ enum: ['USD', 'EUR', 'MRU', 'XOF'] })
   @IsOptional() @IsIn(['USD', 'EUR', 'MRU', 'XOF']) currency?: string;

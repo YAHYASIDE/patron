@@ -278,7 +278,17 @@ describe('UsersService', () => {
         prisma.user.findFirst.mockResolvedValue({ id: 'u3', phone: null, roles: [{ roleId: 'c', role: { name: 'customer' } }, { roleId: 'a', role: { name: 'agent' } }] });
         tx.user.update.mockResolvedValue({ id: 'u3' });
         await service.adminUpdate('u3', { phone: '+22233000003' } as any, ACTOR, STAFF);
-        expect(tx.user.update.mock.calls[0][0].data).toEqual({ phone: '+22233000003' });
+        // رقم جديد لم يُثبت بعد: يسقط التوثيق
+        expect(tx.user.update.mock.calls[0][0].data).toEqual({ phone: '+22233000003', phoneVerifiedAt: null });
+      });
+
+      it('keeps the verification when the number sent is the same, or no number is sent', async () => {
+        prisma.user.findFirst.mockResolvedValue({ id: 'u3', phone: '+22233000003', roles: [{ roleId: 'c', role: { name: 'customer' } }] });
+        tx.user.update.mockResolvedValue({ id: 'u3' });
+        await service.adminUpdate('u3', { phone: '+22233000003', fullName: 'Same' } as any, ACTOR, STAFF);
+        await service.adminUpdate('u3', { fullName: 'Other' } as any, ACTOR, STAFF);
+        expect(tx.user.update.mock.calls[0][0].data).toEqual({ phone: '+22233000003', fullName: 'Same' });
+        expect(tx.user.update.mock.calls[1][0].data).toEqual({ fullName: 'Other' });
       });
 
       it('lets staff create a plain customer but not a staff account', async () => {

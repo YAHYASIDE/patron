@@ -101,6 +101,14 @@ describe('Auth & permissions (e2e)', () => {
     expect(res.body.message).toBeDefined();
   });
 
+  it('does not take a phone number at email sign-up (it would reserve an unproven number)', async () => {
+    const res = await http().post('/auth/register')
+      .send({ email: `ph-${Date.now()}@t.local`, password, fullName: 'Phone Grab', phone: '+22277001122' })
+      .expect(400);
+    expect(JSON.stringify(res.body.message)).toContain('phone');
+    expect(await prisma.user.count({ where: { phone: '+22277001122' } })).toBe(0);
+  });
+
   it('registers successfully', async () => {
     const res = await http().post('/auth/register')
       .send({ email, password, fullName: 'Auth Test' }).expect(201);

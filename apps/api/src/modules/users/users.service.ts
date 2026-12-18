@@ -190,7 +190,9 @@ export class UsersService {
         await tx.userRole.deleteMany({ where: { userId: id } });
         await tx.userRole.createMany({ data: roleIds.map((roleId) => ({ userId: id, roleId })) });
       }
-      const after = await tx.user.update({ where: { id }, data: scalars, select: PUBLIC_FIELDS });
+      // رقم جديد لم يُثبته أحد بعد: لا يبقى «موثّقًا» (يُوثَّق برمز عند أول دخول)
+      const data = phoneChanges ? { ...scalars, phoneVerifiedAt: null } : scalars;
+      const after = await tx.user.update({ where: { id }, data, select: PUBLIC_FIELDS });
 
       await tx.auditLog.create({
         data: {

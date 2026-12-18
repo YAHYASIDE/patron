@@ -17,7 +17,7 @@ import { applyReferral } from '../agents/referrals';
 import { CodesService, Destination, emailNotConfigured, invalidCode } from './codes.service';
 import { LoginGuardService } from './login-guard.service';
 import { accountWhere, parseIdentifier } from './identifier';
-import { isOwnerActor, plainAccountWhere, roleNamesOf } from './account-roles';
+import { relayVisibleUserWhere, roleNamesOf } from './account-roles';
 import {
   ChangePasswordDto,
   ForgotPasswordDto,
@@ -65,9 +65,7 @@ export class AuthService {
     const email = dto.email.toLowerCase().trim();
     const currency = dto.currency ?? this.config.get<string>('currency.base') ?? 'USD';
 
-    const existing = await this.prisma.user.findFirst({
-      where: { OR: [{ email }, ...(dto.phone ? [{ phone: dto.phone }] : [])] },
-    });
+    const existing = await this.prisma.user.findFirst({ where: { email } });
     if (existing) throw new BadRequestException({ error: 'ACCOUNT_EXISTS', message: 'An account with these details already exists' });
 
     const customerRole = await this.prisma.role.findUnique({ where: { name: 'customer' } });
@@ -78,7 +76,6 @@ export class AuthService {
       const created = await tx.user.create({
         data: {
           email,
-          phone: dto.phone,
           fullName: dto.fullName.trim(),
           passwordHash: await this.crypto.hashPassword(dto.password),
           defaultCurrency: currency,
@@ -369,18 +366,13 @@ export class AuthService {
   // ─────────────── Codes the owner relays over WhatsApp ───────────────
 
   /**
+   * Live codes waiting for the owner to send, oldest first, readable by them.
    * رموز حسابات الموظفين (أي دور غير الزبون والمندوب) لا يراها إلا المالك
-   * (super_admin)؛ من يقرأ رمز دخول أو استعادة حساب يستطيع الدخول إليه، فلا يُعرض رمز
-   * حساب المالك أو أي موظف لموظف آخر يملك users.write.
+   * (super_admin)؛ من يقرأ رمز دخول أو استعادة حساب يستطيع الدخول إليه.
    */
-  private relayVisibleTo(viewer: { roles?: string[] } | undefined) {
-    return isOwnerActor(viewer) ? { deletedAt: null } : { deletedAt: null, ...plainAccountWhere };
-  }
-
-  /** Live codes waiting for the owner to send, oldest first, readable by them. */
   async listRelayPending(viewer?: { roles?: string[] }) {
     const rows = await this.prisma.verificationToken.findMany({
-      where: { codeEnc: { not: null }, consumedAt: null, expiresAt: { gt: new Date() }, user: this.relayVisibleTo(viewer) },
+      where: { codeEnc: { not: null }, consumedAt: null, expiresAt: { gt: new Date() }, user: relayVisibleUserWhere(viewer) },
       orderBy: { createdAt: 'asc' },
       select: {
         id: true, purpose: true, codeEnc: true, createdAt: true, expiresAt: true, sentAt: true,
@@ -392,7 +384,7 @@ export class AuthService {
 
   async markRelaySent(id: string, actorId: string, viewer?: { roles?: string[] }) {
     const { count } = await this.prisma.verificationToken.updateMany({
-      where: { id, codeEnc: { not: null }, consumedAt: null, user: this.relayVisibleTo(viewer) },
+      where: { id, codeEnc: { not: null }, consumedAt: null, user: relayVisibleUserWhere(viewer) },
       data: { sentAt: new Date() },
     });
     if (count === 0) throw new NotFoundException('Code not found or already used');

@@ -177,6 +177,15 @@ describe('AuthService · accounts', () => {
       expect(captureOutbox.email[0]).toMatchObject({ to: 'new@b.c' });
       expect(await make().register(dto, META)).toBe(PAIR);
     });
+
+    it('never stores or looks up a phone at email sign-up, even if one slips past validation', async () => {
+      prisma.user.findFirst.mockResolvedValue(null);
+      const create = jest.fn().mockResolvedValue(user({ phone: null }));
+      prisma.$transaction.mockImplementation((fn: any) => fn({ user: { create }, auditLog: { create: jest.fn() } }));
+      await make().register({ email: 'grab@b.c', password: 'Str0ngPassword', fullName: 'Grab', phone: PHONE } as any, META);
+      expect(prisma.user.findFirst).toHaveBeenCalledWith({ where: { email: 'grab@b.c' } });
+      expect(create.mock.calls[0][0].data).not.toHaveProperty('phone');
+    });
   });
 
   describe('password reset by email or by phone', () => {
