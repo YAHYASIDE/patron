@@ -10,7 +10,8 @@ import { LoginGuardService } from '../../src/modules/auth/login-guard.service';
 import { RecoveryService } from '../../src/modules/auth/recovery.service';
 import { JwtStrategy } from '../../src/modules/auth/strategies/jwt.strategy';
 import { StaffNotificationsService } from '../../src/modules/staff-notifications/staff-notifications.service';
-import { CaptureSmsSender } from '../../src/modules/auth/senders/sms-sender';
+import { CaptureSmsSender, OwnerRelaySmsSender } from '../../src/modules/auth/senders/sms-sender';
+import { PasskeysService } from '../../src/modules/auth/passkeys.service';
 import { CaptureEmailSender } from '../../src/modules/auth/senders/email-sender';
 import { captureOutbox } from '../../src/modules/auth/senders/capture-outbox';
 
@@ -28,6 +29,8 @@ describe('Accounts & sign-in (integration)', () => {
   let recovery: RecoveryService;
   let strategy: JwtStrategy;
   let jwt: JwtService;
+  let relayAuth: AuthService;
+  let passkeys: PasskeysService;
   const password = `Pw${randomUUID().slice(0, 8)}A1z`;
   const OWNER_IP = '41.188.1.10';
   const STRANGER_IP = '102.33.4.5';
@@ -40,6 +43,7 @@ describe('Accounts & sign-in (integration)', () => {
       'jwt.accessTtl': '15m',
       'jwt.refreshTtl': '30d',
       'currency.base': 'USD',
+      'auth.webauthn.origins': 'https://store.example.com',
     };
     const config = {
       get: (k: string) => values[k],
@@ -56,13 +60,20 @@ describe('Accounts & sign-in (integration)', () => {
     auth = new AuthService(prisma, crypto, tokens, config, codes, guard);
     recovery = new RecoveryService(prisma, crypto, codes, guard, tokens, new StaffNotificationsService(prisma));
     strategy = new JwtStrategy(config, prisma);
+    // الإعداد الافتراضي في الإنتاج: المالك يرسل الرموز بنفسه من صفحة «رموز التحقق»
+    relayAuth = new AuthService(
+      prisma, crypto, tokens, config, new CodesService(prisma, crypto, config, new OwnerRelaySmsSender(), new CaptureEmailSender()), guard,
+    );
+    passkeys = new PasskeysService(prisma, tokens, config);
   });
 
   afterAll(() => prisma.$disconnect());
 
   beforeEach(async () => {
     captureOutbox.clear();
-    await prisma.role.upsert({ where: { name: 'customer' }, update: {}, create: { name: 'customer', isSystem: true } });
+    for (const name of ['customer', 'agent', 'support', 'super_admin']) {
+      await prisma.role.upsert({ where: { name }, update: {}, create: { name, isSystem: true } });
+    }
     await prisma.currency.upsert({
       where: { code: 'USD' }, update: {},
       create: { code: 'USD', nameAr: 'دولار', nameEn: 'US Dollar', symbol: '$', isBase: true },
@@ -146,6 +157,14 @@ describe('Accounts & sign-in (integration)', () => {
       await expect(auth.login({ identifier: number, password }, { ip: OWNER_IP })).rejects.toBeDefined();
       await expect(auth.login({ identifier: number, password: fresh }, { ip: '8.8.8.8' })).resolves.toHaveProperty('accessToken');
     });
+
+    it('a password reset drops every passkey', async () => {
+      const { user, number } = await ownerWithPassword();
+      await prisma.passkey.create({ data: { userId: user.id, credentialId: `cred-${randomUUID()}`, publicKey: Buffer.from([1]) } });
+      await auth.forgotPassword({ identifier: number });
+      await auth.resetPassword({ identifier: number, code: captureOutbox.lastCode(number) as string, newPassword: `Nw${randomUUID().slice(0, 8)}B2y` }, { ip: OWNER_IP });
+      expect(await prisma.passkey.count({ where: { userId: user.id } })).toBe(0);
+    });
   });
 
   describe('device sessions', () => {
@@ -189,11 +208,126 @@ describe('Accounts & sign-in (integration)', () => {
       const { user, number } = await ownerWithPassword();
       const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       const a = await tokens.rotate(first.refreshToken);
-      // الطلب الثاني وصل بعد ثوانٍ بالرمز نفسه (شبكة بطيئة): لا تُنهى الجلسات
+      // الرد الأول ضاع في الطريق، فأعاد الجهاز الرمز نفسه بعد ثوانٍ: لا تُنهى الجلسات
       const b = await tokens.rotate(first.refreshToken);
       await expect(strategy.validate(jwt.decode(b.accessToken))).resolves.toMatchObject({ id: user.id });
-      await expect(tokens.rotate(a.refreshToken)).resolves.toHaveProperty('accessToken');
       expect(sidOf(b.accessToken)).toBe(sidOf(a.accessToken));
+      // الجهاز يكمل بآخر رمز وصله، وفي الجلسة رمز حيّ واحد فقط
+      expect(await prisma.refreshToken.count({ where: { userId: user.id, revokedAt: null } })).toBe(1);
+      const c = await tokens.rotate(b.refreshToken);
+      await expect(tokens.rotate(c.refreshToken)).resolves.toHaveProperty('accessToken');
+    });
+
+    it('a stolen token replayed within the grace cannot open a second chain: the second replay is theft', async () => {
+      const { user, number } = await ownerWithPassword();
+      const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
+      await tokens.rotate(first.refreshToken);
+      await tokens.rotate(first.refreshToken);
+      await expect(tokens.rotate(first.refreshToken)).rejects.toThrow(/reuse detected/);
+      expect(await prisma.refreshToken.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
+    });
+
+    it("a thief's replay kills the victim's successor, and the victim's next refresh ends every session", async () => {
+      const { user, number } = await ownerWithPassword();
+      const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
+      const victim = await tokens.rotate(first.refreshToken);
+      const thief = await tokens.rotate(first.refreshToken, { ip: STRANGER_IP });
+
+      await expect(tokens.rotate(victim.refreshToken)).rejects.toThrow(/reuse detected/);
+      expect(await prisma.refreshToken.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
+      await expect(tokens.rotate(thief.refreshToken)).rejects.toThrow();
+      await expect(strategy.validate(jwt.decode(thief.accessToken))).rejects.toThrow('Session ended');
+    });
+  });
+
+  describe('owner-relayed codes (رموز التحقق)', () => {
+    async function staffAccount(role: string) {
+      const number = phone();
+      const r = await prisma.role.findUniqueOrThrow({ where: { name: role } });
+      const user = await prisma.user.create({
+        data: { phone: number, fullName: role, phoneVerifiedAt: new Date(), roles: { create: { roleId: r.id } } },
+      });
+      return { user, number };
+    }
+
+    it("a staff account's login and reset codes are hidden from staff with users.write; the owner sees them", async () => {
+      const { user: support, number } = await staffAccount('support');
+      expect(await relayAuth.phoneStart({ phone: number }, { ip: STRANGER_IP })).toEqual({ status: 'CODE_REQUIRED' });
+      const { user: owner, number: ownerNumber } = await staffAccount('super_admin');
+      await relayAuth.forgotPassword({ identifier: ownerNumber });
+      const customer = await prisma.user.create({ data: { phone: phone(), fullName: 'C', phoneVerifiedAt: new Date() } });
+      await relayAuth.phoneStart({ phone: customer.phone as string }, { ip: OWNER_IP });
+
+      const STAFF = { roles: ['support'] };
+      const forStaff = (await relayAuth.listRelayPending(STAFF)).map((r) => r.user.id);
+      expect(forStaff).toContain(customer.id);
+      expect(forStaff).not.toContain(support.id);
+      expect(forStaff).not.toContain(owner.id);
+
+      const forOwner = await relayAuth.listRelayPending({ roles: ['super_admin'] });
+      const ids = forOwner.map((r) => r.user.id);
+      expect(ids).toEqual(expect.arrayContaining([customer.id, support.id, owner.id]));
+      expect(forOwner.find((r) => r.user.id === owner.id)).toMatchObject({ purpose: 'PASSWORD_RESET', code: expect.stringMatching(/^\d{6}$/) });
+
+      // ولا يستطيع الموظف حتى تعليمه «أُرسل»
+      const hidden = forOwner.find((r) => r.user.id === support.id) as { id: string };
+      await expect(relayAuth.markRelaySent(hidden.id, customer.id, STAFF)).rejects.toThrow('Code not found');
+      await expect(relayAuth.markRelaySent(hidden.id, owner.id, { roles: ['super_admin'] })).resolves.toEqual({ sent: true });
+    });
+
+    it('an agent the owner made with a number only needs a code, and its code stays visible to staff', async () => {
+      const agentRole = await prisma.role.findUniqueOrThrow({ where: { name: 'agent' } });
+      const number = phone();
+      const agent = await prisma.user.create({ data: { phone: number, fullName: 'Agent', roles: { create: { roleId: agentRole.id } } } });
+      expect(await relayAuth.phoneStart({ phone: number, fullName: 'Thief' }, { ip: STRANGER_IP })).toEqual({ status: 'CODE_REQUIRED' });
+      expect((await relayAuth.listRelayPending({ roles: ['support'] })).map((r) => r.user.id)).toContain(agent.id);
+    });
+  });
+
+  describe('pre-registration takeover (someone signs in first on a number that is not theirs)', () => {
+    it('no passkey before the number is verified; the first proof ends the earlier sessions and passkeys', async () => {
+      const number = phone();
+      // الدخيل يدخل أولًا على رقم غير مسجّل
+      const intruder = await auth.phoneStart({ phone: number, fullName: 'Intruder' }, { ip: STRANGER_IP });
+      if (intruder.status !== 'SIGNED_IN') throw new Error('expected a session');
+      const user = await prisma.user.findUniqueOrThrow({ where: { phone: number } });
+      await expect(passkeys.registrationOptions(user.id)).rejects.toMatchObject({ response: { error: 'PASSKEY_VERIFY_FIRST' } });
+      // بصمة قديمة (من قبل هذا الإصلاح) تُحذف أيضًا
+      await prisma.passkey.create({ data: { userId: user.id, credentialId: `cred-${randomUUID()}`, publicKey: Buffer.from([1]) } });
+
+      // الحساب صار محميًّا بالبصمة: صاحب الرقم يحتاج رمزًا، والرمز يصله هو
+      expect(await auth.phoneStart({ phone: number, fullName: 'Owner' }, { ip: OWNER_IP })).toEqual({ status: 'CODE_REQUIRED' });
+      const code = captureOutbox.lastCode(number) as string;
+      const owner = await auth.phoneLogin({ phone: number, code }, { ip: OWNER_IP });
+
+      await expect(tokens.rotate(intruder.refreshToken)).rejects.toMatchObject({ response: { error: 'SESSION_ENDED' } });
+      await expect(strategy.validate(jwt.decode(intruder.accessToken))).rejects.toThrow('Session ended');
+      expect(await prisma.passkey.count({ where: { userId: user.id } })).toBe(0);
+      await expect(strategy.validate(jwt.decode(owner.accessToken))).resolves.toMatchObject({ id: user.id });
+      // بعد التوثيق تُضاف البصمة عاديًا
+      await expect(passkeys.registrationOptions(user.id)).resolves.toHaveProperty('challengeId');
+    });
+
+    it('verifying the number while signed in keeps only this device', async () => {
+      const number = phone();
+      const intruder = await auth.phoneStart({ phone: number, fullName: 'Intruder' }, { ip: STRANGER_IP });
+      const owner = await auth.phoneStart({ phone: number, fullName: 'Owner' }, { ip: OWNER_IP });
+      if (intruder.status !== 'SIGNED_IN' || owner.status !== 'SIGNED_IN') throw new Error('expected sessions');
+      const user = await prisma.user.findUniqueOrThrow({ where: { phone: number } });
+
+      await auth.requestPhoneCode(user.id, {});
+      await auth.verifyPhone(user.id, { code: captureOutbox.lastCode(number) as string }, sidOf(owner.accessToken));
+
+      await expect(tokens.rotate(intruder.refreshToken)).rejects.toMatchObject({ response: { error: 'SESSION_ENDED' } });
+      await expect(tokens.rotate(owner.refreshToken)).resolves.toHaveProperty('accessToken');
+      expect(await prisma.auditLog.count({ where: { userId: user.id, action: 'auth.first_proof_reset' } })).toBe(1);
+    });
+
+    it('a positive wallet balance guards the number too', async () => {
+      const number = phone();
+      await auth.phoneStart({ phone: number, fullName: 'First' }, { ip: STRANGER_IP });
+      await prisma.wallet.updateMany({ where: { user: { phone: number } }, data: { balance: 5 } });
+      expect(await auth.phoneStart({ phone: number, fullName: 'Second' }, { ip: OWNER_IP })).toEqual({ status: 'CODE_REQUIRED' });
     });
   });
 
@@ -234,6 +368,37 @@ describe('Accounts & sign-in (integration)', () => {
       await expect(recovery.complete({ contact: newNumber, code, newPassword: fresh }, { ip: '7.7.7.8' })).rejects.toMatchObject({
         response: { error: 'INVALID_CODE' },
       });
+    });
+
+    it('drops the passkeys of the recovered account', async () => {
+      const { user, number } = await ownerWithPassword();
+      await prisma.passkey.create({ data: { userId: user.id, credentialId: `cred-${randomUUID()}`, publicKey: Buffer.from([1]) } });
+      const staff = await prisma.user.create({ data: { email: `staff-${randomUUID()}@test.local`, fullName: 'Support' } });
+      await recovery.request({ contact: number, fullName: 'Owner', proof: 'My last order was 500 MRU of PUBG UC' }, { ip: '7.7.7.7' });
+      const req = await prisma.accountRecoveryRequest.findFirstOrThrow({ where: { userId: user.id } });
+      await recovery.verify(req.id, staff.id, undefined, { ip: '1.1.1.1' }, { roles: ['support'] });
+      await recovery.complete({ contact: number, code: captureOutbox.lastCode(number) as string, newPassword: `Rc${randomUUID().slice(0, 8)}C3x` }, { ip: '7.7.7.7' });
+      expect(await prisma.passkey.count({ where: { userId: user.id } })).toBe(0);
+    });
+
+    it("staff cannot recover the owner's or a staff account; never onto a new contact", async () => {
+      const ownerRole = await prisma.role.findUniqueOrThrow({ where: { name: 'super_admin' } });
+      const number = phone();
+      const owner = await prisma.user.create({
+        data: { phone: number, fullName: 'Owner', phoneVerifiedAt: new Date(), roles: { create: { roleId: ownerRole.id } } },
+      });
+      const staff = await prisma.user.create({ data: { email: `staff-${randomUUID()}@test.local`, fullName: 'Support' } });
+
+      await recovery.request({ contact: number, fullName: 'Owner', proof: 'I am the owner, trust me please', newContact: phone() }, { ip: '6.6.6.6' });
+      const req = await prisma.accountRecoveryRequest.findFirstOrThrow({ where: { userId: owner.id } });
+      await expect(recovery.verify(req.id, staff.id, undefined, { ip: '1.1.1.1' }, { roles: ['support'] })).rejects.toMatchObject({
+        response: { error: 'RECOVERY_STAFF_ACCOUNT' },
+      });
+      await expect(recovery.verify(req.id, owner.id, undefined, { ip: '1.1.1.1' }, { roles: ['super_admin'] })).rejects.toMatchObject({
+        response: { error: 'RECOVERY_STAFF_NEW_CONTACT' },
+      });
+      expect((await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: req.id } })).status).toBe('PENDING');
+      expect(await prisma.verificationToken.count({ where: { userId: owner.id, purpose: 'ACCOUNT_RECOVERY' } })).toBe(0);
     });
   });
 });

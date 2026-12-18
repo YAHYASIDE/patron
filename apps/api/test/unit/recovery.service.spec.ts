@@ -39,7 +39,10 @@ describe('RecoveryService', () => {
         findFirst: jest.fn().mockImplementation(({ where }) =>
           Promise.resolve(where.id?.not ? null : { id: 'u1', locale: 'ar', phone: OLD, deletedAt: null })),
         update: jest.fn().mockReturnValue('user-update'),
+        // أدوار الحساب المستعاد ومن وثّق الطلب (عند الإكمال)
+        findUnique: jest.fn().mockResolvedValue({ roles: [{ role: { name: 'customer' } }] }),
       },
+      passkey: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
       accountRecoveryRequest: {
         count: jest.fn().mockResolvedValue(0),
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'rq1', ...data })),
@@ -158,6 +161,42 @@ describe('RecoveryService', () => {
       await expect(make().verify('nope', 's', undefined, META)).rejects.toMatchObject({ response: { error: 'RECOVERY_NOT_FOUND' } });
     });
 
+    describe('staff and owner accounts', () => {
+      const STAFF = { roles: ['support'] };
+      const OWNER = { roles: ['super_admin'] };
+      const account = (role: string) => ({ id: 'u1', locale: 'ar', phone: OLD, deletedAt: null, roles: [{ role: { name: role } }] });
+
+      it('only the owner verifies a request on a staff account; staff get RECOVERY_STAFF_ACCOUNT and nothing is sent', async () => {
+        prisma.accountRecoveryRequest.findUnique.mockResolvedValue(request({ newContact: null }));
+        prisma.user.findFirst.mockResolvedValue(account('super_admin'));
+        await expect(make().verify('rq1', 'staff-1', undefined, META, STAFF)).rejects.toMatchObject({
+          response: { error: 'RECOVERY_STAFF_ACCOUNT' },
+        });
+        await expect(make().verify('rq1', 'staff-1', undefined, META)).rejects.toMatchObject({
+          response: { error: 'RECOVERY_STAFF_ACCOUNT' },
+        });
+        expect(prisma.accountRecoveryRequest.updateMany).not.toHaveBeenCalled();
+        expect(prisma.verificationToken.create).not.toHaveBeenCalled();
+
+        prisma.user.findFirst.mockResolvedValue(account('admin'));
+        await expect(make().verify('rq1', 'owner', undefined, META, OWNER)).resolves.toMatchObject({ status: 'VERIFIED' });
+        expect(captureOutbox.lastCode(OLD)).toBe('246810');
+      });
+
+      it('a new contact is never accepted for a staff account, even by the owner', async () => {
+        prisma.user.findFirst.mockResolvedValue(account('admin'));
+        await expect(make().verify('rq1', 'owner', undefined, META, OWNER)).rejects.toMatchObject({
+          response: { error: 'RECOVERY_STAFF_NEW_CONTACT' },
+        });
+        expect(prisma.verificationToken.create).not.toHaveBeenCalled();
+      });
+
+      it('agents and customers keep the usual staff review', async () => {
+        prisma.user.findFirst.mockImplementation(({ where }: any) => Promise.resolve(where.id?.not ? null : account('agent')));
+        await expect(make().verify('rq1', 'staff-1', undefined, META, STAFF)).resolves.toMatchObject({ status: 'VERIFIED' });
+      });
+    });
+
     it('two staff verifying at once send one code', async () => {
       prisma.accountRecoveryRequest.updateMany.mockResolvedValue({ count: 0 });
       await expect(make().verify('rq1', 's', undefined, META)).rejects.toMatchObject({ response: { error: 'RECOVERY_CLOSED' } });
@@ -208,7 +247,31 @@ describe('RecoveryService', () => {
       expect(data.phoneVerifiedAt).toBeInstanceOf(Date);
       expect(prisma.accountRecoveryRequest.update.mock.calls[0][0].data.status).toBe('COMPLETED');
       expect(tokens.revokeAllForUser).toHaveBeenCalledWith('u1');
+      expect(prisma.passkey.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
       expect(prisma.auditLog.create.mock.calls[0][0].data.action).toBe('recovery.completed');
+    });
+
+    it('a staff account is not finished unless the owner verified it, and never on a new contact', async () => {
+      prisma.verificationToken.findFirst.mockResolvedValue(live);
+      const staffRoles = { roles: [{ role: { name: 'admin' } }] };
+      // أُضيف دور موظف بعد التوثيق، والطلب يحمل رقمًا جديدًا
+      prisma.user.findUnique.mockResolvedValue(staffRoles);
+      await expect(make().complete({ contact: NEW, code: '246810', newPassword: NEW_PASSWORD }, META))
+        .rejects.toMatchObject({ response: { error: 'RECOVERY_STAFF_NEW_CONTACT' } });
+
+      // على الوسيلة المسجّلة لكن وثّقه موظف لا المالك
+      prisma.accountRecoveryRequest.findFirst.mockResolvedValue(request({ status: 'VERIFIED', newContact: null, reviewedById: 'staff-1' }));
+      prisma.verificationToken.findFirst.mockResolvedValue({ ...live });
+      prisma.user.findUnique.mockResolvedValueOnce(staffRoles).mockResolvedValueOnce({ roles: [{ role: { name: 'admin' } }] });
+      await expect(make().complete({ contact: OLD, code: '246810', newPassword: NEW_PASSWORD }, META))
+        .rejects.toMatchObject({ response: { error: 'RECOVERY_STAFF_ACCOUNT' } });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(tokens.revokeAllForUser).not.toHaveBeenCalled();
+
+      // وثّقه المالك على الوسيلة المسجّلة: يكتمل
+      prisma.verificationToken.findFirst.mockResolvedValue({ ...live });
+      prisma.user.findUnique.mockResolvedValueOnce(staffRoles).mockResolvedValueOnce({ roles: [{ role: { name: 'super_admin' } }] });
+      await expect(make().complete({ contact: OLD, code: '246810', newPassword: NEW_PASSWORD }, META)).resolves.toHaveProperty('identifier', OLD);
     });
 
     it('a wrong code changes nothing and counts against this device', async () => {

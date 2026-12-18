@@ -25,6 +25,8 @@ const challengeExpired = () =>
   new BadRequestException({ error: 'PASSKEY_CHALLENGE_EXPIRED', message: 'This fingerprint/face request expired; try again' });
 const passkeyRejected = () =>
   new UnauthorizedException({ error: 'PASSKEY_INVALID', message: 'This fingerprint/face sign-in was not accepted' });
+const verifyFirst = () =>
+  new ForbiddenException({ error: 'PASSKEY_VERIFY_FIRST', message: 'وثّق رقمك أولًا ثم أضف البصمة أو الوجه.' });
 
 /**
  * Sign in with the phone's fingerprint or face (WebAuthn passkeys).
@@ -70,8 +72,21 @@ export class PasskeysService {
 
   // ─────────────── Register (signed in) ───────────────
 
+  /**
+   * لا بصمة قبل إثبات ملكية الحساب (رقم أو بريد موثّق): وإلا أبقى من دخل أولًا على رقم
+   * غيره مدخلًا دائمًا إلى الحساب بعد أن يأتي صاحبه.
+   */
+  private async assertVerified(userId: string) {
+    const user = await this.prisma.user.findFirstOrThrow({
+      where: { id: userId, deletedAt: null },
+      select: { phoneVerifiedAt: true, emailVerifiedAt: true },
+    });
+    if (!user.phoneVerifiedAt && !user.emailVerifiedAt) throw verifyFirst();
+  }
+
   async registrationOptions(userId: string) {
     const rp = this.rp();
+    await this.assertVerified(userId);
     const user = await this.prisma.user.findFirstOrThrow({
       where: { id: userId, deletedAt: null },
       select: { id: true, email: true, phone: true, fullName: true, passkeys: { select: { credentialId: true, transports: true } } },
@@ -98,6 +113,7 @@ export class PasskeysService {
 
   async verifyRegistration(userId: string, body: { challengeId: string; response: Record<string, unknown>; deviceName?: string }, meta: RequestMeta) {
     const rp = this.rp();
+    await this.assertVerified(userId);
     const expectedChallenge = await this.takeChallenge(body.challengeId, 'register', userId);
 
     let verification;

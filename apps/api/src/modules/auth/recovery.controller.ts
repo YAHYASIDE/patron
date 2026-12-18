@@ -4,7 +4,7 @@ import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagg
 import { Request } from 'express';
 
 import { Public } from '../../common/decorators/public.decorator';
-import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AuthUser, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { RecoveryService } from './recovery.service';
 import { RecoveryCompleteDto, RecoveryListQuery, RecoveryRequestDto, RecoveryReviewDto } from './dto/auth.dto';
@@ -70,11 +70,11 @@ export class RecoveryAdminController {
   verify(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RecoveryReviewDto,
-    @CurrentUser('id') actorId: string,
+    @CurrentUser() actor: AuthUser,
     @Req() req: Request,
     @Ip() ip: string,
   ) {
-    return this.recovery.verify(id, actorId, dto.note, meta(req, ip));
+    return this.recovery.verify(id, actor.id, dto.note, meta(req, ip), actor);
   }
 
   @ApiOperation({ summary: 'Reject a recovery request (any code already sent stops working)' })

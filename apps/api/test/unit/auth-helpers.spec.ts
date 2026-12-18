@@ -76,11 +76,13 @@ describe('passkey and recovery controllers', () => {
     await pub.request({ contact: 'a@b.c', fullName: 'A', proof: 'p'.repeat(10) }, req, '9.9.9.9');
     await pub.complete({ contact: 'a@b.c', code: '123456', newPassword: NEW_PASSWORD }, req, '9.9.9.9');
     await admin.list({ status: 'PENDING' });
-    await admin.verify('rq', { note: 'ok' }, 'staff', req, '9.9.9.9');
+    const staff = { id: 'staff', email: null, roles: ['admin'], permissions: ['recovery.review'] };
+    await admin.verify('rq', { note: 'ok' }, staff, req, '9.9.9.9');
     await admin.reject('rq', {}, 'staff', req, '9.9.9.9');
     expect(svc.request).toHaveBeenCalledWith(expect.objectContaining({ contact: 'a@b.c' }), META);
     expect(svc.list).toHaveBeenCalledWith('PENDING');
-    expect(svc.verify).toHaveBeenCalledWith('rq', 'staff', 'ok', META);
+    // من يوثّق يُمرَّر بأدواره: حسابات الموظفين لا يوثّقها إلا المالك
+    expect(svc.verify).toHaveBeenCalledWith('rq', 'staff', 'ok', META, staff);
     expect(svc.reject).toHaveBeenCalledWith('rq', 'staff', undefined, META);
   });
 });

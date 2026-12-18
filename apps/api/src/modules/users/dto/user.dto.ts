@@ -29,12 +29,13 @@ export class CreateUserDto {
 /** Currencies a customer can keep on the account (the store's currency switch). */
 const PROFILE_CURRENCIES = ['USD', 'EUR', 'MRU', 'XOF', 'DZD'];
 
+/**
+ * تعديل الزبون لملفه. لا رقم ولا بريد هنا: تغيير وسيلة الدخول بلا إثبات كان يُبقي
+ * «موثّق» على رقم لم يُثبت؛ الرقم يُضاف ويوثَّق من /auth/phone/request-code فقط.
+ */
 export class UpdateUserDto {
   @ApiPropertyOptional({ minLength: 2, maxLength: 80 })
   @IsOptional() @CleanPersonName() @IsString() @Length(2, 80) fullName?: string;
-
-  @ApiPropertyOptional({ example: '+22212345678' })
-  @IsOptional() @IsString() @Matches(/^\+[1-9]\d{7,14}$/) phone?: string;
 
   @ApiPropertyOptional()
   @IsOptional() @IsString() avatarUrl?: string;
@@ -56,6 +57,9 @@ export class UpdateUserDto {
 }
 
 export class AdminUpdateUserDto extends UpdateUserDto {
+  @ApiPropertyOptional({ example: '+22212345678', description: 'Staff accounts: owner or roles.manage only' })
+  @IsOptional() @IsString() @Matches(/^\+[1-9]\d{7,14}$/) phone?: string;
+
   @ApiPropertyOptional({ description: 'Enable or disable the account' })
   @IsOptional() @IsBoolean() isActive?: boolean;
 

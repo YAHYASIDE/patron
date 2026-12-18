@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, RecoveryStatus, VerificationPurpose } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
@@ -11,12 +11,24 @@ import { TokenService } from './token.service';
 import { RequestMeta } from './auth.service';
 import { accountWhere, maskContact, parseIdentifier } from './identifier';
 import { RecoveryCompleteDto, RecoveryRequestDto } from './dto/auth.dto';
+import { isOwnerActor, isStaffAccount, roleNamesOf } from './account-roles';
 
 const OPEN: RecoveryStatus[] = [RecoveryStatus.PENDING, RecoveryStatus.VERIFIED];
 /** Open requests one contact may have in a day; more answer the same but store nothing. */
 const MAX_OPEN_PER_CONTACT = 3;
 
 const noticeKey = (id: string) => `recovery.new:${id}`;
+
+const ROLE_NAMES = { roles: { select: { role: { select: { name: true } } } } } as const;
+
+/**
+ * حسابات الموظفين والمالك (أي دور غير الزبون والمندوب) لا تُستعاد بمساعدة موظف:
+ * لا يوثّق الطلب إلا المالك، ولا تُقبل فيها وسيلة اتصال جديدة أبدًا.
+ */
+const staffRecoveryForbidden = () =>
+  new ForbiddenException({ error: 'RECOVERY_STAFF_ACCOUNT', message: 'هذا حساب موظف: لا يوثّق طلب استعادته إلا المالك.' });
+const staffNewContactForbidden = () =>
+  new ForbiddenException({ error: 'RECOVERY_STAFF_NEW_CONTACT', message: 'لا تُقبل وسيلة اتصال جديدة لحساب موظف؛ تُستعاد على وسيلته المسجّلة فقط.' });
 
 /**
  * Support-assisted account recovery for a customer who lost their number,
@@ -110,6 +122,8 @@ export class RecoveryService {
     }
     await this.guard.recordSuccess(dest.to, meta.ip);
     const userId = req.userId;
+    // حساب صار (أو كان) حساب موظف: يُرفض إلا إن وثّقه المالك وعلى وسيلته المسجّلة
+    await this.assertStaffRecoveryAllowed(userId, req.newContact, req.reviewedById);
 
     const now = new Date();
     // the code reached this contact: it becomes (or stays) the account's, verified
@@ -131,6 +145,8 @@ export class RecoveryService {
       throw e;
     }
     await this.tokens.revokeAllForUser(userId);
+    // البصمات تُحذف أيضًا: لا يبقى لمن استولى على الحساب مدخل بعد استعادته
+    await this.prisma.passkey.deleteMany({ where: { userId } });
     await this.prisma.auditLog.create({
       data: {
         userId, action: 'recovery.completed', entityType: 'AccountRecoveryRequest', entityId: req.id,
@@ -177,14 +193,20 @@ export class RecoveryService {
     });
   }
 
-  async verify(id: string, actorId: string, note: string | undefined, meta: RequestMeta) {
+  async verify(id: string, actorId: string, note: string | undefined, meta: RequestMeta, actor?: { roles?: string[] }) {
     const req = await this.prisma.accountRecoveryRequest.findUnique({ where: { id } });
     if (!req) throw new NotFoundException({ error: 'RECOVERY_NOT_FOUND', message: 'Request not found' });
     if (!OPEN.includes(req.status)) throw new ConflictException({ error: 'RECOVERY_CLOSED', message: 'This request is already closed' });
 
-    const user = req.userId ? await this.prisma.user.findFirst({ where: { id: req.userId, deletedAt: null } }) : null;
+    const user = req.userId
+      ? await this.prisma.user.findFirst({ where: { id: req.userId, deletedAt: null }, include: ROLE_NAMES })
+      : null;
     if (!user) {
       throw new ConflictException({ error: 'RECOVERY_NO_ACCOUNT', message: 'No account matches this request; reject it or ask the customer for the right contact' });
+    }
+    if (isStaffAccount(roleNamesOf(user.roles))) {
+      if (!isOwnerActor(actor)) throw staffRecoveryForbidden();
+      if (req.newContact) throw staffNewContactForbidden();
     }
     const dest = this.destinationOf(req) as Destination;
     if (!this.codes.canDeliverPrivately(dest)) {
@@ -261,6 +283,17 @@ export class RecoveryService {
     });
     await this.staff.resolve(noticeKey(id));
     return { status: RecoveryStatus.REJECTED };
+  }
+
+  /** يُعاد فحصه عند الإكمال: قد يكون الحساب نال دور موظف بعد التوثيق. */
+  private async assertStaffRecoveryAllowed(userId: string, newContact: string | null, reviewedById: string | null) {
+    const account = await this.prisma.user.findUnique({ where: { id: userId }, select: ROLE_NAMES });
+    if (!isStaffAccount(roleNamesOf(account?.roles))) return;
+    if (newContact) throw staffNewContactForbidden();
+    const reviewer = reviewedById
+      ? await this.prisma.user.findUnique({ where: { id: reviewedById }, select: ROLE_NAMES })
+      : null;
+    if (!isOwnerActor({ roles: roleNamesOf(reviewer?.roles) })) throw staffRecoveryForbidden();
   }
 
   private destinationOf(r: { contact: string; newContact: string | null }): Destination | null {

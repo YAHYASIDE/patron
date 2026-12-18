@@ -135,11 +135,64 @@ describe('Auth & permissions (e2e)', () => {
       .send({ refreshToken: login.body.refreshToken }).expect(200);
     expect(rotated.body.refreshToken).not.toBe(login.body.refreshToken);
 
-    // Replaying the original after the one-minute grace (two requests of the same
-    // device renewing together) must revoke the whole family.
+    // Replaying the original after the 30-second grace (a response lost on the
+    // way) must revoke the whole family.
     await prisma.refreshToken.updateMany({ where: { replacedBy: { not: null }, revokedAt: { not: null } }, data: { revokedAt: new Date(Date.now() - 5 * 60_000) } });
     await http().post('/auth/refresh').send({ refreshToken: login.body.refreshToken }).expect(401);
     await http().post('/auth/refresh').send({ refreshToken: rotated.body.refreshToken }).expect(401);
+  });
+
+  it('accepts one replay within the grace (lost response), and a second replay of the same token is theft', async () => {
+    const login = await http().post('/auth/login').send({ email, password }).expect(200);
+    const lost = await http().post('/auth/refresh').send({ refreshToken: login.body.refreshToken }).expect(200);
+    const retried = await http().post('/auth/refresh').send({ refreshToken: login.body.refreshToken }).expect(200);
+    await http().get('/auth/me').set('authorization', `Bearer ${retried.body.accessToken}`).expect(200);
+    // الرد الضائع لم يعد صالحًا، والإعادة الثانية تنهي كل الجلسات
+    await http().post('/auth/refresh').send({ refreshToken: login.body.refreshToken }).expect(401);
+    await http().post('/auth/refresh').send({ refreshToken: retried.body.refreshToken }).expect(401);
+    await http().post('/auth/refresh').send({ refreshToken: lost.body.refreshToken }).expect(401);
+  });
+
+  it('PATCH /users/me no longer takes a phone number (it is proven through /auth/phone only)', async () => {
+    const login = await http().post('/auth/login').send({ email, password }).expect(200);
+    const bearer = `Bearer ${login.body.accessToken}`;
+    await http().patch('/users/me').set('authorization', bearer).send({ phone: '+22233445566' }).expect(400);
+    await http().patch('/users/me').set('authorization', bearer).send({ fullName: 'Auth Test' }).expect(200);
+    const me = await http().get('/auth/me').set('authorization', bearer).expect(200);
+    expect(me.body.phone).toBeNull();
+  });
+
+  it("shows a staff account's relayed code to the owner only, never to staff with users.write", async () => {
+    const stamp = Date.now();
+    const perm = await prisma.permission.upsert({
+      where: { key: 'users.write' }, update: {}, create: { key: 'users.write', module: 'users' },
+    });
+    const supportRole = await prisma.role.create({
+      data: { name: `e2e-support-${stamp}`, permissions: { create: { permissionId: perm.id } } },
+    });
+    const ownerRole = await prisma.role.upsert({ where: { name: 'super_admin' }, update: {}, create: { name: 'super_admin', isSystem: true } });
+    const hash = await app.get(CryptoService).hashPassword(password);
+    const staffEmail = `support-${stamp}@test.local`;
+    const ownerEmail = `owner-${stamp}@test.local`;
+    await prisma.user.create({ data: { email: staffEmail, fullName: 'Support', passwordHash: hash, roles: { create: { roleId: supportRole.id } } } });
+    await prisma.user.create({ data: { email: ownerEmail, fullName: 'Owner', passwordHash: hash, roles: { create: { roleId: ownerRole.id } } } });
+    const staff = (await http().post('/auth/login').send({ email: staffEmail, password }).expect(200)).body.accessToken;
+    const owner = (await http().post('/auth/login').send({ email: ownerEmail, password }).expect(200)).body.accessToken;
+
+    // حساب موظف آخر برقم واتساب: من يقرأ رمزه يدخل إليه
+    const targetPhone = `+2227${String(stamp).slice(-7)}`;
+    const target = await prisma.user.create({
+      data: { phone: targetPhone, fullName: 'Target', phoneVerifiedAt: new Date(), roles: { create: { roleId: supportRole.id } } },
+    });
+    const start = await http().post('/auth/phone/start').send({ phone: targetPhone }).expect(200);
+    expect(start.body).toEqual({ status: 'CODE_REQUIRED' });
+
+    const seenByStaff = await http().get('/admin/verifications/pending').set('authorization', `Bearer ${staff}`).expect(200);
+    expect(seenByStaff.body.map((r: { user: { id: string } }) => r.user.id)).not.toContain(target.id);
+    const seenByOwner = await http().get('/admin/verifications/pending').set('authorization', `Bearer ${owner}`).expect(200);
+    const row = seenByOwner.body.find((r: { user: { id: string } }) => r.user.id === target.id);
+    expect(row).toMatchObject({ purpose: 'PHONE_LOGIN', code: expect.stringMatching(/^\d{6}$/) });
+    await http().post(`/admin/verifications/${row.id}/sent`).set('authorization', `Bearer ${staff}`).expect(404);
   });
 
   it('denies admin endpoints to a customer', async () => {

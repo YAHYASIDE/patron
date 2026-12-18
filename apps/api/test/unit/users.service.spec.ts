@@ -258,6 +258,29 @@ describe('UsersService', () => {
         });
       });
 
+      it('the number of a staff account changes only by the owner or roles.manage (it receives the sign-in codes)', async () => {
+        const support = { id: 'u2', phone: '+22222000001', roles: [{ roleId: 's', role: { name: 'support' } }] };
+        prisma.user.findFirst.mockResolvedValue(support);
+        await expect(service.adminUpdate('u2', { phone: '+22233000002' } as any, ACTOR, STAFF)).rejects.toMatchObject({
+          response: { error: 'STAFF_CONTACT_FORBIDDEN' },
+        });
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+
+        // الرقم نفسه ليس تغييرًا
+        tx.user.update.mockResolvedValue({ id: 'u2' });
+        await service.adminUpdate('u2', { phone: support.phone, fullName: 'S' } as any, ACTOR, STAFF);
+        await service.adminUpdate('u2', { phone: '+22233000002' } as any, ACTOR, OWNER);
+        await service.adminUpdate('u2', { phone: '+22233000002' } as any, ACTOR, { roles: ['admin'], permissions: ['roles.manage'] });
+        expect(tx.user.update).toHaveBeenCalledTimes(3);
+      });
+
+      it('staff with users.write still change the number of a customer or an agent', async () => {
+        prisma.user.findFirst.mockResolvedValue({ id: 'u3', phone: null, roles: [{ roleId: 'c', role: { name: 'customer' } }, { roleId: 'a', role: { name: 'agent' } }] });
+        tx.user.update.mockResolvedValue({ id: 'u3' });
+        await service.adminUpdate('u3', { phone: '+22233000003' } as any, ACTOR, STAFF);
+        expect(tx.user.update.mock.calls[0][0].data).toEqual({ phone: '+22233000003' });
+      });
+
       it('lets staff create a plain customer but not a staff account', async () => {
         prisma.role.findUniqueOrThrow.mockResolvedValue({ id: 'customer-role' });
         tx.user.create.mockResolvedValue({ id: 'n' });

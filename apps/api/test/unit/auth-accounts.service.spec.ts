@@ -51,6 +51,7 @@ describe('AuthService · accounts', () => {
         create: jest.fn().mockResolvedValue({}),
       },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
+      passkey: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
       verificationToken: {
         findFirst: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -208,7 +209,7 @@ describe('AuthService · accounts', () => {
       expect(await make(failing).forgotPassword({ identifier: PHONE })).toMatchObject({ channel: 'phone' });
     });
 
-    it('sets the password only after the code is proven, marks the number verified and ends every session', async () => {
+    it('sets the password only after the code is proven, marks the number verified, ends every session and drops the passkeys', async () => {
       const svc = make(new CaptureSmsSender());
       await svc.forgotPassword({ identifier: PHONE });
       const code = captureOutbox.lastCode(PHONE) as string;
@@ -221,6 +222,8 @@ describe('AuthService · accounts', () => {
       expect(data.passwordHash).toBe('$argon2id$new');
       expect(data.phoneVerifiedAt).toBeInstanceOf(Date);
       expect(tokens.revokeAllForUser).toHaveBeenCalledWith('u1');
+      // لا تبقى بصمة أضافها من استولى على الحساب
+      expect(prisma.passkey.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
     });
 
     it('a wrong code changes nothing and counts against this device', async () => {

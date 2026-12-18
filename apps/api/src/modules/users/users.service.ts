@@ -7,6 +7,7 @@ import { paginate } from '../../common/dto/pagination.dto';
 import { AdminUpdateUserDto, BlockUserDto, CreateUserDto, QueryUsersDto, UpdateUserDto } from './dto/user.dto';
 import { toAuditJson } from '../../common/audit/audit.service';
 import { readSegmentSettings, segmentsOf, segmentWhere } from '../admin-tools/customer-segments';
+import { isOwnerActor, isStaffAccount, roleNamesOf } from '../auth/account-roles';
 
 const PUBLIC_FIELDS = {
   id: true, email: true, phone: true, fullName: true, avatarUrl: true,
@@ -176,6 +177,13 @@ export class UsersService {
 
     const { roleIds, ...scalars } = dto;
     if (roleIds) await this.assertMayAssignRoles(roleIds, actorId, actor, id);
+    // رقم حساب موظف وسيلة دخوله: من يغيّره إلى رقمه يستلم رموز دخوله، فلا يغيّره إلا
+    // المالك أو من يملك roles.manage
+    const phoneChanges = scalars.phone !== undefined && scalars.phone !== before.phone;
+    if (phoneChanges && isStaffAccount(roleNamesOf(before.roles))
+      && !isOwnerActor(actor) && !actor?.permissions.includes('roles.manage')) {
+      throw new ForbiddenException({ error: 'STAFF_CONTACT_FORBIDDEN', message: 'لا يغيّر رقم حساب موظف إلا المالك أو من يملك صلاحية الأدوار.' });
+    }
 
     return this.prisma.$transaction(async (tx) => {
       if (roleIds) {

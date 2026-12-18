@@ -31,8 +31,11 @@ export interface SessionView {
   current: boolean;
 }
 
-/** مهلة تقبل فيها رمز تجديد استُبدل للتو (طلبات متزامنة من الجهاز نفسه). */
-const ROTATION_GRACE_MS = 60_000;
+/**
+ * مهلة تقبل فيها رمز تجديد استُبدل للتو: ضاع الرد في الطريق فبقي مع الجهاز الرمز القديم.
+ * تُقبل مرة واحدة فقط وما دام خلفه لم يُستعمل بعد (انظر `replayWithinGrace`).
+ */
+export const ROTATION_GRACE_MS = 30_000;
 
 @Injectable()
 export class TokenService {
@@ -101,9 +104,9 @@ export class TokenService {
       if (!stored.replacedBy) {
         throw new UnauthorizedException({ error: 'SESSION_ENDED', message: 'Session ended — sign in again' });
       }
-      // جُدِّد قبل لحظات: طلب آخر من الجهاز نفسه سبق هذا (شبكة بطيئة، تبويبان)، لا سرقة.
-      // يبقى في جلسته إن كانت حيّة، وإعادة الاستعمال بعد هذه المهلة تُنهي كل الجلسات كما كانت.
-      if (Date.now() - stored.revokedAt.getTime() < ROTATION_GRACE_MS) return this.reissueInSession(stored, meta);
+      // جُدِّد قبل لحظات (رد ضاع في الطريق، شبكة بطيئة): يُقبل مرة واحدة ضمن المهلة إن لم
+      // يُستعمل خلفه بعد. إعادة الاستعمال بعد المهلة أو للمرة الثانية تُنهي كل الجلسات.
+      if (Date.now() - stored.revokedAt.getTime() < ROTATION_GRACE_MS) return this.replayWithinGrace(stored, meta);
       return this.reuseDetected(stored.userId);
     }
 
@@ -123,24 +126,56 @@ export class TokenService {
       await tx.refreshToken.update({ where: { id: stored.id }, data: { replacedBy: issued.row.id } });
       return issued.pair;
     });
-    // a parallel request rotated it between our read and our update: both
-    // presented the live token at the same moment, so this is not a replay
-    return next ?? this.reissueInSession(stored, meta);
-  }
-
-  private async reissueInSession(
-    stored: { userId: string; sessionId: string | null; deviceInfo: string | null; ipAddress: string | null; user: { email: string | null } },
-    meta: SessionMeta,
-  ) {
-    if (!stored.sessionId || !(await this.isSessionLive(stored.sessionId))) {
+    if (next) return next;
+    // طلب موازٍ جدّده بين قراءتنا وتحديثنا: نعيد القراءة ونعامله كإعادة ضمن المهلة،
+    // فيبقى للجلسة خلف حيّ واحد فقط
+    const fresh = await this.prisma.refreshToken.findUnique({ where: { id: stored.id } });
+    if (!fresh?.revokedAt || !fresh.replacedBy) {
       throw new UnauthorizedException({ error: 'SESSION_ENDED', message: 'Session ended — sign in again' });
     }
-    return this.issue(stored.userId, stored.user.email, {
-      ip: meta.ip ?? stored.ipAddress ?? undefined,
-      deviceInfo: stored.deviceInfo ?? meta.deviceInfo,
-      userAgent: meta.userAgent,
-      sessionId: stored.sessionId,
+    return this.replayWithinGrace({ ...stored, replacedBy: fresh.replacedBy }, meta);
+  }
+
+  /**
+   * إعادة رمز استُبدل للتو. تُقبل فقط إن كان خلفه (`replacedBy`) لم يُستعمل ولم يُجدَّد بعد:
+   * يُلغى ذلك الخلف ويصدر رمز جديد هو الخلف الحيّ الوحيد في الجلسة نفسها، فلا تتفرّع
+   * سلاسل مستقلة من رمز مسروق. يُعلَّم الخلف الملغى بأنه بُدِّل بنفسه (`replacedBy` = معرّفه)،
+   * فمن يقدّمه لاحقًا (أو يعيد الرمز القديم مرة ثانية) يُكشف كإعادة استعمال وتُنهى كل الجلسات.
+   */
+  private async replayWithinGrace(
+    stored: {
+      id: string; userId: string; sessionId: string | null; replacedBy: string | null;
+      deviceInfo: string | null; ipAddress: string | null; user: { email: string | null };
+    },
+    meta: SessionMeta,
+  ): Promise<TokenPair> {
+    const successorId = stored.replacedBy as string;
+    const successor = await this.prisma.refreshToken.findUnique({
+      where: { id: successorId },
+      select: { id: true, revokedAt: true, replacedBy: true, sessionId: true },
     });
+    // خرج الجهاز (تسجيل خروج، إنهاء الجلسات): انتهت الجلسة، لا إنذار سرقة
+    if (!successor || (successor.revokedAt && !successor.replacedBy) || !stored.sessionId) {
+      throw new UnauthorizedException({ error: 'SESSION_ENDED', message: 'Session ended — sign in again' });
+    }
+    if (successor.revokedAt) return this.reuseDetected(stored.userId);
+
+    const pair = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.refreshToken.updateMany({
+        where: { id: successor.id, revokedAt: null },
+        data: { revokedAt: new Date(), replacedBy: successor.id },
+      });
+      if (count !== 1) return null;
+      const issued = await this.issueRow(stored.userId, stored.user.email, {
+        ip: meta.ip ?? stored.ipAddress ?? undefined,
+        deviceInfo: stored.deviceInfo ?? meta.deviceInfo,
+        userAgent: meta.userAgent,
+        sessionId: successor.sessionId ?? stored.sessionId ?? undefined,
+      }, tx);
+      return issued.pair;
+    });
+    // استُعمل الخلف في اللحظة نفسها: لم يعد خلفًا غير مستعمل
+    return pair ?? this.reuseDetected(stored.userId);
   }
 
   private async reuseDetected(userId: string): Promise<never> {
@@ -226,15 +261,6 @@ export class TokenService {
       data: { revokedAt: new Date() },
     });
     return { revoked: count };
-  }
-
-  /** Whether a session still has a live refresh token (checked on every authenticated request). */
-  async isSessionLive(sessionId: string) {
-    const live = await this.prisma.refreshToken.findFirst({
-      where: { sessionId, revokedAt: null },
-      select: { id: true },
-    });
-    return !!live;
   }
 
   private accessTtlSeconds(): number {

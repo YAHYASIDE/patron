@@ -17,6 +17,7 @@ import { applyReferral } from '../agents/referrals';
 import { CodesService, Destination, emailNotConfigured, invalidCode } from './codes.service';
 import { LoginGuardService } from './login-guard.service';
 import { accountWhere, parseIdentifier } from './identifier';
+import { isOwnerActor, plainAccountWhere, roleNamesOf } from './account-roles';
 import {
   ChangePasswordDto,
   ForgotPasswordDto,
@@ -209,12 +210,19 @@ export class AuthService {
    * already proves something (verified, has a password, or has orders) needs a
    * code (relayed by the owner over WhatsApp, or sent by the SMS provider), so
    * typing someone else's number never opens their account.
+   * الحساب «محميّ» (يلزمه رمز) إن كان: موثّقًا (رقمًا أو بريدًا)، أو له كلمة مرور، أو
+   * طلبات، أو بصمة، أو رصيد موجب في محفظة، أو أي دور غير الزبون (يشمل المندوب الذي
+   * أنشأه المالك برقم فقط).
    */
   async phoneStart(dto: PhoneStartDto, meta: RequestMeta): Promise<PhoneStartResult> {
     await this.guard.assertAllowed(dto.phone, meta.ip);
     const user = await this.prisma.user.findFirst({
       where: { phone: dto.phone, deletedAt: null },
-      include: { _count: { select: { orders: true } } },
+      include: {
+        _count: { select: { orders: true, passkeys: true } },
+        roles: { select: { role: { select: { name: true } } } },
+        wallets: { where: { balance: { gt: 0 } }, select: { id: true }, take: 1 },
+      },
     });
 
     if (!user) {
@@ -228,7 +236,10 @@ export class AuthService {
     if (user.isBlocked) throw blocked();
     if (!user.isActive) throw inactive();
 
-    const guarded = !!user.phoneVerifiedAt || !!user.passwordHash || user._count.orders > 0;
+    const guarded =
+      !!user.phoneVerifiedAt || !!user.emailVerifiedAt || !!user.passwordHash
+      || user._count.orders > 0 || user._count.passkeys > 0 || user.wallets.length > 0
+      || roleNamesOf(user.roles).some((name) => name !== 'customer');
     if (guarded) {
       // asking again within the cooldown keeps the code already on its way
       await this.codes.issue(user, VerificationPurpose.PHONE_LOGIN, { kind: 'phone', to: dto.phone }, { onCooldown: 'skip' });
@@ -260,8 +271,34 @@ export class AuthService {
       where: { id: user.id },
       data: { phoneVerifiedAt: user.phoneVerifiedAt ?? new Date(), lastLoginAt: new Date(), lastLoginIp: meta.ip },
     });
+    // أول إثبات للحساب: لا جلسة سابقة تبقى؛ جلسة هذا الدخول تُصدر بعد الإنهاء فتبقى وحدها
+    if (this.isFirstProof(user)) await this.resetOnFirstProof(user.id, undefined, meta);
     await this.auditAuth(user.id, 'auth.login_phone_code', meta);
     return this.tokens.issue(user.id, user.email, this.session(meta));
+  }
+
+  /** لم يُثبت أحدٌ قبل الآن ملكية هذا الحساب: لا رقم موثّق ولا بريد موثّق. */
+  private isFirstProof(user: Pick<User, 'phoneVerifiedAt' | 'emailVerifiedAt'>) {
+    return !user.phoneVerifiedAt && !user.emailVerifiedAt;
+  }
+
+  /**
+   * عند أول إثبات لملكية الحساب: من دخل قبله قد لا يكون صاحبه (دخل على رقم غيره قبل
+   * أن يأتي صاحبه)، فتُنهى كل جلساته الأخرى وتُحذف البصمات المضافة قبل هذا الإثبات.
+   * `keepSessionId`: جلسة من أثبت الآن (إن كان داخلًا) تبقى.
+   */
+  private async resetOnFirstProof(userId: string, keepSessionId: string | undefined, meta: RequestMeta | undefined) {
+    const at = new Date();
+    if (keepSessionId) await this.tokens.revokeOtherSessions(userId, keepSessionId);
+    else await this.tokens.revokeAllForUser(userId);
+    const { count } = await this.prisma.passkey.deleteMany({ where: { userId, createdAt: { lte: at } } });
+    await this.prisma.auditLog.create({
+      data: {
+        userId, action: 'auth.first_proof_reset', entityType: 'User', entityId: userId,
+        after: { passkeysRemoved: count, keptSession: !!keepSessionId },
+        ipAddress: meta?.ip, userAgent: meta?.userAgent,
+      },
+    });
   }
 
   /** The signed-in customer asks for a code to verify their number (added here if they had none). */
@@ -286,11 +323,13 @@ export class AuthService {
     return { status: 'SENT' as const, phone };
   }
 
-  async verifyPhone(userId: string, dto: VerifyCodeDto) {
+  async verifyPhone(userId: string, dto: VerifyCodeDto, currentSessionId?: string) {
     const user = await this.prisma.user.findFirstOrThrow({ where: { id: userId, deletedAt: null } });
     const dest: Destination | undefined = user.phone ? { kind: 'phone', to: user.phone } : undefined;
     await this.codes.consume(userId, VerificationPurpose.PHONE_VERIFY, dto.code, dest);
     await this.prisma.user.update({ where: { id: userId }, data: { phoneVerifiedAt: new Date() } });
+    // أول إثبات: تبقى جلسة من أثبت الرقم فقط
+    if (this.isFirstProof(user)) await this.resetOnFirstProof(userId, currentSessionId, undefined);
     await this.prisma.auditLog.create({
       data: { userId, action: 'auth.phone_verified', entityType: 'User', entityId: userId },
     });
@@ -329,10 +368,19 @@ export class AuthService {
 
   // ─────────────── Codes the owner relays over WhatsApp ───────────────
 
+  /**
+   * رموز حسابات الموظفين (أي دور غير الزبون والمندوب) لا يراها إلا المالك
+   * (super_admin)؛ من يقرأ رمز دخول أو استعادة حساب يستطيع الدخول إليه، فلا يُعرض رمز
+   * حساب المالك أو أي موظف لموظف آخر يملك users.write.
+   */
+  private relayVisibleTo(viewer: { roles?: string[] } | undefined) {
+    return isOwnerActor(viewer) ? { deletedAt: null } : { deletedAt: null, ...plainAccountWhere };
+  }
+
   /** Live codes waiting for the owner to send, oldest first, readable by them. */
-  async listRelayPending() {
+  async listRelayPending(viewer?: { roles?: string[] }) {
     const rows = await this.prisma.verificationToken.findMany({
-      where: { codeEnc: { not: null }, consumedAt: null, expiresAt: { gt: new Date() }, user: { deletedAt: null } },
+      where: { codeEnc: { not: null }, consumedAt: null, expiresAt: { gt: new Date() }, user: this.relayVisibleTo(viewer) },
       orderBy: { createdAt: 'asc' },
       select: {
         id: true, purpose: true, codeEnc: true, createdAt: true, expiresAt: true, sentAt: true,
@@ -342,9 +390,9 @@ export class AuthService {
     return rows.map(({ codeEnc, ...r }) => ({ ...r, code: this.crypto.decrypt(codeEnc as string) }));
   }
 
-  async markRelaySent(id: string, actorId: string) {
+  async markRelaySent(id: string, actorId: string, viewer?: { roles?: string[] }) {
     const { count } = await this.prisma.verificationToken.updateMany({
-      where: { id, codeEnc: { not: null }, consumedAt: null },
+      where: { id, codeEnc: { not: null }, consumedAt: null, user: this.relayVisibleTo(viewer) },
       data: { sentAt: new Date() },
     });
     if (count === 0) throw new NotFoundException('Code not found or already used');
@@ -485,6 +533,8 @@ export class AuthService {
       },
     });
     await this.tokens.revokeAllForUser(user.id);
+    // البصمات تُحذف مع إعادة التعيين: من سرق الحساب لا يبقى له مدخل بعدها
+    await this.prisma.passkey.deleteMany({ where: { userId: user.id } });
     await this.auditAuth(user.id, 'auth.password_reset', meta);
 
     return { message: 'Password reset — please sign in' };
