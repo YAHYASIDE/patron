@@ -12,7 +12,9 @@ import { BackupCheck, BackupShape, inspectShape } from './backup.service';
  *
  * ملف متجر كبير قد يبلغ عشرات الميغابايت، وJSON.parse له يحتاج أضعاف ذلك، والخادم 512MB. لذلك
  * يُقرأ الملف كمجرى (وفكّ التشفير والضغط كمجرى أيضًا) ويمرّ على محلّل JSON صغير يتأكد من صحة
- * البنية كلها ويحفظ فقط ما يحتاجه الفحص: الإصدار والوقت والأعداد المعلنة وعدد صفوف كل جدول.
+ * البنية كلها ويحفظ فقط ما يحتاجه الفحص: النوع والإصدار والوقت والأعداد المعلنة وعدد صفوف كل جدول.
+ * الملف نفسه يُفحص هكذا سواء كان النسخة الكاملة أو نسخة الإيصالات والصور (صور base64 طويلة تُتخطّى
+ * دون أن تُحفظ).
  */
 
 /** JSON غير صالح (أو مقطوع). */
@@ -24,6 +26,8 @@ export class BackupJsonError extends Error {
 }
 
 type Kind = 'object' | 'array' | 'string' | 'literal';
+/** قيم الرأس التي تُحفظ من جذر الملف. */
+type Header = 'kind' | 'version' | 'exportedAt';
 /** دور الحاوية في ملف النسخة: الجذر، كائن الجداول، جدول، أو كائن الأعداد. */
 type Role = 'root' | 'tables' | 'table' | 'counts' | null;
 
@@ -63,7 +67,10 @@ const MAX_COUNTS = 1024 * 1024;
 export const MAX_DEPTH = 256;
 /** أكثر عدد من الجداول يُقبل في `tables` (عندنا بضع عشرات)؛ ملف بملايين المفاتيح ليس من ملفاتنا. */
 export const MAX_TABLES = 1000;
-/** أكبر نص يُفحص بعد فكّ الضغط: يمنع ملفًا صغيرًا مضغوطًا من التضخّم بلا نهاية. */
+/**
+ * أكبر نص يُفحص بعد فكّ الضغط في الخادم: يمنع ملفًا صغيرًا مضغوطًا من التضخّم بلا نهاية. أداة
+ * الاستعادة (restore-runner) ترفعه لنسخة إيصالات كبيرة، فهي تعمل على ملف المالك نفسه.
+ */
 export const MAX_SCAN_BYTES = 1024 * 1024 * 1024;
 
 const skip = (re: RegExp, s: string, i: number) => {
@@ -83,14 +90,14 @@ export class BackupShapeScanner {
   /** 0 لا شيء، 1 بعد شرطة مائلة، 2..5 أرقام \u الباقية + 1. */
   private escape = 0;
   private capture: string | null = null;
-  private captureFor: 'key' | 'version' | 'exportedAt' | null = null;
+  private captureFor: 'key' | Header | null = null;
 
   private literal: string | null = null;
-  private literalFor: 'version' | 'exportedAt' | null = null;
+  private literalFor: Header | null = null;
 
   private counts: { parts: string[]; size: number; depth: number } | null = null;
 
-  private readonly shape: BackupShape = { version: undefined, exportedAt: undefined, counts: undefined, tables: null };
+  private readonly shape: BackupShape = { kind: undefined, version: undefined, exportedAt: undefined, counts: undefined, tables: null };
 
   feed(s: string) {
     let i = 0;
@@ -255,7 +262,7 @@ export class BackupShapeScanner {
       top.key = value;
       return;
     }
-    if (target === 'version' || target === 'exportedAt') this.shape[target] = value ?? '';
+    if (target && target !== 'key') this.shape[target] = value ?? '';
     this.afterValue();
   }
 
@@ -285,7 +292,7 @@ export class BackupShapeScanner {
       if (kind === 'object') role = 'root';
     } else if (top.role === 'root') {
       const key = top.key;
-      if (key === 'version' || key === 'exportedAt') {
+      if (key === 'version' || key === 'exportedAt' || key === 'kind') {
         if (kind === 'string') {
           this.capture = '';
           this.captureFor = key;
@@ -339,6 +346,10 @@ export class BackupShapeScanner {
 /** مجرى يُكتب إليه نص الملف (بايتات UTF-8) ويحلّله. */
 class ScannerSink extends Writable {
   readonly scanner = new BackupShapeScanner();
+
+  constructor(private readonly maxBytes: number) {
+    super();
+  }
   private readonly decoder = new StringDecoder('utf8');
   shape: BackupShape | null = null;
 
@@ -347,7 +358,7 @@ class ScannerSink extends Writable {
   _write(chunk: Buffer, _enc: BufferEncoding, done: (e?: Error | null) => void) {
     try {
       this.bytes += chunk.length;
-      if (this.bytes > MAX_SCAN_BYTES) throw new BackupJsonError('The file is too large to check');
+      if (this.bytes > this.maxBytes) throw new BackupJsonError('The file is too large to check');
       this.scanner.feed(this.decoder.write(chunk));
       done();
     } catch (e) {
@@ -372,9 +383,13 @@ const NOT_A_BACKUP = 'The file is neither a patron backup (JSON) nor an encrypte
  * يفتح ملف نسخة على القرص (JSON أو `.patronbak`) ويفحصه كما تفعل الاستعادة، كمجرى، دون كتابة
  * أي شيء. الأخطاء بالرموز نفسها التي يعرفها readBackupFile.
  */
-export async function scanBackupFile(path: string, secrets: DecryptSecrets = {}): Promise<{ encrypted: boolean; check: BackupCheck }> {
+export async function scanBackupFile(
+  path: string,
+  secrets: DecryptSecrets = {},
+  opts: { maxBytes?: number } = {},
+): Promise<{ encrypted: boolean; check: BackupCheck }> {
   const { encrypted, stages, damaged } = await openBackupFile(path, secrets);
-  const sink = new ScannerSink();
+  const sink = new ScannerSink(opts.maxBytes ?? MAX_SCAN_BYTES);
   try {
     await pipeline([...stages, sink]);
   } catch (e) {

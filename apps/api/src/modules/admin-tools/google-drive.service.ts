@@ -50,7 +50,8 @@ const REQUEST_TIMEOUT_MS = 20_000;
 /** مهلة رفع قطعة (حتى 8MB) أو ملف صغير كامل، على اتصال بطيء. */
 const UPLOAD_TIMEOUT_MS = 120_000;
 
-export type DriveFileKind = 'daily' | 'weekly' | 'manual';
+/** وسم الملف في Drive: النسخة الكاملة (daily…) أو نسخة الإيصالات والصور (uploads-…)، ولكلٍّ احتفاظه. */
+export type DriveFileKind = 'daily' | 'weekly' | 'manual' | 'uploads-daily' | 'uploads-weekly' | 'uploads-manual';
 
 export interface DriveFile {
   id: string;

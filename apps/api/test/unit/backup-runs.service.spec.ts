@@ -13,7 +13,13 @@ import {
 import { decryptBackup, encryptWithPassphrase, sha256Hex } from '../../src/modules/admin-tools/backup-crypto';
 import { BACKUP_TICK_JOB, BackupProcessor } from '../../src/modules/queues/processors/backup.processor';
 
-type Run = { id: string; trigger: string; status: string; startedAt: Date; [k: string]: unknown };
+type Run = { id: string; trigger: string; status: string; startedAt: Date; kind?: string; [k: string]: unknown };
+
+/** نسخة الإيصالات كما يكتبها التصدير الحقيقي: سطر لكل صف. */
+const UPLOADS_TEXT =
+  '{"kind":"patron-uploads","version":1,"exportedAt":"2026-10-20T08:15:30.000Z","counts":{"upload":1},"tables":{"upload":[\n' +
+  '{"id":"00000000-0000-4000-8000-000000000001","kind":"payment_proof","mime":"image/png","size":3,"isPublic":false,' +
+  '"userId":null,"paymentId":null,"createdAt":"2026-10-20T08:00:00.000Z","data":"AQID"}\n]}}\n';
 
 const FILE: BackupFile = {
   version: 3,
@@ -37,14 +43,19 @@ function setup(env: Record<string, string | undefined> = {}) {
         Object.assign(run, data);
         return Promise.resolve(run);
       }),
-      findMany: jest.fn(({ where, take }: { where?: { trigger: string; startedAt: { gte: Date } }; take?: number }) =>
+      findMany: jest.fn(({ where, take }: { where?: { kind: string; trigger: string; startedAt: { gte: Date } }; take?: number }) =>
         Promise.resolve(
           runs
-            .filter((r) => !where || (r.trigger === where.trigger && r.startedAt >= where.startedAt.gte))
+            .filter((r) => !where || ((r.kind ?? 'main') === where.kind && r.trigger === where.trigger && r.startedAt >= where.startedAt.gte))
             .slice(0, take ?? runs.length),
         )),
-      findFirst: jest.fn(({ where }: { where?: { status: string } } = {}) =>
-        Promise.resolve([...runs].reverse().find((r) => !where || r.status === where.status) ?? null)),
+      findFirst: jest.fn(({ where }: { where?: { status?: string; kind?: string } } = {}) =>
+        Promise.resolve(
+          [...runs].reverse().find((r) => !where || ((!where.status || r.status === where.status) && (!where.kind || (r.kind ?? 'main') === where.kind))) ?? null,
+        )),
+    },
+    upload: {
+      aggregate: jest.fn(() => Promise.resolve({ _count: { _all: 12 }, _sum: { size: 3_500_000 } as { size: number | null } })),
     },
     systemSetting: {
       findUnique: jest.fn(({ where }: { where: { key: string } }) =>
@@ -61,6 +72,10 @@ function setup(env: Record<string, string | undefined> = {}) {
       const text = JSON.stringify(FILE);
       await pipeline([Readable.from([text.slice(0, 20), text.slice(20)]), ...sinks]);
       return { version: FILE.version, exportedAt: FILE.exportedAt, counts: FILE.counts };
+    }),
+    exportUploadsTo: jest.fn(async (sinks: BackupSinks) => {
+      await pipeline([Readable.from([UPLOADS_TEXT.slice(0, 50), UPLOADS_TEXT.slice(50)]), ...sinks]);
+      return { version: 1, exportedAt: FILE.exportedAt, counts: { upload: 1 } };
     }),
   };
   // ما وصل إلى Drive، يُقرأ من الملف المؤقت ما دام موجودًا
@@ -119,7 +134,7 @@ describe('BackupRunsService', () => {
       expect(out.length).toBe(body.length);
       expect(s.runs).toHaveLength(1);
       expect(s.runs[0]).toMatchObject({
-        trigger: 'download', destination: 'download', encrypted: false, triggeredById: 'owner-1', status: 'SUCCEEDED',
+        trigger: 'download', destination: 'download', kind: 'main', encrypted: false, triggeredById: 'owner-1', status: 'SUCCEEDED',
         sizeBytes: body.length, sha256: sha256Hex(body), counts: FILE.counts,
       });
       expect(s.runs[0].finishedAt).toBeInstanceOf(Date);
@@ -227,7 +242,11 @@ describe('BackupRunsService', () => {
       const s = setup();
       await expect(s.service.schedule()).resolves.toEqual(DEFAULT_SCHEDULE);
       s.settings.set('backup.schedule', { daily: true, hourUtc: 23, weekday: 'x', keep: 3 });
-      await expect(s.service.schedule()).resolves.toEqual({ daily: true, weekly: false, hourUtc: 23, weekday: DEFAULT_SCHEDULE.weekday, keep: 3 });
+      await expect(s.service.schedule()).resolves.toEqual({
+        daily: true, weekly: false, hourUtc: 23, weekday: DEFAULT_SCHEDULE.weekday, keep: 3, keepUploads: DEFAULT_SCHEDULE.keepUploads,
+      });
+      s.settings.set('backup.schedule', { keepUploads: 2 });
+      await expect(s.service.schedule()).resolves.toMatchObject({ keep: DEFAULT_SCHEDULE.keep, keepUploads: 2 });
     });
 
     it('switching a copy on needs the key, Drive settings and a connection; switching off never does', async () => {
@@ -284,8 +303,37 @@ describe('BackupRunsService', () => {
       const s = setup();
       s.settings.set('backup.schedule', { daily: true, weekly: true, hourUtc: 2, weekday: 2, keep: 7 });
       s.runs.push(run('scheduled_daily', 'SUCCEEDED', '2026-10-19T02:05:00Z')); // yesterday's
-      await expect(s.service.tick(now)).resolves.toEqual({ ran: ['scheduled_weekly', 'scheduled_daily'] });
+      s.runs.push({ ...run('scheduled_daily', 'SUCCEEDED', '2026-10-19T02:05:00Z'), kind: 'uploads' });
+      await expect(s.service.tick(now)).resolves.toEqual({
+        ran: ['scheduled_weekly', 'scheduled_daily', 'uploads:scheduled_weekly', 'uploads:scheduled_daily'],
+      });
       await expect(s.service.tick(now)).resolves.toEqual({ ran: [] });
+      // كل نسخة بوسمها في Drive: الكاملة ثم الإيصالات
+      expect(s.drive.uploadFile.mock.calls.map((c) => c[2])).toEqual(['weekly', 'daily', 'uploads-weekly', 'uploads-daily']);
+    });
+
+    it('a failing receipts copy does not stop the full one, and each slot is tracked per kind', async () => {
+      const s = setup();
+      s.settings.set('backup.schedule', { daily: true, weekly: false, hourUtc: 2, weekday: 0, keep: 7 });
+      s.backups.exportUploadsTo.mockRejectedValue(new Error('uploads table unreadable'));
+      await expect(s.service.tick(now)).resolves.toEqual({ ran: ['scheduled_daily', 'uploads:scheduled_daily:failed'] });
+      // الكاملة نجحت فلا تُعاد؛ الإيصالات تُعاد في الدقائق التالية حتى حدّ المحاولات
+      await expect(s.service.tick(now)).resolves.toEqual({ ran: ['uploads:scheduled_daily:failed'] });
+      expect(s.runs.filter((r) => r.kind === 'main').map((r) => r.status)).toEqual(['SUCCEEDED']);
+      // تنبيه الإيصالات مستقل: لا تغلقه النسخة الكاملة الناجحة
+      expect(s.notices.notify).toHaveBeenCalledWith(expect.objectContaining({
+        dedupeKey: 'backup.uploads.failed', title: 'فشل نسخ الإيصالات والصور', data: expect.objectContaining({ kind: 'uploads' }),
+      }));
+      expect((s.notices.resolve.mock.calls as unknown as string[][]).map((c) => c[0])).toEqual(['backup.failed']);
+
+      // Drive لم يُربط (أو سُحب الإذن): كلتاهما تفشل وتُسجَّل، والمهمة لا تتوقف
+      const off = setup();
+      off.settings.set('backup.schedule', { daily: true, weekly: false, hourUtc: 2, weekday: 0, keep: 7 });
+      off.drive.assertConfigured.mockImplementation(() => {
+        throw new Error('Google Drive is not connected');
+      });
+      await expect(off.service.tick(now)).resolves.toEqual({ ran: ['scheduled_daily:failed', 'uploads:scheduled_daily:failed'] });
+      expect(off.runs.map((r) => [r.kind, r.status])).toEqual([['main', 'FAILED'], ['uploads', 'FAILED']]);
     });
 
     it('retries a failed slot a few times, not forever, and leaves a running one alone', async () => {
@@ -293,13 +341,14 @@ describe('BackupRunsService', () => {
       s.settings.set('backup.schedule', { daily: true, weekly: false, hourUtc: 2, weekday: 0, keep: 7 });
       s.drive.uploadFile.mockRejectedValue(new Error('Drive down'));
       for (let i = 0; i < MAX_TRIES_PER_SLOT; i++) {
-        await expect(s.service.tick(now)).resolves.toEqual({ ran: ['scheduled_daily:failed'] });
+        await expect(s.service.tick(now)).resolves.toEqual({ ran: ['scheduled_daily:failed', 'uploads:scheduled_daily:failed'] });
       }
       await expect(s.service.tick(now)).resolves.toEqual({ ran: [] });
 
       const busy = setup();
       busy.settings.set('backup.schedule', { daily: true, weekly: false, hourUtc: 2, weekday: 0, keep: 7 });
       busy.runs.push(run('scheduled_daily', 'RUNNING', '2026-10-20T08:00:00Z'));
+      busy.runs.push({ ...run('scheduled_daily', 'RUNNING', '2026-10-20T08:00:00Z'), kind: 'uploads' });
       await expect(busy.service.tick(now)).resolves.toEqual({ ran: [] });
       // cut off by a restart long ago: tried again
       busy.runs[0].startedAt = new Date('2026-10-20T02:01:00Z');
@@ -328,6 +377,64 @@ describe('BackupRunsService', () => {
       lastRun: { id: 'r2' },
       lastSuccessAt: new Date('2026-10-19T00:00:05Z'),
       lastDownloadAt: '2026-10-19T00:00:00.000Z',
+      uploads: { files: 12, bytes: 3_500_000, lastRun: null, lastSuccessAt: null, lastSizeBytes: null },
+    });
+
+    // سجل الإيصالات منفصل: لا يغيّر «آخر نسخة ناجحة» للنسخة الكاملة
+    s.runs.push({
+      id: 'r3', kind: 'uploads', trigger: 'download', status: 'SUCCEEDED', sizeBytes: 4_000_000,
+      startedAt: new Date('2026-10-20T03:00:00Z'), finishedAt: new Date('2026-10-20T03:01:00Z'),
+    });
+    s.prisma.upload.aggregate.mockResolvedValueOnce({ _count: { _all: 0 }, _sum: { size: null } });
+    expect(await s.service.overview()).toMatchObject({
+      lastRun: { id: 'r2' },
+      lastSuccessAt: new Date('2026-10-19T00:00:05Z'),
+      uploads: { files: 0, bytes: 0, lastRun: { id: 'r3' }, lastSuccessAt: new Date('2026-10-20T03:01:00Z'), lastSizeBytes: 4_000_000 },
+    });
+  });
+
+  describe('receipts and images backup', () => {
+    it('downloads it locked with the passphrase only, logged as its own kind', async () => {
+      const s = setup();
+      const passphrase = `test-${randomUUID()}`;
+      const out = await s.service.uploadsDownload(passphrase, 'owner-1');
+      const body = await buffer(out.body);
+
+      expect(out.filename).toBe('patron-uploads-2026-10-20T08-15-30.patronbak');
+      expect(body.toString('latin1')).not.toContain('payment_proof');
+      expect((await decryptBackup(body, { passphrase })).toString()).toBe(UPLOADS_TEXT);
+      expect(s.backups.exportTo).not.toHaveBeenCalled();
+      expect(s.runs[0]).toMatchObject({
+        kind: 'uploads', trigger: 'download', encrypted: true, status: 'SUCCEEDED', counts: { upload: 1 }, sizeBytes: body.length,
+      });
+      expect(s.audit.recordAsync).toHaveBeenCalledWith(expect.objectContaining({ action: 'backup.uploads.download.encrypted', entityId: 'run-1' }));
+      // وقت «آخر تنزيل» يخص النسخة الكاملة وحدها
+      expect(s.settings.has('backup.last_downloaded_at')).toBe(false);
+      expect(s.notices.resolve).toHaveBeenCalledWith('backup.uploads.failed');
+    });
+
+    it('goes to Drive under its own name and tag, trimmed by its own count', async () => {
+      const s = setup();
+      s.settings.set('backup.schedule', { ...DEFAULT_SCHEDULE, keep: 9, keepUploads: 2 });
+      await s.service.toDrive('scheduled_weekly', null, 'uploads');
+      const [name, , tag] = s.drive.uploadFile.mock.calls[0];
+      expect(name).toBe('patron-uploads-weekly-2026-10-20T08-15-30.patronbak');
+      expect(tag).toBe('uploads-weekly');
+      expect((await decryptBackup(s.uploads[0].bytes, { keyHex: s.key })).toString()).toBe(UPLOADS_TEXT);
+      expect(s.drive.prune).toHaveBeenCalledWith('uploads-weekly', 2);
+      expect(s.runs[0]).toMatchObject({ kind: 'uploads', trigger: 'scheduled_weekly', destination: 'google_drive', status: 'SUCCEEDED' });
+
+      await s.service.sendToDriveNow('owner-1', 'uploads');
+      expect(s.drive.uploadFile.mock.calls[1][2]).toBe('uploads-manual');
+      expect(s.audit.recordAsync).toHaveBeenCalledWith(expect.objectContaining({ action: 'backup.uploads.drive.run', actorId: 'owner-1' }));
+    });
+
+    it('checks a receipts file in the same dry run, and says which kind it is', async () => {
+      const s = setup();
+      await s.service.toDrive('manual_drive', null, 'uploads');
+      const res = await s.service.verify(await onDisk(s.uploads[0].bytes));
+      expect(res).toMatchObject({ ok: true, kind: 'uploads', encrypted: true, version: 1, counts: { upload: 1 }, totalRows: 1, problems: [] });
+      await expect(s.service.verify(await onDisk(Buffer.from(JSON.stringify(FILE))))).resolves.toMatchObject({ kind: 'main' });
     });
   });
 

@@ -3,6 +3,11 @@ import { Prisma } from '@prisma/client';
 import { Readable, Writable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { toAuditJson } from '../../common/audit/audit.service';
+import { DecryptSecrets } from './backup-crypto';
+import {
+  exportUploadsTo, inspectUploadsShape, restoreUploadsFile, UPLOADS_BACKUP_KIND, UploadsPaging, UploadsRestoreResult,
+} from './uploads-backup';
 
 /**
  * A full backup the shop can be rebuilt from, and the restore that does it.
@@ -20,12 +25,20 @@ import { PrismaService } from '../../common/prisma/prisma.service';
  * USDT orders with their history, agents with their payouts and commissions,
  * and the bank notifications the owner's phone read.
  *
+ * سجل العمليات (audit_logs) يُحفظ أيضًا منذ الإصدار 4: من فعل ماذا ومتى (موافقة على دفع، استرجاع،
+ * تعديل سعر…)، والقيم الحساسة فيه محجوبة أصلًا عند كتابته وتُحجب مرة أخرى عند التصدير.
+ *
+ * إيصالات الدفع والصور المرفوعة (جدول uploads) لها ملف ثانٍ خاص، «نسخة الإيصالات والصور»
+ * (uploads-backup.ts)، يُؤخذ بالجدول نفسه ويُشفَّر بالطريقة نفسها: الصور ثقيلة ولا تُحمَّل مع هذا
+ * الملف. معرّفاتها تبقى كما هي، فيعود رابط إثبات USDT (proofUploadId) وإيصال كل دفعة بعد استعادة
+ * الملفين.
+ *
  * Left out on purpose: password hashes, 2FA secrets, sessions, verification
- * codes and WebAuthn challenges, receipt images and other uploads, provider API
- * keys, notifications (customer and staff), the backup log itself, audit and
- * event logs, and settings whose name says they are secret. After a restore
- * staff set a new password (the restore sets the seeded owner's one) and
- * customers sign in with their WhatsApp number as before.
+ * codes and WebAuthn challenges, provider API keys, notifications (customer and
+ * staff), the backup log itself, the outbox and other event queues, and
+ * settings whose name says they are secret. After a restore staff set a new
+ * password (the restore sets the seeded owner's one) and customers sign in with
+ * their WhatsApp number as before.
  *
  * The markets and intelligence center travel too: countries with the payment
  * methods and product rules research found and the owner's decisions on them,
@@ -35,6 +48,9 @@ import { PrismaService } from '../../common/prisma/prisma.service';
  * stay empty), and so does a version-3 file from before the markets tables (the
  * countries the migration seeded stay as they are).
  *
+ * الإصدار 4 يضيف سجل العمليات (auditLog) ويُبقي proofUploadId في طلبات USDT (كان يُفرَّغ). ملفات
+ * الإصدارين 2 و3 تُستعاد كما كانت: سجل العمليات يبقى فارغًا، وروابط الإثبات فارغة.
+ *
  * الذاكرة (الخادم 512MB): التصدير لا يحمّل جدولًا كاملًا ولا يبني النسخة نصًا واحدًا. يُقرأ كل
  * جدول صفحات من EXPORT_PAGE_SIZE صف بالمفتاح الأساسي (keyset)، ويُكتب JSON قطعة قطعة إلى مجرى
  * (ملف مؤقت، ضغط وتشفير). كل ذلك داخل معاملة REPEATABLE READ واحدة: الأعداد المكتوبة في رأس
@@ -42,9 +58,9 @@ import { PrismaService } from '../../common/prisma/prisma.service';
  * (المفاتيح نفسها بالترتيب نفسه)؛ الذي تغيّر ترتيب الصفوف داخل الجدول: بالمفتاح الأساسي لا
  * بتاريخ الإنشاء، والاستعادة لا تعتمد عليه إلا في الأقسام (الأب قبل الفرع) فتُقرأ كاملة بترتيبها.
  */
-export const BACKUP_VERSION = 3;
+export const BACKUP_VERSION = 4;
 /** Every version this code can restore. */
-export const RESTORABLE_VERSIONS = [2, 3];
+export const RESTORABLE_VERSIONS = [2, 3, 4];
 
 /**
  * Settings that never leave the database: names that say they hold a secret,
@@ -61,6 +77,9 @@ const ROWS_PER_CHUNK = 100;
 const EXPORT_TIMEOUT_MS = 30 * 60_000;
 
 type Row = Record<string, unknown>;
+
+/** قيمة JSON من سجل العمليات بعد حجب الحقول السرية (null تبقى null). */
+const redacted = (v: unknown) => (v === null || v === undefined ? null : toAuditJson(v));
 
 /** One table: how to read it for the backup, and the columns it must not carry. */
 interface TableSpec {
@@ -115,6 +134,8 @@ const TABLES: TableSpec[] = [
   { model: 'productPrice' },
   { model: 'user', omit: ['passwordHash', 'twoFaSecretEnc'], deferred: ['referredByAgentId'] },
   { model: 'userRole', key: ['userId', 'roleId'] },
+  // سجل العمليات بعد المستخدمين (يشير إليهم). القيم الحساسة حُجبت عند كتابته؛ تُحجب مرة أخرى هنا احتياطًا
+  { model: 'auditLog', map: (row) => ({ ...row, before: redacted(row.before), after: redacted(row.after) }) },
   // the public half of a fingerprint/face sign-in; bytes and the counter travel as text
   {
     model: 'passkey',
@@ -146,8 +167,9 @@ const TABLES: TableSpec[] = [
   { model: 'agentPayout' },
   // after the order it is earned on and the payout that settled it
   { model: 'commission' },
-  // the payment proof is an upload, which the backup does not hold
-  { model: 'usdtOrder', clear: ['proofUploadId'] },
+  // إثبات الدفع صورة في نسخة الإيصالات والصور؛ المعرّف يبقى فيعود الرابط عند استعادة الملفين
+  // (ليس مفتاحًا أجنبيًا: بلا تلك النسخة يبقى الرابط بلا صورة، ولا تفشل الاستعادة)
+  { model: 'usdtOrder' },
   { model: 'usdtOrderEvent' },
   // evidence the owner's phone read from bank apps (ids of payments, no foreign keys)
   { model: 'bankNotification' },
@@ -238,6 +260,8 @@ function outgoing(spec: TableSpec, row: Row): Row {
 /** What a dry run found in a backup file: nothing is written. */
 export interface BackupCheck {
   ok: boolean;
+  /** النسخة الكاملة (main) أو نسخة الإيصالات والصور (uploads). */
+  kind: 'main' | 'uploads';
   version: number | null;
   exportedAt: string | null;
   /** Rows per table as found in the file. */
@@ -255,6 +279,8 @@ export const BACKUP_TABLES: readonly string[] = TABLES.map((t) => t.model);
  * كمجرى (backup-scan.ts) فلا يُحمَّل ملف كبير في الذاكرة.
  */
 export interface BackupShape {
+  /** نوع الملف كما يعلنه (نسخة الإيصالات تعلن "patron-uploads"؛ النسخة الكاملة لا تعلن شيئًا). */
+  kind?: unknown;
   version: unknown;
   exportedAt: unknown;
   /** كائن الأعداد الذي يعلنه الملف (undefined إن لم يكن كائنًا). */
@@ -265,7 +291,7 @@ export interface BackupShape {
 
 /** شكل ملف محمَّل في الذاكرة. */
 export function shapeOf(file: unknown): BackupShape {
-  const f = (file && typeof file === 'object' ? file : {}) as Partial<BackupFile>;
+  const f = (file && typeof file === 'object' ? file : {}) as Partial<BackupFile> & { kind?: unknown };
   const raw = f.tables && typeof f.tables === 'object' ? (f.tables as Record<string, unknown>) : null;
   const tables = raw
     ? new Map(Object.entries(raw).map(([name, rows]): [string, number | null] => [
@@ -274,7 +300,7 @@ export function shapeOf(file: unknown): BackupShape {
       ]))
     : null;
   const counts = f.counts && typeof f.counts === 'object' ? f.counts : undefined;
-  return { version: f.version, exportedAt: f.exportedAt, counts, tables };
+  return { kind: f.kind, version: f.version, exportedAt: f.exportedAt, counts, tables };
 }
 
 /**
@@ -288,7 +314,9 @@ export function inspectBackup(file: unknown): BackupCheck {
 
 /** الفحص نفسه من الشكل وحده (ملف قُرئ كمجرى). */
 export function inspectShape(shape: BackupShape): BackupCheck {
+  if (shape.kind === UPLOADS_BACKUP_KIND) return inspectUploadsShape(shape);
   const problems: string[] = [];
+  if (shape.kind !== undefined) problems.push(`Unknown kind of backup file (${String(shape.kind).slice(0, 40)})`);
   const version = typeof shape.version === 'number' ? shape.version : null;
   if (version === null || !RESTORABLE_VERSIONS.includes(version)) {
     problems.push(`Not a patron backup this version can restore (found version ${version ?? 'none'}, expected ${RESTORABLE_VERSIONS.join(' or ')})`);
@@ -320,6 +348,7 @@ export function inspectShape(shape: BackupShape): BackupCheck {
   if (tables && !(counts.currency > 0)) problems.push('The file holds no currencies: a real shop always has some');
   return {
     ok: problems.length === 0,
+    kind: 'main',
     version,
     exportedAt: typeof shape.exportedAt === 'string' ? shape.exportedAt : null,
     counts,
@@ -412,6 +441,16 @@ export class BackupService {
     yield '}}';
   }
 
+  /** نسخة الإيصالات والصور كمجرى (انظر uploads-backup.ts). `paging` للاختبارات فقط. */
+  exportUploadsTo(sinks: BackupSinks, paging?: UploadsPaging): Promise<BackupSummary> {
+    return exportUploadsTo(this.prisma, sinks, paging);
+  }
+
+  /** يستعيد ملف نسخة الإيصالات من القرص: يُدرج ما لا يوجد معرّفه فقط، ولا يكتب فوق شيء. */
+  restoreUploads(path: string, secrets?: DecryptSecrets, opts?: { allowPlain?: boolean }): Promise<UploadsRestoreResult> {
+    return restoreUploadsFile(this.prisma, path, secrets, opts);
+  }
+
   /** صفحات جدول بالمفتاح الأساسي (keyset): كل صفحة تبدأ بعد آخر صف في سابقتها. */
   private async *pages(db: Record<string, Delegate>, spec: TableSpec): AsyncGenerator<Row[]> {
     const key = spec.key ?? ['id'];
@@ -433,6 +472,9 @@ export class BackupService {
    * Returns the rows written per table.
    */
   async restore(file: BackupFile, opts: { ownerEmail?: string; ownerPasswordHash?: string } = {}) {
+    if ((file as { kind?: unknown } | null)?.kind === UPLOADS_BACKUP_KIND) {
+      throw new BadRequestException('This is the receipts and images backup: restore the full backup first, then this file');
+    }
     if (!file || !RESTORABLE_VERSIONS.includes(file.version) || typeof file.tables !== 'object' || !file.tables) {
       throw new BadRequestException(`Not a patron backup this version can restore (expected version ${RESTORABLE_VERSIONS.join(' or ')})`);
     }

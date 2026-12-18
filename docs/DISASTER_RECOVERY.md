@@ -16,12 +16,42 @@ saved player IDs and price alerts, the catalogue with prices, banners, coupons,
 settings, the code stock — unsold and delivered — as the AES-256-GCM ciphertext
 stored in the database, and the Platform V2 tables: passkeys (public keys
 only), account-recovery requests, USDT orders and their history, agents, their
-payouts and commissions, and bank notifications.
+payouts and commissions, bank notifications, and (since format version 4) the
+audit log (`audit_logs`: who approved, refunded or changed what, and when; its
+secret fields are redacted when written and again on export).
+
+Receipt images, USDT payment proofs and uploaded logos (the `uploads` table)
+travel in a second file, the **receipts and images backup**
+(`patron-uploads-<time>.patronbak`, see below).
 
 It holds no password hash, session, 2FA secret, WebAuthn challenge, sensitive
-input, provider key, notification (customer or staff), log, backup log,
-uploaded image or USDT payment proof, no setting whose name says it is secret,
-and not this deployment's Google Drive connection (`backup.gdrive.*`).
+input, provider key, notification (customer or staff), event queue, backup log,
+no setting whose name says it is secret, and not this deployment's Google Drive
+connection (`backup.gdrive.*`).
+
+### نسخة الإيصالات والصور (ملف ثانٍ)
+
+- ما فيها: كل صفوف جدول `uploads` بصورها (إيصالات التحويل، إثباتات USDT، الشعارات)، بمعرّفاتها
+  نفسها، فيعود كل إيصال إلى دفعته (`uploads.paymentId`) وكل إثبات إلى طلبه (`usdt_orders.proofUploadId`،
+  الذي صار يُحفظ في النسخة الكاملة منذ الإصدار 4).
+- الصيغة: JSON صالح مكتوب صفًا في كل سطر (`{"kind":"patron-uploads","version":1,…}`)، يمرّ بالضغط
+  والتشفير نفسيهما (`.patronbak`). التنزيل من اللوحة مشفّر دائمًا بعبارة المرور
+  (`POST /admin/backup/uploads/encrypted`)؛ النسخ إلى Drive بمفتاح `BACKUP_ENCRYPTION_KEY`.
+- الجدول نفسه: كل نسخة يومية أو أسبوعية تأخذ النسخة الكاملة ثم نسخة الإيصالات، كلٌّ بسجلها وتنبيه فشلها
+  (`backup.failed` و`backup.uploads.failed`)؛ فشل إحداهما لا يوقف الأخرى. الإرسال اليدوي:
+  `POST /admin/backup/gdrive/run?kind=uploads`. الاحتفاظ مستقل: `keepUploads` (افتراضيًا 3 من كل نوع).
+- الذاكرة: تُقرأ أعمدة الصفوف 500 في الصفحة، والصور في دفعات لا تتجاوز 4MB، وتُكتب قطعًا من base64؛
+  الاستعادة تفكّ base64 قطعةً قطعة دون أن تبني السطر كاملًا نصًّا، وتُدرج دفعات لا تتجاوز 4MB. القياس في
+  `apps/api/test/integration/backup-uploads-memory.spec.ts`: 36 صورة من 4MB (ملف نحو 145MB) في عملية
+  ذاكرتها 128MB، بحدود مكتوبة لكل مرحلة (الذاكرة الحيّة بعد جمع المهملات: التشفير والفحص ≤ 24MB،
+  الاستعادة ≤ 40MB؛ والذروة ≤ 80MB).
+- شروط الاستعادة (ما لا يحقّقها يُرفض ويُعدّ «مرفوضًا» في الملخص ولا يُدرج): الملف مشفّر (`.patronbak`)
+  حصرًا؛ النوع من القائمة المسموحة (`payment_proof`، `usdt_proof`، `logo`، `banner`)؛ الحجم المسجّل
+  يساوي طول البيانات ولا يتجاوز 4MB؛ البيانات صورة حقيقية بتوقيعها (JPEG أو PNG أو WebP) ونوعها يطابق
+  `mime` المسجّل. الإيصالات والإثباتات تُستعاد خاصة دائمًا (`isPublic=false`) مهما كان في الملف.
+- الاستعادة: `node dist/restore-runner.js patron-uploads-….patronbak` **بعد** النسخة الكاملة (أو على
+  متجر قائم). يفحص الملف كاملًا أولًا، ثم يُدرج الصور التي لا يوجد معرّفها فقط، ولا يكتب فوق أي صورة
+  موجودة؛ إعادته بلا ضرر. `--check` يفحصها ويعدّ صورها دون قاعدة بيانات.
 
 ### Three ways to keep a copy
 
@@ -150,8 +180,9 @@ back, and checks that wallet balances still equal the ledger. Roles and
 permissions come from the backup; any the migrations add that an older backup
 does not know (such as `backup.manage`) are kept with their grants. Customers
 sign in with their WhatsApp number as before; other staff reset their
-password; passkeys keep working. Receipt images and uploaded logos do not come
-back (re-upload logos in Payment methods). After a restore on a new
+password; passkeys keep working. Receipt images, USDT proofs and logos come
+back from the receipts and images backup: run the runner a second time with
+that file (it only adds images whose id is missing). After a restore on a new
 deployment, connect Google Drive again: the connection is not in the backup.
 
 `test/integration/backup-restore.spec.ts` builds a shop (with agents, USDT

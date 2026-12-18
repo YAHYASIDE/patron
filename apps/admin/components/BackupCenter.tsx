@@ -7,9 +7,9 @@ import { dateTime, num } from '@/lib/format';
 import ExportButton from '@/components/ExportButton';
 import Notice from '@/components/Notice';
 import {
-  BackupOverview, BackupRun, BackupSchedule, bytes, disconnectDrive, downloadEncrypted, driveConsentUrl, MIN_PASSPHRASE,
-  OVERVIEW_PATH, passphraseStrength, RUN_STATUS, RUNS_PATH, saveSchedule, sendToDriveNow, TABLE_LABEL, TRIGGER_LABEL,
-  verifyBackup, VerifyResult, WEEKDAYS,
+  BackupKind, BackupOverview, BackupRun, BackupSchedule, bytes, disconnectDrive, downloadEncrypted, downloadUploadsEncrypted,
+  driveConsentUrl, KIND_LABEL, MIN_PASSPHRASE, OVERVIEW_PATH, passphraseStrength, RUN_STATUS, RUNS_PATH, saveSchedule,
+  sendToDriveNow, TABLE_LABEL, TRIGGER_LABEL, verifyBackup, VerifyResult, WEEKDAYS,
 } from '@/lib/backup';
 
 type Msg = { tone: 'ok' | 'bad' | 'warn'; text: string } | null;
@@ -75,10 +75,11 @@ export default function BackupCenter() {
           إلى خطة مدفوعة.
         </div>
         <p className="text-sm text-muted">
-          النسخة ملف واحد يُعاد منه بناء المتجر: الزبائن وأرصدة محافظهم بكل حركاتها، والطلبات والمدفوعات والاسترجاعات،
-          والمنتجات والأسعار والقسائم، والمندوبون وعمولاتهم، وطلبات USDT، ومخزون الأكواد مشفّرًا كما هو محفوظ. لا تحتوي
-          كلمات المرور ولا الصور المرفوعة. الأكواد لا تُفتح إلا بمفتاح التشفير (ENCRYPTION_KEY) الذي أنشأته عند النشر:
-          احفظه في مكان آمن منفصل.
+          النسخة الكاملة ملف يُعاد منه بناء المتجر: الزبائن وأرصدة محافظهم بكل حركاتها، والطلبات والمدفوعات
+          والاسترجاعات، والمنتجات والأسعار والقسائم، والمندوبون وعمولاتهم، وطلبات USDT، وسجل العمليات (من فعل ماذا
+          ومتى)، ومخزون الأكواد مشفّرًا كما هو محفوظ. صور إيصالات الدفع وبقية الصور المرفوعة في ملف ثانٍ:
+          «نسخة الإيصالات والصور». لا تحتوي أيٌّ منهما كلمات المرور. الأكواد لا تُفتح إلا بمفتاح التشفير
+          (ENCRYPTION_KEY) الذي أنشأته عند النشر: احفظه في مكان آمن منفصل.
         </p>
         <p className="text-sm font-semibold">
           {overview.loading && !o
@@ -93,7 +94,7 @@ export default function BackupCenter() {
         {returned && <Notice text={returned.text} tone={returned.tone} />}
       </div>
 
-      <Downloads onDone={refresh} />
+      <Downloads o={o} onDone={refresh} />
       {o && <Drive o={o} onChange={refresh} />}
       {o && <Schedule o={o} onSaved={refresh} />}
       <History runs={runs.data} loading={runs.loading} error={runs.error} onReload={runs.reload} />
@@ -114,33 +115,38 @@ function Block({ title, children, hint }: { title: string; hint?: string; childr
   );
 }
 
-/** Plain download (as before) and the passphrase-locked one. */
-function Downloads({ onDone }: { onDone: () => void }) {
+/** Plain download (as before), the passphrase-locked one, and the receipts and images copy. */
+function Downloads({ o, onDone }: { o: BackupOverview | null; onDone: () => void }) {
   const [pass, setPass] = useState('');
   const [confirm, setConfirm] = useState('');
   const [show, setShow] = useState(false);
   const [ack, setAck] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'' | BackupKind>('');
   const [msg, setMsg] = useState<Msg>(null);
   const strength = passphraseStrength(pass);
   const mismatch = confirm.length > 0 && confirm !== pass;
   const ready = [...pass].length >= MIN_PASSPHRASE && confirm === pass && ack && !busy;
 
-  async function run() {
-    setBusy(true);
+  async function run(kind: BackupKind) {
+    setBusy(kind);
     setMsg(null);
     try {
-      await downloadEncrypted(pass);
-      setMsg({ tone: 'ok', text: 'تم تنزيل النسخة المشفّرة. احفظ عبارة المرور في مكان آمن غير مكان الملف.' });
-      setPass('');
-      setConfirm('');
-      setAck(false);
+      if (kind === 'uploads') await downloadUploadsEncrypted(pass);
+      else await downloadEncrypted(pass);
+      setMsg({
+        tone: 'ok',
+        text:
+          kind === 'uploads'
+            ? 'تم تنزيل نسخة الإيصالات والصور مشفّرة. احفظها مع النسخة الكاملة، وعبارة المرور في مكان آمن غير مكان الملفين.'
+            : 'تم تنزيل النسخة المشفّرة. احفظ عبارة المرور في مكان آمن غير مكان الملف.',
+      });
+      // العبارة تبقى في الحقل لتنزيل النسخة الأخرى بها أيضًا
       onDone();
     } catch (e) {
       setMsg({ tone: 'bad', text: errText(e, 'تعذّر التنزيل.') });
       onDone();
     } finally {
-      setBusy(false);
+      setBusy('');
     }
   }
 
@@ -204,13 +210,18 @@ function Downloads({ onDone }: { onDone: () => void }) {
           </span>
         </label>
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-          <button type="button" onClick={run} disabled={!ready} className={primaryBtn}>
+          <button type="button" onClick={() => run('main')} disabled={!ready} className={primaryBtn}>
             <LockIcon />
-            {busy ? 'جارٍ التشفير والتنزيل…' : 'تنزيل نسخة مشفّرة'}
+            {busy === 'main' ? 'جارٍ التشفير والتنزيل…' : 'تنزيل نسخة مشفّرة'}
+          </button>
+          <button type="button" onClick={() => run('uploads')} disabled={!ready} className={ghostBtn}>
+            <LockIcon />
+            {busy === 'uploads' ? 'جارٍ تجهيز الإيصالات والصور…' : 'تنزيل نسخة الإيصالات والصور'}
           </button>
         </div>
         {msg && <Notice text={msg.text} tone={msg.tone} />}
       </div>
+      <UploadsInfo o={o} />
       <div className="flex flex-col gap-1">
         <p className="text-xs text-muted">أو نسخة غير مشفّرة (JSON): احفظها في مكان لا يصل إليه غيرك.</p>
         <div>
@@ -226,9 +237,44 @@ function Downloads({ onDone }: { onDone: () => void }) {
   );
 }
 
+/** ما هي «نسخة الإيصالات والصور»، وكم حجمها الآن، ومتى أُخذت آخر مرة. */
+function UploadsInfo({ o }: { o: BackupOverview | null }) {
+  const u = o?.uploads;
+  return (
+    <div className="flex flex-col gap-1.5 rounded-xl border border-teal/30 bg-teal/5 px-3.5 py-3 text-sm leading-relaxed">
+      <p className="font-bold">نسخة الإيصالات والصور</p>
+      <p className="text-xs text-muted">
+        ملف ثانٍ بجانب النسخة الكاملة، فيه صور إيصالات الدفع التي رفعها الزبائن، وإثباتات دفع USDT، وشعارات وسائل
+        الدفع، كما هي بايتًا ببايت ومرتبطة بدفعاتها. تُنزَّل مشفّرة دائمًا بعبارة المرور أعلاه، وتُرسل إلى Google Drive
+        مع كل نسخة تلقائية. عند الاسترجاع تُستعاد النسخة الكاملة أولًا ثم هذه، ولا تُكتب فوق أي صورة موجودة.
+      </p>
+      {u ? (
+        <p className="text-xs font-semibold">
+          في المتجر الآن: {num(u.files)} صورة، نحو <span dir="ltr">{bytes(u.bytes)}</span>
+          {u.lastSuccessAt ? (
+            <>
+              {' '}· آخر نسخة: {dateTime(u.lastSuccessAt)}
+              {u.lastSizeBytes !== null && (
+                <>
+                  {' '}(<span dir="ltr">{bytes(u.lastSizeBytes)}</span>)
+                </>
+              )}
+            </>
+          ) : (
+            ' · لم تُؤخذ لها نسخة بعد.'
+          )}
+        </p>
+      ) : null}
+      {u?.lastRun?.status === 'FAILED' && (
+        <p className="break-words text-xs font-bold text-bad">فشلت آخر محاولة: {u.lastRun.error ?? 'خطأ غير معروف'}</p>
+      )}
+    </div>
+  );
+}
+
 /** Google Drive: what is missing on the server, connect/disconnect, send a copy now. */
 function Drive({ o, onChange }: { o: BackupOverview; onChange: () => void }) {
-  const [busy, setBusy] = useState<'' | 'connect' | 'disconnect' | 'run'>('');
+  const [busy, setBusy] = useState<'' | 'connect' | 'disconnect' | 'run' | 'runUploads'>('');
   const [msg, setMsg] = useState<Msg>(null);
   const { drive, backupKey } = o;
 
@@ -258,14 +304,15 @@ function Drive({ o, onChange }: { o: BackupOverview; onChange: () => void }) {
     }
   }
 
-  async function runNow() {
-    setBusy('run');
+  async function runNow(kind: BackupKind) {
+    setBusy(kind === 'uploads' ? 'runUploads' : 'run');
     setMsg(null);
     try {
-      const r = await sendToDriveNow();
+      const r = await sendToDriveNow(kind);
+      const what = kind === 'uploads' ? 'نسخة الإيصالات والصور' : 'نسخة مشفّرة';
       setMsg({
         tone: 'ok',
-        text: `أُرسلت نسخة مشفّرة إلى Drive (${bytes(r.run.sizeBytes)})${r.trashed ? `، ونُقلت ${num(r.trashed)} نسخة قديمة إلى سلة المهملات` : ''}.`,
+        text: `أُرسلت ${what} إلى Drive (${bytes(r.run.sizeBytes)})${r.trashed ? `، ونُقلت ${num(r.trashed)} نسخة قديمة إلى سلة المهملات` : ''}.`,
       });
     } catch (e) {
       setMsg({ tone: 'bad', text: errText(e, 'تعذّر الإرسال.') });
@@ -306,8 +353,11 @@ function Drive({ o, onChange }: { o: BackupOverview; onChange: () => void }) {
             {drive.account?.connectedAt && <p className="text-xs text-muted">منذ {dateTime(drive.account.connectedAt)}</p>}
           </div>
           <div className="flex flex-col gap-2 sm:flex-row">
-            <button type="button" onClick={runNow} disabled={!!busy || !backupKey.configured} className={primaryBtn}>
+            <button type="button" onClick={() => runNow('main')} disabled={!!busy || !backupKey.configured} className={primaryBtn}>
               {busy === 'run' ? 'جارٍ الإرسال…' : 'إرسال نسخة الآن'}
+            </button>
+            <button type="button" onClick={() => runNow('uploads')} disabled={!!busy || !backupKey.configured} className={ghostBtn}>
+              {busy === 'runUploads' ? 'جارٍ إرسال الإيصالات…' : 'إرسال الإيصالات والصور الآن'}
             </button>
             <button type="button" onClick={disconnect} disabled={!!busy} className={ghostBtn + ' text-bad'}>
               {busy === 'disconnect' ? 'جارٍ…' : 'فصل'}
@@ -377,7 +427,7 @@ function Schedule({ o, onSaved }: { o: BackupOverview; onSaved: () => void }) {
   return (
     <Block
       title="النسخ التلقائي"
-      hint="الساعة بتوقيت غرينتش (UTC)، وهو نفس توقيت موريتانيا. إن كان الخادم نائمًا في تلك الساعة تُؤخذ النسخة عند استيقاظه."
+      hint="الساعة بتوقيت غرينتش (UTC)، وهو نفس توقيت موريتانيا. إن كان الخادم نائمًا في تلك الساعة تُؤخذ النسخة عند استيقاظه. كل نسخة تلقائية تأخذ ملفين: النسخة الكاملة ثم نسخة الإيصالات والصور، وفشل إحداهما لا يوقف الأخرى."
     >
       {!canEnable && (
         <p className="text-xs font-semibold text-muted">
@@ -388,7 +438,7 @@ function Schedule({ o, onSaved }: { o: BackupOverview; onSaved: () => void }) {
         <Switch label="نسخة يومية" on={s.daily} onChange={(v) => edit({ daily: v })} disabled={!canEnable && !s.daily} />
         <Switch label="نسخة أسبوعية" on={s.weekly} onChange={(v) => edit({ weekly: v })} disabled={!canEnable && !s.weekly} />
       </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <label className="flex flex-col gap-1 text-xs font-semibold text-muted">
           الساعة (UTC)
           <select value={s.hourUtc} onChange={(e) => edit({ hourUtc: Number(e.target.value) })} className={inputCls} dir="ltr">
@@ -422,9 +472,23 @@ function Schedule({ o, onSaved }: { o: BackupOverview; onSaved: () => void }) {
             dir="ltr"
           />
         </label>
+        <label className="col-span-2 flex flex-col gap-1 text-xs font-semibold text-muted sm:col-span-1">
+          نسخ الإيصالات المحفوظة من كل نوع
+          <input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={60}
+            value={s.keepUploads ?? 3}
+            onChange={(e) => edit({ keepUploads: Math.min(60, Math.max(1, Math.round(Number(e.target.value) || 1))) })}
+            className={inputCls}
+            dir="ltr"
+          />
+        </label>
       </div>
       <p className="text-xs text-muted">
-        النسخ الأقدم من آخر {num(s.keep)} نسخ تُنقل إلى سلة مهملات Drive (تبقى قابلة للاسترجاع 30 يومًا). لا يُلمس أي ملف آخر في
+        النسخ الأقدم من آخر {num(s.keep)} نسخ (وآخر {num(s.keepUploads ?? 3)} من نسخ الإيصالات والصور، فهي أثقل وكل واحدة
+        تحمل كل الإيصالات حتى لحظتها) تُنقل إلى سلة مهملات Drive (تبقى قابلة للاسترجاع 30 يومًا). لا يُلمس أي ملف آخر في
         حسابك.
       </p>
       {(o.nextRuns.daily || o.nextRuns.weekly) && (
@@ -449,6 +513,7 @@ function Chip({ run }: { run: BackupRun }) {
 }
 
 const where = (r: BackupRun) => (r.destination === 'google_drive' ? 'Google Drive' : 'تنزيل');
+const kindOf = (r: BackupRun) => KIND_LABEL[r.kind ?? 'main'] ?? r.kind ?? '';
 
 /** Every attempt: newest first. */
 function History({
@@ -456,7 +521,7 @@ function History({
 }: { runs: BackupRun[] | null; loading: boolean; error: string | null; onReload: () => void }) {
   const rows = runs ?? [];
   return (
-    <Block title="سجل النسخ" hint="كل محاولة نسخ، ناجحة أو فاشلة. عند الفشل يصلك تنبيه عاجل في الإشعارات.">
+    <Block title="سجل النسخ" hint="كل محاولة نسخ، الكاملة ونسخة الإيصالات والصور، ناجحة أو فاشلة. عند الفشل يصلك تنبيه عاجل في الإشعارات.">
       <div className="flex justify-end">
         <button type="button" onClick={onReload} className="text-xs font-bold text-teal">
           تحديث
@@ -472,7 +537,7 @@ function History({
           <div key={r.id} className="flex flex-col gap-1.5 rounded-xl border hairline p-3 text-sm">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold">
-                {TRIGGER_LABEL[r.trigger] ?? r.trigger} · {where(r)}
+                {kindOf(r)} · {TRIGGER_LABEL[r.trigger] ?? r.trigger} · {where(r)}
               </span>
               <Chip run={r} />
             </div>
@@ -493,7 +558,7 @@ function History({
           <table className="w-full text-sm">
             <thead>
               <tr className="surface-2 text-muted">
-                {['التاريخ', 'النوع', 'الوجهة', 'مشفّرة', 'الحجم', 'الحالة', 'SHA-256'].map((h) => (
+                {['التاريخ', 'النسخة', 'النوع', 'الوجهة', 'مشفّرة', 'الحجم', 'الحالة', 'SHA-256'].map((h) => (
                   <th key={h} className="px-4 py-2.5 text-start text-xs font-semibold">
                     {h}
                   </th>
@@ -504,6 +569,7 @@ function History({
               {rows.map((r) => (
                 <tr key={r.id} className="border-t hairline align-top">
                   <td className="whitespace-nowrap px-4 py-2.5">{dateTime(r.startedAt)}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5">{kindOf(r)}</td>
                   <td className="px-4 py-2.5">{TRIGGER_LABEL[r.trigger] ?? r.trigger}</td>
                   <td className="px-4 py-2.5">{where(r)}</td>
                   <td className="px-4 py-2.5">{r.encrypted ? 'نعم' : 'لا'}</td>
@@ -555,7 +621,7 @@ function Verify() {
   return (
     <Block
       title="فحص ملف نسخة احتياطية"
-      hint="يفتح الملف كما يفعل الاسترجاع (يفك التشفير ويقرأ الجداول ويعدّ الصفوف) دون أن يكتب شيئًا في قاعدة البيانات."
+      hint="يفتح الملف كما يفعل الاسترجاع (يفك التشفير ويقرأ الجداول ويعدّ الصفوف) دون أن يكتب شيئًا في قاعدة البيانات. يقبل النسخة الكاملة ونسخة الإيصالات والصور (حتى 200MB؛ الأكبر تُفحص بأداة الاسترجاع على جهازك)."
     >
       <div className="flex flex-col gap-3 rounded-xl border hairline p-3 sm:p-4">
         <input
@@ -592,9 +658,11 @@ function Verify() {
             <Notice
               tone={result.ok ? 'ok' : 'bad'}
               text={
-                result.ok
-                  ? `الملف سليم ويمكن الاسترجاع منه: الإصدار ${result.version}، أُخذ في ${dateTime(result.exportedAt)}، ${num(result.totalRows)} صفًا${result.encrypted ? '، مشفّر' : ''}.`
-                  : 'الملف لا يصلح للاسترجاع:'
+                !result.ok
+                  ? 'الملف لا يصلح للاسترجاع:'
+                  : result.kind === 'uploads'
+                    ? `نسخة إيصالات وصور سليمة: أُخذت في ${dateTime(result.exportedAt)}، فيها ${num(result.totalRows)} صورة${result.encrypted ? '، مشفّرة' : ''}. تُستعاد بعد النسخة الكاملة.`
+                    : `الملف سليم ويمكن الاسترجاع منه: الإصدار ${result.version}، أُخذ في ${dateTime(result.exportedAt)}، ${num(result.totalRows)} صفًا${result.encrypted ? '، مشفّر' : ''}.`
               }
             />
             {!result.ok && (

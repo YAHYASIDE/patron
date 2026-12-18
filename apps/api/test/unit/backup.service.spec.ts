@@ -122,7 +122,7 @@ describe('BackupService', () => {
     const busy = fakePrisma({}, { orders: 1, users: 0 });
     const file = { version: BACKUP_VERSION, exportedAt: '', counts: {}, tables: {} } as BackupFile;
     await expect(new BackupService(busy.prisma as never).restore(file)).rejects.toThrow('empty database');
-    await expect(new BackupService(fakePrisma().prisma as never).restore({ version: 1 } as never)).rejects.toThrow('version 2 or 3');
+    await expect(new BackupService(fakePrisma().prisma as never).restore({ version: 1 } as never)).rejects.toThrow('version 2 or 3 or 4');
   });
 
   it('carries passkeys as text and brings their bytes and counter back', async () => {
@@ -219,6 +219,45 @@ describe('BackupService', () => {
     expect(deleted).not.toContain('marketCountry');
   });
 
+  it('holds the audit log after the users it names, with secrets hidden again, and keeps USDT proof links', async () => {
+    const order = BACKUP_TABLES;
+    expect(order.indexOf('user')).toBeLessThan(order.indexOf('auditLog'));
+    expect(BACKUP_VERSION).toBe(4);
+    const { prisma } = fakePrisma({
+      auditLog: [
+        { id: 'l1', userId: 'u1', action: 'payment.approve', entityType: 'Payment', entityId: 'p1', before: null, after: { status: 'CAPTURED' } },
+        // صف قديم كُتب مباشرة دون حجب: لا يخرج منه سرّ
+        { id: 'l2', userId: null, action: 'user.update', entityType: 'User', before: { passwordHash: '$argon2id$x', name: 'A' }, after: null },
+      ],
+      usdtOrder: [{ id: 'q1', proofUploadId: '00000000-0000-4000-8000-000000000001' }],
+    });
+    const file = JSON.parse(JSON.stringify(await new BackupService(prisma as never).export())) as BackupFile;
+    expect(file.tables.auditLog).toEqual([
+      { id: 'l1', userId: 'u1', action: 'payment.approve', entityType: 'Payment', entityId: 'p1', before: null, after: { status: 'CAPTURED' } },
+      { id: 'l2', userId: null, action: 'user.update', entityType: 'User', before: { passwordHash: '[REDACTED]', name: 'A' }, after: null },
+    ]);
+    expect(file.tables.usdtOrder[0].proofUploadId).toBe('00000000-0000-4000-8000-000000000001');
+
+    const target = fakePrisma();
+    const written = await new BackupService(target.prisma as never).restore(file);
+    expect(written).toMatchObject({ auditLog: 2, usdtOrder: 1 });
+    expect((target.created.auditLog[0] as { before: unknown }).before).toBe(Prisma.DbNull);
+    expect((target.created.usdtOrder[0] as { proofUploadId: unknown }).proofUploadId).toBe('00000000-0000-4000-8000-000000000001');
+  });
+
+  it('still restores a version-3 file (no audit log)', async () => {
+    const { prisma } = fakePrisma();
+    const written = await new BackupService(prisma as never).restore({
+      version: 3, exportedAt: '2026-12-01T00:00:00.000Z', counts: { user: 1 }, tables: { user: [{ id: 'u1' }], usdtOrder: [{ id: 'q1', proofUploadId: null }] },
+    });
+    expect(written).toMatchObject({ user: 1, usdtOrder: 1, auditLog: 0 });
+  });
+
+  it('will not take the receipts file for a full backup', async () => {
+    const file = { kind: 'patron-uploads', version: 1, exportedAt: '', counts: { upload: 0 }, tables: { upload: [] } };
+    await expect(new BackupService(fakePrisma().prisma as never).restore(file as never)).rejects.toThrow('restore the full backup first');
+  });
+
   it('still restores a version-2 file (no V2 tables)', async () => {
     const { prisma } = fakePrisma();
     const written = await new BackupService(prisma as never).restore({
@@ -298,7 +337,7 @@ describe('inspectBackup', () => {
 
   it('counts the rows per table of a sound file', () => {
     const check = inspectBackup(good());
-    expect(check).toMatchObject({ ok: true, version: BACKUP_VERSION, exportedAt: '2026-10-20T00:00:00.000Z', totalRows: 3, problems: [] });
+    expect(check).toMatchObject({ ok: true, kind: 'main', version: BACKUP_VERSION, exportedAt: '2026-10-20T00:00:00.000Z', totalRows: 3, problems: [] });
     expect(check.counts).toMatchObject({ currency: 1, user: 2, order: 0 });
   });
 
@@ -315,10 +354,33 @@ describe('inspectBackup', () => {
       'Unknown table mystery',
     ]);
     expect(inspectBackup({ version: 9, tables: {} }).problems).toEqual([
-      'Not a patron backup this version can restore (found version 9, expected 2 or 3)',
+      'Not a patron backup this version can restore (found version 9, expected 2 or 3 or 4)',
       'The file holds no currencies: a real shop always has some',
     ]);
-    expect(inspectBackup(null)).toMatchObject({ ok: false, version: null, exportedAt: null });
+    expect(inspectBackup(null)).toMatchObject({ ok: false, kind: 'main', version: null, exportedAt: null });
+    expect(inspectBackup({ ...good(), kind: 'something-else' }).problems).toEqual(['Unknown kind of backup file (something-else)']);
     expect(inspectBackup(null).problems).toContain('The file has no tables');
+  });
+});
+
+describe('inspectBackup on a receipts file', () => {
+  const file = (rows: unknown, extra: Record<string, unknown> = {}) => ({
+    kind: 'patron-uploads', version: 1, exportedAt: '2026-12-18T00:00:00.000Z', counts: { upload: 2 }, tables: { upload: rows }, ...extra,
+  });
+
+  it('counts the images of a sound file', () => {
+    expect(inspectBackup(file([{ id: 'a' }, { id: 'b' }]))).toEqual({
+      ok: true, kind: 'uploads', version: 1, exportedAt: '2026-12-18T00:00:00.000Z', counts: { upload: 2 }, totalRows: 2, problems: [],
+    });
+  });
+
+  it('names what is wrong', () => {
+    expect(inspectBackup(file([{ id: 'a' }])).problems).toEqual(['Table upload announces 2 rows but holds 1']);
+    expect(inspectBackup(file('x')).problems).toEqual(['Table upload is not a list of rows']);
+    expect(inspectBackup(file([], { version: 7, counts: {}, tables: { upload: [], user: [] } })).problems).toEqual([
+      'Not a receipts backup this version can restore (found version 7, expected 1)',
+      'Unknown table user',
+    ]);
+    expect(inspectBackup({ kind: 'patron-uploads' })).toMatchObject({ ok: false, kind: 'uploads', version: null, problems: expect.arrayContaining(['The file has no tables']) });
   });
 });

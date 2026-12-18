@@ -106,6 +106,21 @@ describe('scanBackupFile', () => {
     await expect(scanBackupFile(locked)).rejects.toMatchObject({ code: 'PASSPHRASE_REQUIRED' });
   });
 
+  it('checks a receipts file the same way, its long images skipped, and honours a size limit', async () => {
+    const image = randomBytes(200_000).toString('base64');
+    const text =
+      '{"kind":"patron-uploads","version":1,"exportedAt":"2026-12-18T00:00:00.000Z","counts":{"upload":2},"tables":{"upload":[\n' +
+      `{"id":"a","data":"${image}"}\n,{"id":"b","data":"${image}"}\n]}}\n`;
+    const path = join(dir, 'uploads.json');
+    await writeFile(path, text);
+    await expect(scanBackupFile(path)).resolves.toEqual({
+      encrypted: false,
+      check: { ok: true, kind: 'uploads', version: 1, exportedAt: '2026-12-18T00:00:00.000Z', counts: { upload: 2 }, totalRows: 2, problems: [] },
+    });
+    expect(scan(text, 4096).kind).toBe('patron-uploads');
+    await expect(scanBackupFile(path, {}, { maxBytes: 1000 })).rejects.toMatchObject({ code: 'NOT_A_BACKUP' });
+  });
+
   it('hashes a file as a stream', async () => {
     const path = join(dir, 'h');
     const bytes = randomBytes(300_000);

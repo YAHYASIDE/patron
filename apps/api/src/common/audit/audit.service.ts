@@ -13,6 +13,23 @@ export interface AuditEntry {
   after?: unknown;
 }
 
+/** مفاتيح سرية أيًّا كانت قيمتها: تجزئات كلمات المرور والرموز، وكل ما يُخزَّن مشفّرًا (*Enc). */
+const SENSITIVE = /passwordHash|Enc$|twoFaSecret|tokenHash|codeHash/i;
+/**
+ * أسماء تحمل سرًّا إن كانت قيمتها نصًا أو قائمة أو كائنًا: بالاسم الكامل فقط (أي حالة أحرف)، أو في آخر
+ * اسم مركّب (newPassword، clientSecret، accessToken). أسماء تشبهها ولا تحمل سرًّا تبقى كما هي:
+ * couponCode وcountryCode وcodeId وorderNumber وtokenCount، والأعداد والقيم المنطقية (codes: 3).
+ */
+const SECRET_NAME = /^(password|passwords|code|codes|token|tokens|apikey|api_key|secret|secrets|otp)$/i;
+const SECRET_SUFFIX = /[a-z0-9_](Password|Secret|Token|Otp)$/;
+
+function isSensitive(key: string, value: unknown): boolean {
+  if (SENSITIVE.test(key)) return true;
+  if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean')
+    return false;
+  return SECRET_NAME.test(key) || SECRET_SUFFIX.test(key);
+}
+
 /**
  * Normalise an arbitrary value into something Prisma will accept for a `Json?`
  * column, redacting secrets on the way through.
@@ -28,15 +45,13 @@ export interface AuditEntry {
 export function toAuditJson(value: unknown): Prisma.InputJsonValue | typeof Prisma.JsonNull {
   if (value === undefined || value === null) return Prisma.JsonNull;
 
-  const SENSITIVE = /passwordHash|Enc$|twoFaSecret|tokenHash|codeHash/i;
-
   const walk = (input: unknown): unknown => {
     if (Array.isArray(input)) return input.map(walk);
     if (input && typeof input === 'object') {
       return Object.fromEntries(
         Object.entries(input as Record<string, unknown>).map(([k, v]) => [
           k,
-          SENSITIVE.test(k) ? '[REDACTED]' : walk(v),
+          isSensitive(k, v) ? '[REDACTED]' : walk(v),
         ]),
       );
     }

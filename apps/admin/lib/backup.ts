@@ -10,11 +10,15 @@ const BASE = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') ?? 'http://loca
 
 export type BackupStatus = 'RUNNING' | 'SUCCEEDED' | 'FAILED';
 export type BackupTrigger = 'download' | 'scheduled_daily' | 'scheduled_weekly' | 'manual_drive';
+/** النسخة الكاملة، أو نسخة الإيصالات والصور (ملف ثانٍ فيه صور الدفعات المرفوعة). */
+export type BackupKind = 'main' | 'uploads';
 
 export type BackupRun = {
   id: string;
   trigger: BackupTrigger | string;
   destination: 'download' | 'google_drive' | string;
+  /** غائب في سجلات خادم أقدم: النسخة الكاملة. */
+  kind?: BackupKind | string;
   status: BackupStatus;
   encrypted: boolean;
   sizeBytes: number | null;
@@ -26,7 +30,7 @@ export type BackupRun = {
   finishedAt: string | null;
 };
 
-export type BackupSchedule = { daily: boolean; weekly: boolean; hourUtc: number; weekday: number; keep: number };
+export type BackupSchedule = { daily: boolean; weekly: boolean; hourUtc: number; weekday: number; keep: number; keepUploads?: number };
 
 export type BackupOverview = {
   backupKey: { configured: boolean; problem: 'missing' | 'invalid' | null };
@@ -41,10 +45,19 @@ export type BackupOverview = {
   lastRun: BackupRun | null;
   lastSuccessAt: string | null;
   lastDownloadAt: string | null;
+  /** الإيصالات والصور: ما في القاعدة الآن وآخر نسخة لها (غائب في خادم أقدم). */
+  uploads?: {
+    files: number;
+    bytes: number;
+    lastRun: BackupRun | null;
+    lastSuccessAt: string | null;
+    lastSizeBytes: number | null;
+  };
 };
 
 export type VerifyResult = {
   ok: boolean;
+  kind?: BackupKind;
   encrypted: boolean;
   version: number | null;
   exportedAt: string | null;
@@ -153,6 +166,13 @@ export async function downloadEncrypted(passphrase: string): Promise<void> {
   save(await res.blob(), named ? named[1] : `patron-backup-${new Date().toISOString().slice(0, 10)}.patronbak`);
 }
 
+/** نسخة الإيصالات والصور مقفلة بعبارة المرور نفسها، تُحفظ `.patronbak` (لا تُنزَّل غير مشفّرة). */
+export async function downloadUploadsEncrypted(passphrase: string): Promise<void> {
+  const res = await send('POST', '/admin/backup/uploads/encrypted', { passphrase });
+  const named = /filename="?([^";]+)"?/i.exec(res.headers.get('content-disposition') ?? '');
+  save(await res.blob(), named ? named[1] : `patron-uploads-${new Date().toISOString().slice(0, 10)}.patronbak`);
+}
+
 /** Check a file (JSON or .patronbak) the way a restore would; the server writes nothing. */
 export function verifyBackup(file: File, passphrase?: string): Promise<VerifyResult> {
   const form = new FormData();
@@ -168,7 +188,8 @@ export async function driveConsentUrl(returnTo: string): Promise<string> {
 }
 
 export const disconnectDrive = () => json<{ connected: false }>('POST', '/admin/backup/gdrive/disconnect');
-export const sendToDriveNow = () => json<{ run: BackupRun; trashed: number }>('POST', '/admin/backup/gdrive/run');
+export const sendToDriveNow = (kind: BackupKind = 'main') =>
+  json<{ run: BackupRun; trashed: number }>('POST', `/admin/backup/gdrive/run${kind === 'uploads' ? '?kind=uploads' : ''}`);
 export const saveSchedule = (patch: Partial<BackupSchedule>) => json<BackupSchedule>('PUT', '/admin/backup/schedule', patch);
 
 /** A rough strength hint for a passphrase (length counts most). */
@@ -197,6 +218,11 @@ export const TRIGGER_LABEL: Record<string, string> = {
   manual_drive: 'إرسال يدوي',
 };
 
+export const KIND_LABEL: Record<string, string> = {
+  main: 'النسخة الكاملة',
+  uploads: 'الإيصالات والصور',
+};
+
 export const RUN_STATUS: Record<BackupStatus, { label: string; cls: string }> = {
   SUCCEEDED: { label: 'نجحت', cls: 'bg-ok/12 text-ok' },
   FAILED: { label: 'فشلت', cls: 'bg-bad/12 text-bad' },
@@ -219,4 +245,6 @@ export const TABLE_LABEL: Record<string, string> = {
   commission: 'العمولات',
   usdtOrder: 'طلبات USDT',
   bankNotification: 'إشعارات البنك',
+  auditLog: 'سجل العمليات',
+  upload: 'الإيصالات والصور',
 };

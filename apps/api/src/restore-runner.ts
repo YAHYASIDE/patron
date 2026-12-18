@@ -7,6 +7,7 @@
  *   BACKUP_PASSPHRASE='…' node dist/restore-runner.js patron-backup.patronbak
  *   BACKUP_ENCRYPTION_KEY=<64 hex> node dist/restore-runner.js patron-backup-daily-….patronbak
  *   node dist/restore-runner.js --check <file>    # open and count only, no database
+ *   node dist/restore-runner.js patron-uploads-….patronbak   # نسخة الإيصالات والصور، بعد النسخة الكاملة
  *
  * Plain JSON and encrypted `.patronbak` files are both accepted: a file locked
  * with a passphrase needs BACKUP_PASSPHRASE, a scheduled Drive copy needs the
@@ -19,6 +20,10 @@
  * `--check` يقرأ الملف كمجرى (لا يحمّله في الذاكرة). الاستعادة نفسها ما زالت تحمّل الملف كاملًا:
  * تكتب كل الجداول في معاملة واحدة، وتُشغَّل مرة عند الكارثة على جهاز أو عملية منفصلة لا على
  * الخادم الذي يخدم المتجر.
+ *
+ * نسخة الإيصالات والصور (patron-uploads-…) تُعرف من رأسها: تُفحص كاملة أولًا (فكّ التشفير والوسم
+ * والعدّ)، ثم تُقرأ كمجرى سطرًا سطرًا وتُدرج الصور التي لا يوجد معرّفها بعد، دون الكتابة فوق أي صورة
+ * موجودة. تُشغَّل بعد استعادة النسخة الكاملة (أو على متجر قائم)، ويمكن إعادتها بلا ضرر.
  */
 import { readFileSync } from 'fs';
 import { hash as argon2Hash } from '@node-rs/argon2';
@@ -38,10 +43,29 @@ async function main() {
     console.log(`${encrypted ? 'Encrypted' : 'Plain'} backup, version ${check.version}, made ${check.exportedAt}: ${check.totalRows} rows`);
     if (!check.ok) throw new Error(`The file would not restore:\n  ${check.problems.join('\n  ')}`);
   };
+  // ملف المالك نفسه على جهازه: لا حدّ لحجم النص (نسخة إيصالات كبيرة تتجاوز حدّ الخادم)
+  const { encrypted: sealed, check } = await scanBackupFile(path, secrets, { maxBytes: Number.POSITIVE_INFINITY });
   if (checkOnly) {
-    const { encrypted, check } = await scanBackupFile(path, secrets);
-    report(encrypted, check);
+    report(sealed, check);
     for (const [table, n] of Object.entries(check.counts)) console.log(`  ${table.padEnd(22)} ${n}`);
+    return;
+  }
+  if (check.kind === 'uploads') {
+    report(sealed, check);
+    // التطبيق لا يكتب نسخة إيصالات إلا مشفّرة: ملف مكشوف عُدِّل أو صُنع خارجه
+    if (!sealed) throw new Error('A receipts backup is only restored from an encrypted file (.patronbak)');
+    const prisma = new PrismaService();
+    await prisma.$connect();
+    try {
+      const r = await new BackupService(prisma).restoreUploads(path, secrets);
+      console.log(
+        `Restored the receipts and images of ${r.exportedAt}: ${r.inserted} added, ${r.skipped} already there (left as they were), ` +
+        `${r.rejected} refused, ${r.total} in the file`,
+      );
+      for (const why of r.rejections) console.log(`  refused ${why}`);
+    } finally {
+      await prisma.$disconnect();
+    }
     return;
   }
 

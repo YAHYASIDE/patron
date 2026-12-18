@@ -1663,6 +1663,8 @@ model BackupRun {
   trigger       String
   /// download | google_drive
   destination   String
+  /// main (النسخة الكاملة) | uploads (الإيصالات والصور المرفوعة)
+  kind          String       @default("main")
   status        BackupStatus @default(RUNNING)
   encrypted     Boolean      @default(false)
   sizeBytes     Int?
@@ -1675,6 +1677,7 @@ model BackupRun {
   finishedAt    DateTime?
 
   @@index([startedAt])
+  @@index([kind, trigger, startedAt])
   @@map("backup_runs")
 }
 

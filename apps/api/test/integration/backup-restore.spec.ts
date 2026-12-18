@@ -170,7 +170,26 @@ describe('Backup and restore', () => {
     await prisma.agentRun.create({ data: { agent: 'scanner:market-staleness', trigger: 'app', status: 'SUCCEEDED', finishedAt: new Date() } });
     await prisma.staffNotification.create({ data: { type: 'order.paid', title: 'طلب', body: 'جديد', dedupeKey: 'left-out' } });
     await prisma.backupRun.create({ data: { trigger: 'download', destination: 'download', status: 'SUCCEEDED' } });
-    return { owner, customer, agent };
+    // سجل العمليات: موافقة المالك على الدفع، وصف قديم كُتب دون حجب
+    await prisma.auditLog.createMany({
+      data: [
+        { userId: owner.id, action: 'payment.approve', entityType: 'Payment', entityId: payment.id, after: { status: 'CAPTURED' }, ipAddress: '10.0.0.1' },
+        { userId: null, action: 'user.update', entityType: 'User', entityId: customer.id, before: { passwordHash: '$argon2id$audit-leak' } },
+      ],
+    });
+    // الإيصالات والصور: إيصال الدفع، وإثبات USDT بالمعرّف الذي يحمله الطلب، وشعار عام
+    // صور حقيقية في أول بايتاتها كما يقبلها الرفع (JPEG وPNG)
+    const receipt = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), randomBytes(64 * 1024)]);
+    const usdtProof = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(32 * 1024)]);
+    const logo = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    await prisma.upload.createMany({
+      data: [
+        { kind: 'payment_proof', mime: 'image/jpeg', size: receipt.length, data: receipt, userId: customer.id, paymentId: payment.id },
+        { id: usdt.proofUploadId!, kind: 'usdt_proof', mime: 'image/png', size: usdtProof.length, data: usdtProof, userId: customer.id },
+        { kind: 'logo', mime: 'image/png', size: logo.length, data: logo, isPublic: true },
+      ],
+    });
+    return { owner, customer, agent, payment, usdt, receipt, usdtProof };
   }
 
   it('brings back every amount, row and code, and carries no secret', async () => {
@@ -181,11 +200,15 @@ describe('Backup and restore', () => {
     const file = JSON.parse(JSON.stringify(await backups.export())) as BackupFile;
     const text = JSON.stringify(file);
     for (const secret of [
-      '$argon2id$secret-hash', 'enc-2fa', 'k-should-stay', 'enc:1234', 'drive-folder-of-this-deployment', 'challenge-left-out',
+      '$argon2id$secret-hash', 'enc-2fa', 'k-should-stay', 'enc:1234', 'drive-folder-of-this-deployment', 'challenge-left-out', '$argon2id$audit-leak',
     ]) expect(text).not.toContain(secret);
     expect(Object.keys(file.tables)).not.toEqual(expect.arrayContaining(['staffNotification']));
     expect(file.tables.backupRun).toBeUndefined();
-    expect(file.tables.usdtOrder[0].proofUploadId).toBeNull(); // uploads are not in the backup
+    // الصور في ملفها الخاص؛ رابط إثبات USDT يبقى في الطلب
+    expect(file.tables.upload).toBeUndefined();
+    expect(file.tables.usdtOrder[0].proofUploadId).toBe('00000000-0000-4000-8000-000000000001');
+    expect(file.version).toBe(4);
+    expect(file.tables.auditLog).toHaveLength(2);
     expect(text).toContain('iv.tag.ciphertext-unsold'); // stock travels, encrypted as stored
     expect(file.tables.order[0].adminNote).toBe('paid fast');
 
@@ -225,6 +248,7 @@ describe('Backup and restore', () => {
     expect(after.codes).toEqual({ used: 1, unsold: 1 });
     expect(after.counts).toMatchObject({ favorite: 1, savedInput: 1, priceWatch: 1 });
     expect(after.counts).toMatchObject({
+      auditLog: 2,
       passkey: 1, accountRecoveryRequest: 1, usdtOrder: 1, usdtOrderEvent: 2, agent: 1, agentPayout: 1, commission: 1, bankNotification: 1,
       marketCountry: 1, marketPaymentMethod: 1, productMarketRule: 1, discovery: 1, discoveryDecision: 1, agentRun: 1,
     });
@@ -271,6 +295,84 @@ describe('Backup and restore', () => {
     // the delivered code is still there for the customer, as ciphertext
     const result = await prisma.orderResult.findFirstOrThrow();
     expect(result.valueEnc).toBe('iv.tag.ciphertext-delivered');
+    // سجل العمليات عاد بمن فعل ماذا، والقيمة السرية محجوبة
+    const log = await prisma.auditLog.findMany({ orderBy: { action: 'asc' } });
+    expect(log.map((l) => [l.action, l.userId === null, l.ipAddress])).toEqual([
+      ['payment.approve', false, '10.0.0.1'],
+      ['user.update', true, null],
+    ]);
+    expect(log[1].before).toEqual({ passwordHash: '[REDACTED]' });
+    // الصور لم تُستعد بعد (ملفها منفصل)، والرابط ينتظرها
+    expect(await prisma.upload.count()).toBe(0);
+    expect((await prisma.usdtOrder.findFirstOrThrow()).proofUploadId).toBe('00000000-0000-4000-8000-000000000001');
+  });
+
+  it('brings every receipt and image back from its own file, keeping the links, and never writes over one', async () => {
+    const shop = await buildShop();
+    const key = randomBytes(32).toString('hex');
+    const files: Record<string, Buffer> = {};
+    const drive = {
+      assertConfigured: jest.fn(),
+      uploadFile: jest.fn<Promise<{ id: string; name: string }>, [string, string, string]>(async (name, path, tag) => {
+        files[tag] = await readFile(path);
+        return { id: `drive-${tag}`, name };
+      }),
+      prune: jest.fn(() => Promise.resolve([])),
+      status: jest.fn(() => Promise.resolve({ configured: true, missing: [], connected: true, account: null })),
+    };
+    const config = { get: (k: string) => (k === 'BACKUP_ENCRYPTION_KEY' ? key : undefined) };
+    const runs = new BackupRunsService(prisma, backups, drive as never, new StaffNotificationsService(prisma), new AuditService(prisma), config as never);
+    await prisma.backupRun.deleteMany();
+    await prisma.systemSetting.create({ data: { key: 'backup.schedule', value: { daily: true, weekly: false, hourUtc: 2, weekday: 0, keep: 7, keepUploads: 2 } } });
+
+    // الجدول نفسه يأخذ النسختين، كلٌّ في سجله ووسمه
+    const now = new Date();
+    await expect(runs.tick(now)).resolves.toEqual({ ran: ['scheduled_daily', 'uploads:scheduled_daily'] });
+    await expect(runs.tick(now)).resolves.toEqual({ ran: [] });
+    expect(drive.prune).toHaveBeenCalledWith('uploads-daily', 2);
+    const log = await prisma.backupRun.findMany({ orderBy: { startedAt: 'asc' } });
+    expect(log.map((r) => [r.kind, r.trigger, r.status])).toEqual([['main', 'scheduled_daily', 'SUCCEEDED'], ['uploads', 'scheduled_daily', 'SUCCEEDED']]);
+    expect(log[1].counts).toEqual({ upload: 3 });
+    expect(log[1].sizeBytes).toBe(files['uploads-daily'].length);
+    const overview = await runs.overview();
+    expect(overview.uploads).toMatchObject({ files: 3, bytes: shop.receipt.length + shop.usdtProof.length + 11, lastSizeBytes: files['uploads-daily'].length });
+
+    const dir = await mkdtemp(join(tmpdir(), 'patron-uploads-it-'));
+    try {
+      const uploadsFile = join(dir, 'uploads.patronbak');
+      await writeFile(uploadsFile, files['uploads-daily']);
+      // «تحقق من نسخة» يعرف الملف ويعدّ صوره
+      await expect(runs.verify(uploadsFile)).resolves.toMatchObject({ ok: true, kind: 'uploads', encrypted: true, counts: { upload: 3 } });
+
+      // ضاعت القاعدة: النسخة الكاملة أولًا، ثم الإيصالات
+      await wipe();
+      const { data } = await readBackupFile(files.daily, { keyHex: key });
+      await backups.restore(data as BackupFile);
+      await expect(backups.restoreUploads(uploadsFile, { keyHex: key })).resolves.toMatchObject({ total: 3, inserted: 3, skipped: 0, rejected: 0 });
+
+      // إثبات USDT يُفتح من الطلب، وإيصال الدفع مرتبط بدفعته، والصور بايتًا ببايت
+      const order = await prisma.usdtOrder.findFirstOrThrow();
+      const proof = await prisma.upload.findUniqueOrThrow({ where: { id: order.proofUploadId! } });
+      expect(Buffer.from(proof.data).equals(shop.usdtProof)).toBe(true);
+      const receipt = await prisma.upload.findFirstOrThrow({ where: { paymentId: shop.payment.id, kind: 'payment_proof' } });
+      expect(Buffer.from(receipt.data).equals(shop.receipt)).toBe(true);
+      expect(receipt.userId).toBe(shop.customer.id);
+      expect(await prisma.payment.count({ where: { id: shop.payment.id } })).toBe(1);
+
+      // مرة ثانية لا تكتب فوق أي صورة: صورة تغيّرت بعد الاستعادة تبقى كما هي
+      await prisma.upload.update({ where: { id: proof.id }, data: { data: Buffer.from('newer') } });
+      await expect(backups.restoreUploads(uploadsFile, { keyHex: key })).resolves.toMatchObject({ total: 3, inserted: 0, skipped: 3 });
+      expect(Buffer.from((await prisma.upload.findUniqueOrThrow({ where: { id: proof.id } })).data).toString()).toBe('newer');
+
+      // ملف الإيصالات ليس نسخة كاملة، والعكس
+      const opened = await readBackupFile(files['uploads-daily'], { keyHex: key });
+      await expect(backups.restore(opened.data as BackupFile)).rejects.toThrow('restore the full backup first');
+      const mainFile = join(dir, 'main.patronbak');
+      await writeFile(mainFile, files.daily);
+      await expect(backups.restoreUploads(mainFile, { keyHex: key })).rejects.toThrow('restore it as a full backup');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('refuses to restore over a shop that has customers or orders', async () => {
@@ -312,10 +414,10 @@ describe('Backup and restore', () => {
     const scheduled = uploaded[0];
 
     const log = await prisma.backupRun.findMany({ orderBy: { startedAt: 'asc' } });
-    expect(log.map((r) => [r.trigger, r.destination, r.status, r.encrypted])).toEqual([
-      ['scheduled_daily', 'google_drive', 'FAILED', true],
-      ['download', 'download', 'SUCCEEDED', true],
-      ['scheduled_daily', 'google_drive', 'SUCCEEDED', true],
+    expect(log.map((r) => [r.kind, r.trigger, r.destination, r.status, r.encrypted])).toEqual([
+      ['main', 'scheduled_daily', 'google_drive', 'FAILED', true],
+      ['main', 'download', 'download', 'SUCCEEDED', true],
+      ['main', 'scheduled_daily', 'google_drive', 'SUCCEEDED', true],
     ]);
     expect(log[0].error).toContain('quota');
     expect(log[2]).toMatchObject({ remoteId: 'drive-1', sizeBytes: scheduled.length });
@@ -345,10 +447,11 @@ describe('Backup and restore', () => {
       // every row the file holds came back (the later copy also holds the download time)
       expect(after.counts).toEqual((data as BackupFile).counts);
       expect(after.counts).toMatchObject({ order: 1, agent: 1, commission: 1, usdtOrderEvent: 2 });
+      expect(after.counts.auditLog).toBeGreaterThanOrEqual(2);
     }
   });
 
   it('refuses a file that is not a backup', async () => {
-    await expect(backups.restore({ version: 1 } as unknown as BackupFile)).rejects.toThrow('version 2 or 3');
+    await expect(backups.restore({ version: 1 } as unknown as BackupFile)).rejects.toThrow('version 2 or 3 or 4');
   });
 });
