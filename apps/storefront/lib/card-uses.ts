@@ -45,6 +45,8 @@ export type CardUseId = 'games' | 'subscriptions' | 'entertainment' | 'work' | '
 export type CardUse = {
   id: CardUseId;
   label: string;
+  /** اسم أقصر لرقاقة القسم (مقاس واحد لكل الرقاقات)؛ الاسم الكامل في القائمة والعناوين. */
+  short?: string;
   /** سطر قصير تحت الاسم في القائمة الجانبية. */
   hint: string;
   /** رمز تعبيري صغير بجانب الاسم. */
@@ -55,7 +57,7 @@ export type CardUse = {
   section?: string;
 };
 
-/** الأقسام بترتيب الأهمية؛ القسم الفارغ لا يُعرض. */
+/** الأقسام بترتيب الأهمية (التواصل الاجتماعي قريب من الأعلى بطلب المالك)؛ القسم الفارغ لا يُعرض. */
 export const CARD_USES: CardUse[] = [
   {
     id: 'games',
@@ -86,26 +88,11 @@ export const CARD_USES: CardUse[] = [
   {
     id: 'subscriptions',
     label: 'اشتراكات ومتاجر التطبيقات',
+    short: 'اشتراكات وتطبيقات',
     hint: 'جوجل بلاي، آبل، نتفليكس…',
     emoji: '📱',
     keys: ['google-play', 'apple', 'netflix', 'chatgpt-rewarble', 'discord-rewarble', 'disney', 'hulu', 'paramount'],
     section: 'cards',
-  },
-  {
-    id: 'entertainment',
-    label: 'ترفيه: أفلام وموسيقى',
-    hint: 'نتفليكس، ديزني، تويتش…',
-    emoji: '🎬',
-    keys: ['netflix', 'disney', 'hulu', 'paramount', 'twitch', 'rakuten-kobo'],
-    section: 'entertainment',
-  },
-  {
-    id: 'work',
-    label: 'عمل وذكاء اصطناعي',
-    hint: 'شات جي بي تي، إعلانات فيسبوك…',
-    emoji: '💼',
-    keys: ['chatgpt-rewarble', 'facebook-rewarble'],
-    section: 'ai',
   },
   {
     id: 'social',
@@ -114,6 +101,15 @@ export const CARD_USES: CardUse[] = [
     emoji: '💬',
     keys: ['tiktok', 'discord-rewarble', 'facebook-rewarble', 'twitch'],
     section: 'social',
+  },
+  {
+    id: 'entertainment',
+    label: 'ترفيه: أفلام وموسيقى',
+    short: 'ترفيه',
+    hint: 'نتفليكس، ديزني، تويتش…',
+    emoji: '🎬',
+    keys: ['netflix', 'disney', 'hulu', 'paramount', 'twitch', 'rakuten-kobo'],
+    section: 'entertainment',
   },
   {
     id: 'shopping',
@@ -140,8 +136,17 @@ export const CARD_USES: CardUse[] = [
     section: 'cards',
   },
   {
+    id: 'work',
+    label: 'عمل وذكاء اصطناعي',
+    hint: 'شات جي بي تي، إعلانات فيسبوك…',
+    emoji: '💼',
+    keys: ['chatgpt-rewarble', 'facebook-rewarble'],
+    section: 'ai',
+  },
+  {
     id: 'travel',
     label: 'سفر وتوصيل وطعام',
+    short: 'سفر وتوصيل',
     hint: 'أوبر، إير بي إن بي، طلبات…',
     emoji: '✈️',
     keys: ['uber', 'airbnb', 'talabat', 'deliveroo', 'starbucks', 'hotels-com', 'lastminute'],
@@ -223,4 +228,14 @@ export function loadCardBrands(category = CARDS_CATEGORY, search?: string): Prom
   // فشل الطلب لا يبقى في الذاكرة: المحاولة التالية تطلب من جديد
   promise.catch(() => cache.delete(key));
   return promise;
+}
+
+/**
+ * كل العلامات مجمَّعة بالأقسام بترتيبها (الواجهة وصفحة البطاقات بلا قسم مختار): العلامة في كل
+ * قسم تنتمي إليه، بترتيب القائمة المعطاة (المرتّبة بـ rankCardBrands)، والقسم الفارغ لا يُعرض.
+ */
+export function groupCardBrands(brands: CardBrand[]): Array<{ use: CardUse; brands: CardBrand[] }> {
+  return CARD_USES.map((use) => ({ use, brands: brands.filter((b) => inCardUse(use, b.key)) })).filter(
+    (g) => g.brands.length > 0,
+  );
 }
