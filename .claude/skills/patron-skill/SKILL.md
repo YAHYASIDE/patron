@@ -351,12 +351,15 @@ second purchase. Test offer 999 proves the token without real stock.
   `POST /orders` with `idempotency_key` = our 40-hex key and `title` = `Patron <key>`. Create order re-prices
   with no cap: a charge above the cap is delivered and flagged `raw.priceAboveCap` (+ `unitPrice`, `cap`).
   **Generic engine rule (any adapter):** `ProviderEngine.apply` on `priceAboveCap` turns that product↔supplier
-  link off (product → MANUAL if no other active link), writes `metadata.supplierCapStop[<providerId>]`
-  {at, orderNumber, unitPrice, cap} (shown on the link in «المورّدون», cleared when the owner re-enables auto
-  delivery), audits `providers.link_stopped_above_cap` and raises URGENT `supplier.cap_breach:<productId>:<day>`.
+  link off; with no other active link the product is **hidden** (`isActive=false`, never switched to MANUAL:
+  owner's rule «لا شيء يدويًا»). Writes `metadata.supplierCapStop[<providerId>]` {at, orderNumber, unitPrice,
+  cap, hidProduct?} (shown on the link in «المورّدون»). Re-enabling auto delivery clears it and shows the product
+  again only if this mark alone hid it (`hiddenOnlyByCapStop`); the owner's hand show/hide clears it too
+  (`AUTO_STOP_KEYS`), audits `providers.link_stopped_above_cap` and raises URGENT `supplier.cap_breach:<productId>:<day>`.
   `raw.needsStaff` (Arabic text) on a PENDING outcome raises one HIGH `supplier.stuck:<itemId>` notice per item.
-  Refusals `unauthorized|invalid_token|wallet_blocked|forbidden|http_401|http_403` mark the provider unhealthy
-  and raise URGENT `supplier.account:<providerId>` (the walk still fails over). Timeout,
+  A FAILED outcome with `raw.accountRefusal: true` (Bulk Epin sets it for 401 key refused / 403 wallet blocked)
+  marks the provider unhealthy and raises URGENT `supplier.account:<providerId>` (the walk still fails over);
+  a plain 401/403 from GamesDrop/Reloadly does not. Timeout,
   5xx, an undocumented status or a reply without an order id → `unconfirmed:` PENDING; `lookupByKey` scans
   the last 500 orders (`GET /orders`) for that title, never re-posts; not found stays unconfirmed for staff
   (there is no documented lookup by idempotency key, and the docs give no lifetime for the key, so we never
