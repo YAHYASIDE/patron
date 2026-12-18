@@ -34,6 +34,9 @@ export const JOBS = {
   // مرة في اليوم: فحص أسعار المورّد، رفع سعر البيع عند الغلاء ليحفظ الربح (والمجمّد سعره يتوقف عند بلوغ التكلفة سعر البيع)
   PRICE_WATCH: 'price-watch',
   BULK_CATALOG: 'bulk-catalog',
+  // رصيد الهاتف للدول (Reloadly): مزامنة يومية، وبوابة الظهور بحسب الرصيد كل نصف ساعة
+  INTL_AIRTIME: 'intl-airtime',
+  INTL_AIRTIME_GATE: 'intl-airtime-gate',
 } as const;
 
 /**

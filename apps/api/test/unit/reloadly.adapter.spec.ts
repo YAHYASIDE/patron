@@ -168,9 +168,100 @@ describe('ReloadlyAdapter', () => {
       await expect(adapter.fulfil(req({ inputs: { phone: '+22377001122' } }), creds())).resolves.toMatchObject({ status: 'FAILED', errorCode: 'invalid_phone', retryable: false });
       expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
 
+      // بلا رقم: يُقرأ المشغّل فقط (هل هو رمز PIN؟) ولا شراء
       fn = mockApi(topupRoutes([resp({})]));
       await expect(adapter.fulfil(req({ inputs: {} }), creds())).resolves.toMatchObject({ status: 'FAILED', errorCode: 'missing_phone', retryable: false });
-      expect(fn).not.toHaveBeenCalled();
+      expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
+    });
+
+    describe('قيم بعملة الحساب (`<operatorId>:usd:<amount>`) ورموز PIN', () => {
+      const lebara = (over: Record<string, unknown> = {}) => ({
+        operatorId: 502, name: 'Lebara France PIN', country: { isoName: 'FR' }, fx: { rate: 0.92, currencyCode: 'EUR' }, pin: true,
+        supportsLocalAmounts: false, denominationType: 'FIXED', fixedAmounts: [10, 20], localFixedAmounts: [], senderCurrencyCode: 'USD', ...over,
+      });
+      const pinRoutes = (topup: Array<Resp | Error>, op = lebara()) => ({
+        [AUTH]: [token()], [`${API}/operators/502`]: [resp(op)], [`${API}/topups`]: topup,
+        [`${API}/countries/FR`]: [resp({ isoName: 'FR', callingCodes: ['+33'] })],
+      });
+      const pinReq = (over: Partial<FulfilRequest> = {}) => req({ providerSku: '502:usd:10', inputs: {}, maxUnitCost: 10.3, saleCeiling: 10.99, ...over });
+
+      it('رمز PIN بلا رقم هاتف: useLocalAmount=false بالقيمة نفسها، بلا recipientPhone، ويسلّم الرمز', async () => {
+        const fn = mockApi(pinRoutes([resp({ transactionId: 9001, status: 'SUCCESSFUL', pinDetail: { code: 'PIN-55', serial: 'S-1' } })]));
+        const out = await adapter.fulfil(pinReq(), creds());
+        expect(bodiesOf(fn, `${API}/topups`)[0]).toEqual({ operatorId: 502, amount: 10, useLocalAmount: false, customIdentifier: 'idem-1' });
+        expect(out).toMatchObject({ status: 'DELIVERED', providerRef: '9001', results: expect.arrayContaining([{ resultType: 'code', value: 'PIN-55' }]) });
+      });
+
+      it('رمز PIN نجح بلا رمز في الرد: لا تسليم بإيصال وحده، بل «قيد الانتظار» بمرجع pin: ولا شراء ثانٍ', async () => {
+        const fn = mockApi(pinRoutes([resp({ transactionId: 9002, status: 'SUCCESSFUL', pinDetail: null })]));
+        await expect(adapter.fulfil(pinReq(), creds())).resolves.toMatchObject({
+          status: 'PENDING', providerRef: 'pin:9002', raw: expect.objectContaining({ note: 'pin_without_code', order_id: 'pin:9002' }),
+        });
+        expect(callsTo(fn, `${API}/topups`)).toHaveLength(1);
+        // قيد المعالجة: المرجع معلَّم كذلك
+        mockApi(pinRoutes([resp({ transactionId: 9003, status: 'PROCESSING' })]));
+        await expect(adapter.fulfil(pinReq(), creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'pin:9003', raw: expect.objectContaining({ order_id: 'pin:9003' }) });
+      });
+
+      it('السؤال عن عملية pin: يسلّم فقط حين يظهر الرمز', async () => {
+        mockApi({ [AUTH]: [token()], [`${API}/topups/9002/status`]: [resp({ status: 'SUCCESSFUL', transaction: { transactionId: 9002 } })] });
+        await expect(adapter.checkStatus('pin:9002', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'pin:9002' });
+        mockApi({
+          [AUTH]: [token()],
+          [`${API}/topups/9002/status`]: [resp({ status: 'SUCCESSFUL', transaction: { transactionId: 9002, pinDetail: { code: 'P-1' } } })],
+        });
+        await expect(adapter.checkStatus('pin:9002', creds())).resolves.toMatchObject({
+          status: 'DELIVERED', providerRef: '9002', results: expect.arrayContaining([{ resultType: 'code', value: 'P-1' }]),
+        });
+      });
+
+      it('عملية وُجدت بالبحث بعد مهلة، نجحت بلا رمز: يُسأل عن مشغّلها؛ مشغّل PIN لا يُسلَّم، وغيره يُسلَّم بالإيصال', async () => {
+        const status = (operatorId: number) => resp({ status: 'SUCCESSFUL', transaction: { transactionId: 77, operatorId } });
+        mockApi({ [AUTH]: [token()], [`${API}/topups/77/status`]: [status(502)], [`${API}/operators/502`]: [resp(lebara())] });
+        await expect(adapter.checkStatus('77', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'pin:77' });
+        mockApi({ [AUTH]: [token()], [`${API}/topups/77/status`]: [status(503)], [`${API}/operators/503`]: [resp(lebara({ operatorId: 503, pin: false }))] });
+        await expect(adapter.checkStatus('77', creds())).resolves.toMatchObject({ status: 'DELIVERED', providerRef: '77' });
+        // تعذّرت قراءة المشغّل: يبقى قيد الانتظار
+        mockApi({ [AUTH]: [token()], [`${API}/topups/77/status`]: [status(504)], [`${API}/operators/504`]: [timeout()] });
+        await expect(adapter.checkStatus('77', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: '77' });
+      });
+
+      it('قيمة بالدولار مع رقم: يُرسل الرقم المحلي كالعادة', async () => {
+        const fn = mockApi(pinRoutes([resp({ transactionId: 1, status: 'SUCCESSFUL' })], lebara({ pin: false })));
+        await adapter.fulfil(pinReq({ inputs: { phone: '+33612345678' } }), creds());
+        expect(bodiesOf(fn, `${API}/topups`)[0]).toMatchObject({ useLocalAmount: false, amount: 10, recipientPhone: { countryCode: 'FR', number: '612345678' } });
+      });
+
+      it('غير PIN بلا رقم: missing_phone ولا شراء', async () => {
+        const fn = mockApi(pinRoutes([resp({})], lebara({ pin: false })));
+        await expect(adapter.fulfil(pinReq(), creds())).resolves.toMatchObject({ status: 'FAILED', errorCode: 'missing_phone' });
+        expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
+      });
+
+      it('حدود السعر على القيمة بالدولار نفسها، وقيمة لا يعرضها المشغّل أو حساب بعملة أخرى: رفض بلا شراء', async () => {
+        let fn = mockApi(pinRoutes([resp({})]));
+        await expect(adapter.fulfil(pinReq({ saleCeiling: 9.5 }), creds())).resolves.toMatchObject({ status: 'FAILED', errorCode: 'below_sale_price' });
+        await expect(adapter.fulfil(pinReq({ providerSku: '502:usd:30', maxUnitCost: 40, saleCeiling: 40 }), creds()))
+          .resolves.toMatchObject({ status: 'FAILED', errorCode: 'bad_amount', retryable: false });
+        expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
+        fn = mockApi(pinRoutes([resp({})], lebara({ senderCurrencyCode: 'EUR' })));
+        await expect(adapter.fulfil(pinReq(), creds())).resolves.toMatchObject({ status: 'FAILED', errorCode: 'bad_currency', retryable: false });
+        expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
+      });
+
+      it('القيمة بالدولار مع رسم نسبي: التكلفة = القيمة + النسبة', async () => {
+        const fn = mockApi(pinRoutes([resp({})], lebara({ fees: { internationalPercentage: 5 } })));
+        await expect(adapter.fulfil(pinReq({ saleCeiling: 10.4 }), creds())).resolves.toMatchObject({ errorCode: 'below_sale_price', raw: { unitPrice: 10.5 } });
+        expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
+      });
+
+      it('مدى بالدولار: القيمة داخل minAmount/maxAmount فقط', async () => {
+        const range = lebara({ denominationType: 'RANGE', minAmount: 5, maxAmount: 15, fixedAmounts: [] });
+        const fn = mockApi(pinRoutes([resp({ transactionId: 2, status: 'SUCCESSFUL' })], range));
+        await expect(adapter.fulfil(pinReq({ providerSku: '502:usd:12', maxUnitCost: 12.4, saleCeiling: 13 }), creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'pin:2' });
+        await expect(adapter.fulfil(pinReq({ providerSku: '502:usd:16', maxUnitCost: 17, saleCeiling: 18 }), creds())).resolves.toMatchObject({ errorCode: 'bad_amount' });
+        expect(callsTo(fn, `${API}/topups`)).toHaveLength(1);
+      });
     });
 
     it('PROCESSING: قيد الانتظار برقم العملية', async () => {
@@ -207,6 +298,15 @@ describe('ReloadlyAdapter', () => {
         const fn = mockApi(topupRoutes([resp({})], { [`${API}/operators/651`]: [resp(operator({ fx: { rate: 30 } }))] }));
         const out = await adapter.fulfil(req({ maxUnitCost: 3, saleCeiling: 10 }), creds()); // 100/30 = 3.34
         expect(out).toMatchObject({ status: 'FAILED', errorCode: 'price_above_cost', retryable: false });
+        expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
+      });
+
+      it('رسوم Reloadly الدولية المعلنة تدخل التكلفة قبل حدّي السعر', async () => {
+        // 100 ÷ 39.8 = 2.5126، ومعها رسم ثابت 1$ = 3.5126 فوق التكلفة المتفق عليها (3)
+        const fn = mockApi(topupRoutes([resp({})], { [`${API}/operators/651`]: [resp(operator({ fees: { international: 1 } }))] }));
+        await expect(adapter.fulfil(req({ maxUnitCost: 3, saleCeiling: 10 }), creds())).resolves.toMatchObject({
+          status: 'FAILED', errorCode: 'price_above_cost', raw: { unitPrice: 3.5126 },
+        });
         expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
       });
 

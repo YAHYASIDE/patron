@@ -390,9 +390,9 @@ export class ProductsService {
 }
 
 /** علامات تضعها الأنظمة وحدها (التجميد وإيقافاته): تعديل المنتج العادي لا يمحوها. */
-const INTERNAL_METADATA_KEYS = ['priceLocked', 'lockedStop', 'autoFrozen', 'keyPaused', 'keyPruned', 'priceJumpStop'] as const;
+const INTERNAL_METADATA_KEYS = ['priceLocked', 'lockedStop', 'autoFrozen', 'keyPaused', 'keyPruned', 'priceJumpStop', 'airtimeHeld', 'airtimeStopped', 'airtimeGone'] as const;
 /** علامات «أوقفه نظام آليًا وسيعيده»: إن أظهر المالك المنتج أو أخفاه بيده تُمحى، فلا يعكس الفحص قراره لاحقًا. */
-const AUTO_STOP_KEYS = ['autoFrozen', 'lockedStop', 'keyPaused', 'priceJumpStop'] as const;
+const AUTO_STOP_KEYS = ['autoFrozen', 'lockedStop', 'keyPaused', 'priceJumpStop', 'airtimeHeld', 'airtimeStopped', 'airtimeGone'] as const;
 
 /**
  * بيانات المنتج بعد تعديل المالك: علامات الأنظمة محفوظة، إلا إن غيّر المالك الظهور بنفسه، فتُمحى علامات

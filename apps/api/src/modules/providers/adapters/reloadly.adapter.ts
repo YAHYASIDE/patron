@@ -23,6 +23,12 @@ const SERVICES: Record<ReloadlyService, { live: string; sandbox: string; accept:
   },
 };
 
+/**
+ * بادئة مرجع عملية رمز PIN نجحت عند Reloadly ولم يصلنا رمزها: تبقى «قيد الانتظار» (لا تسليم بإيصال وحده،
+ * ولا شراء ثانٍ) ويُسأل عنها بالحالة حتى يظهر الرمز أو يحسمها الموظف.
+ */
+export const PIN_REF_PREFIX = 'pin:';
+
 /** يُجدَّد الرمز قبل انتهائه بهذه المدة، فلا يصل طلب شراء برمز منتهٍ. */
 const TOKEN_MARGIN_MS = 60_000;
 
@@ -53,11 +59,18 @@ interface Operator {
   localFixedAmounts?: number[];
   localMinAmount?: number | null;
   localMaxAmount?: number | null;
+  fixedAmounts?: number[];
+  minAmount?: number | null;
+  maxAmount?: number | null;
+  pin?: boolean;
   senderCurrencyCode?: string;
+  /** رسوم الشحن الدولي إن أعلنها Reloadly: ثابتة بعملة الحساب ونسبة مئوية. */
+  fees?: { international?: number | null; internationalPercentage?: number | null } | null;
 }
 
 interface Topup {
   transactionId?: number | string;
+  operatorId?: number | string;
   status?: string;
   customIdentifier?: string;
   operatorTransactionId?: string | null;
@@ -79,7 +92,10 @@ interface TokenEntry {
  * المصادقة OAuth2 (client credentials): المفتاح العام في `apiKey` والسري في `apiSecret`، يُطلب بهما
  * رمز مؤقت يُحفظ في الذاكرة حتى قبيل انتهائه، ويُجدَّد مرة واحدة عند رد 401.
  *
- * `providerSku` = `${operatorId}:${localAmount}`: قيمة الشحن بعملة المشغّل المحلية (مثل 100 أوقية).
+ * `providerSku` = `${operatorId}:${localAmount}`: قيمة الشحن بعملة المشغّل المحلية (مثل 100 أوقية)،
+ * أو `${operatorId}:usd:${amount}`: قيمة بعملة الحساب (الدولار) لمشغّلين لا يعرضون قيمًا محلية
+ * (باقات إنترنت ورموز كثيرة)، فتُرسل `useLocalAmount: false` والتكلفة هي القيمة نفسها.
+ * مشغّلو الرموز (pin) لا يحتاجون رقم هاتف: الرمز يصل في نتيجة الطلب.
  *
  * قواعد المال:
  * - قبل الشراء يُقرأ سعر صرف المشغّل الآن، والتكلفة = القيمة المحلية ÷ السعر (بعملة حسابنا)،
@@ -171,11 +187,10 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
 
   async fulfil(req: FulfilRequest, creds: ProviderCredentials): Promise<FulfilOutcome> {
     const sku = parseSku(req.providerSku);
-    if (!sku) return fail('bad_sku', `Reloadly SKU must be "<operatorId>:<localAmount>", got "${req.providerSku}"`, false);
+    if (!sku) return fail('bad_sku', `Reloadly SKU must be "<operatorId>:<localAmount>" or "<operatorId>:usd:<amount>", got "${req.providerSku}"`, false);
     // شحن الرصيد قطعة واحدة لكل بند: الكمية الأكبر تُسلَّم يدويًا
     if (req.quantity !== 1) return fail('quantity_unsupported', 'Reloadly airtime is one top-up per item', false);
     const phoneInput = pick(req.inputs, PHONE_KEYS);
-    if (!phoneInput) return fail('missing_phone', 'This top-up needs the customer phone number', false);
 
     // قراءة فقط: المشغّل وسعر صرفه الآن، ثم بلد الرقم ومفتاحه
     let op: Operator;
@@ -186,22 +201,34 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
     }
     const iso = op?.country?.isoName;
     if (!iso || !/^[A-Z]{2}$/.test(iso)) return fail('bad_operator', 'Reloadly operator has no country', false);
-    if (op.supportsLocalAmounts === false) return fail('local_amount_unsupported', 'This operator does not accept local amounts', false);
-    if (!amountAllowed(op, sku.amount)) return fail('bad_amount', `Amount ${sku.amount} is not offered by this operator`, false);
-
-    const rate = Number(op.fx?.rate);
-    if (!Number.isFinite(rate) || rate <= 0) return fail('bad_quote', 'Reloadly returned no usable exchange rate', true);
-    const cost = round4(sku.amount / rate);
+    // رقم الهاتف مطلوب لكل شحن إلا رموز PIN (الرمز يصل في النتيجة)
+    if (!phoneInput && op.pin !== true) return fail('missing_phone', 'This top-up needs the customer phone number', false);
+    let cost: number;
+    if (sku.local) {
+      if (op.supportsLocalAmounts === false) return fail('local_amount_unsupported', 'This operator does not accept local amounts', false);
+      if (!amountAllowed(op, sku.amount)) return fail('bad_amount', `Amount ${sku.amount} is not offered by this operator`, false);
+      const rate = Number(op.fx?.rate);
+      if (!Number.isFinite(rate) || rate <= 0) return fail('bad_quote', 'Reloadly returned no usable exchange rate', true);
+      cost = withFees(sku.amount / rate, op.fees);
+    } else {
+      // قيمة بعملة الحساب: يجب أن يكون الحساب بالدولار (عملة تكلفتنا وأسعارنا)
+      const sender = (op.senderCurrencyCode ?? 'USD').toUpperCase();
+      if (sender !== 'USD') return fail('bad_currency', `Operator sender currency ${sender} is not USD`, false);
+      if (!senderAmountAllowed(op, sku.amount)) return fail('bad_amount', `Amount ${sku.amount} USD is not offered by this operator`, false);
+      cost = withFees(sku.amount, op.fees);
+    }
     const tooDear = priceCheck(cost, req);
     if (tooDear) return tooDear;
 
-    let number: string | null;
-    try {
-      number = await this.nationalNumber(creds, phoneInput, iso);
-    } catch (err) {
-      return this.toTransportFailure(err);
+    let number: string | null = null;
+    if (phoneInput) {
+      try {
+        number = await this.nationalNumber(creds, phoneInput, iso);
+      } catch (err) {
+        return this.toTransportFailure(err);
+      }
+      if (!number) return fail('invalid_phone', 'The phone number does not match the operator country', false);
     }
-    if (!number) return fail('invalid_phone', 'The phone number does not match the operator country', false);
 
     // الرمز قبل الشراء: فشله لم يشترِ شيئًا، فلا يصير «غير مؤكد»
     try {
@@ -217,16 +244,16 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
         body: {
           operatorId: sku.operatorId,
           amount: sku.amount,
-          useLocalAmount: true,
+          useLocalAmount: sku.local,
           customIdentifier: req.idempotencyKey,
-          recipientPhone: { countryCode: iso, number },
+          ...(number && { recipientPhone: { countryCode: iso, number } }),
         },
       });
     } catch (err) {
       const e = err as ProviderHttpError;
       if (e?.status && e.status < 500 && e.status !== 429) {
         // المفتاح نفسه أُرسل من قبل: الشراء الأول موجود، فيُسأل عنه ولا يُشترى ثانيةً
-        if (isDuplicate(e.body)) return this.afterDuplicate(req.idempotencyKey, creds);
+        if (isDuplicate(e.body)) return this.guardPin(await this.afterDuplicate(req.idempotencyKey, creds), op.pin === true);
         const code = reloadlyCode(e.body);
         // رصيد الحساب لا يكفي: لم يُشترَ شيء، وقد يسلّمه مورّد آخر
         const retryable = code === 'INSUFFICIENT_BALANCE';
@@ -235,7 +262,42 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
       // مهلة أو 5xx بعد الإرسال: ربما شُحن الرقم، فلا شراء ثانٍ ويُبحث بالمفتاح لاحقًا (429 رفضٌ لم يُنفَّذ)
       return this.toSubmitFailure(err, req.idempotencyKey);
     }
-    return this.toOutcome(topup, req.idempotencyKey, cost);
+    return this.guardPin(this.toOutcome(topup, req.idempotencyKey, cost), op.pin === true);
+  }
+
+  /**
+   * رمز PIN بلا رمز في الرد ليس تسليمًا: الزبون دفع ليستلم الرمز، والإيصال وحده لا يكفيه. نجاح بلا رمز
+   * يصير «قيد الانتظار» بمرجع pin:<رقم العملية>، فيسأل المحرّك بالحالة لاحقًا ولا يشتري مرة ثانية أبدًا
+   * (الفشل النهائي كان سيفتح باب الاسترجاع أو مورّد آخر رغم أن Reloadly نفّذ الشراء). ومرجع «قيد الانتظار»
+   * لعملية رمز يُعلَّم بالبادئة نفسها كي يُطبَّق الشرط عند السؤال عنها.
+   */
+  private guardPin(outcome: FulfilOutcome, isPin: boolean): FulfilOutcome {
+    if (!isPin) return outcome;
+    if (outcome.status === 'DELIVERED' && !outcome.results.some((r) => r.resultType === 'code')) {
+      // المرجع يُحفظ في raw.order_id أيضًا: منه يقرأ المحرّك ما يسأل عنه لاحقًا، فيبقى شرط الرمز قائمًا
+      const ref = `${PIN_REF_PREFIX}${outcome.providerRef}`;
+      return { status: 'PENDING', providerRef: ref, raw: { ...(outcome.raw as object), order_id: ref, note: 'pin_without_code' } };
+    }
+    if (outcome.status === 'PENDING' && /^\d+$/.test(outcome.providerRef)) {
+      const ref = `${PIN_REF_PREFIX}${outcome.providerRef}`;
+      return { ...outcome, providerRef: ref, raw: { ...(outcome.raw as object), order_id: ref } };
+    }
+    return outcome;
+  }
+
+  /** هل المشغّل مشغّل رموز PIN؟ (قراءة فقط، محفوظة في الذاكرة). null إن تعذّرت القراءة. */
+  private readonly pinOps = new Map<string, boolean>();
+  private async isPinOperator(operatorId: string, creds: ProviderCredentials): Promise<boolean | null> {
+    const known = this.pinOps.get(operatorId);
+    if (known !== undefined) return known;
+    try {
+      const op = await this.call<Operator>(creds, `/operators/${operatorId}`);
+      const pin = op?.pin === true;
+      this.pinOps.set(operatorId, pin);
+      return pin;
+    } catch {
+      return null;
+    }
   }
 
   /** رد «المعرّف مكرر»: نتيجة الطلب الأول، و«غير مؤكد» إن لم يظهر بعد في التقارير. */
@@ -252,15 +314,27 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
     if (providerRef.startsWith(UNCONFIRMED_REF_PREFIX)) {
       return this.lookupByKey(providerRef.slice(UNCONFIRMED_REF_PREFIX.length), creds);
     }
-    if (!/^\d+$/.test(providerRef)) return this.lookupFailed(providerRef, new Error('not a Reloadly transaction id'));
+    // عملية رمز PIN: لا تسليم إلا بالرمز
+    const pinRef = providerRef.startsWith(PIN_REF_PREFIX);
+    const id = pinRef ? providerRef.slice(PIN_REF_PREFIX.length) : providerRef;
+    if (!/^\d+$/.test(id)) return this.lookupFailed(providerRef, new Error('not a Reloadly transaction id'));
+    let tx: Topup;
     try {
-      const res = await this.call<{ status?: string; transaction?: Topup }>(creds, `/topups/${providerRef}/status`);
-      const tx: Topup = { ...(res?.transaction ?? {}), transactionId: res?.transaction?.transactionId ?? providerRef };
+      const res = await this.call<{ status?: string; transaction?: Topup }>(creds, `/topups/${id}/status`);
+      tx = { ...(res?.transaction ?? {}), transactionId: res?.transaction?.transactionId ?? id };
       tx.status = res?.status ?? res?.transaction?.status;
-      return this.toOutcome(tx, null);
     } catch (err) {
       return this.lookupFailed(providerRef, err);
     }
+    const outcome = this.toOutcome(tx, null);
+    if (pinRef) return this.guardPin(outcome, true);
+    // نجاح بلا رمز لعملية لا نعرف نوعها (بحث بالمفتاح بعد مهلة): يُسأل عن مشغّلها، ورمز PIN بلا رمز لا يُسلَّم
+    if (outcome.status === 'DELIVERED' && !outcome.results.some((r) => r.resultType === 'code') && tx.operatorId != null) {
+      const pin = await this.isPinOperator(String(tx.operatorId), creds);
+      if (pin === null) return { status: 'PENDING', providerRef, raw: outcome.raw };
+      return this.guardPin(outcome, pin);
+    }
+    return outcome;
   }
 
   /**
@@ -388,12 +462,23 @@ function priceCheck(cost: number, req: FulfilRequest): FulfilOutcome | null {
   return null;
 }
 
-function parseSku(sku: string): { operatorId: number; amount: number } | null {
-  const m = /^(\d+):(\d+(?:\.\d+)?)$/.exec(sku.trim());
+/** `<operatorId>:<قيمة محلية>` أو `<operatorId>:usd:<قيمة بعملة الحساب>`. */
+function parseSku(sku: string): { operatorId: number; amount: number; local: boolean } | null {
+  const m = /^(\d+):(usd:)?(\d+(?:\.\d+)?)$/i.exec(sku.trim());
   if (!m) return null;
   const operatorId = Number(m[1]);
-  const amount = Number(m[2]);
-  return operatorId > 0 && amount > 0 ? { operatorId, amount } : null;
+  const amount = Number(m[3]);
+  return operatorId > 0 && amount > 0 ? { operatorId, amount, local: !m[2] } : null;
+}
+
+/** قيمة بعملة الحساب ضمن ما يعرضه المشغّل: فئات ثابتة (fixedAmounts) أو مدى (minAmount/maxAmount). */
+function senderAmountAllowed(op: Operator, amount: number) {
+  if ((op.denominationType ?? '').toUpperCase() === 'FIXED') {
+    return Array.isArray(op.fixedAmounts) && op.fixedAmounts.some((a) => Math.abs(Number(a) - amount) < 1e-9);
+  }
+  if (typeof op.minAmount === 'number' && amount < op.minAmount) return false;
+  if (typeof op.maxAmount === 'number' && amount > op.maxAmount) return false;
+  return true;
 }
 
 /** القيمة ضمن ما يقبله المشغّل محليًا: فئات ثابتة، أو مدى أدنى/أعلى. ما لا يذكره Reloadly لا يُرفض هنا. */
@@ -415,6 +500,14 @@ function pick(inputs: Record<string, string>, keys: string[]) {
 }
 
 const round4 = (n: number) => Math.ceil(n * 10_000) / 10_000;
+
+/** التكلفة مع رسوم Reloadly الدولية المعلنة للمشغّل (غيابها = صفر)، لأعلى بأربعة أرقام عشرية. */
+function withFees(base: number, fees: Operator['fees']): number {
+  const fixed = Number(fees?.international ?? 0);
+  const pct = Number(fees?.internationalPercentage ?? 0);
+  const total = base + (Number.isFinite(fixed) && fixed > 0 ? fixed : 0) + (Number.isFinite(pct) && pct > 0 ? (base * pct) / 100 : 0);
+  return round4(Number(total.toPrecision(12)));
+}
 
 /** رمز خطأ Reloadly (`errorCode`) بحروف كبيرة، دون أي نص آخر من الرد. */
 function reloadlyCode(body: unknown): string | undefined {

@@ -3,6 +3,7 @@ import { Job, Queue } from 'bullmq';
 
 import { PriceWatchService } from '../../providers/price-watch.service';
 import { BulkCatalogService } from '../../providers/bulk-catalog.service';
+import { IntlAirtimeService } from '../../providers/intl-airtime.service';
 import { JOBS } from '../queue.constants';
 
 /**
@@ -11,7 +12,7 @@ import { JOBS } from '../queue.constants';
  * وقد تعملان معًا فتتضاعف الذاكرة.
  */
 export const SUPPLIER_QUEUE = 'supplier-catalog';
-export const SUPPLIER_JOBS = [JOBS.PRICE_WATCH, JOBS.BULK_CATALOG] as const;
+export const SUPPLIER_JOBS = [JOBS.PRICE_WATCH, JOBS.BULK_CATALOG, JOBS.INTL_AIRTIME, JOBS.INTL_AIRTIME_GATE] as const;
 
 /** جدولة مهام المورّد الطويلة: أوقاتها كما كانت، لكن في طابور supplier-catalog. */
 export const SUPPLIER_SCHEDULE: ReadonlyArray<[string, string]> = [
@@ -19,6 +20,9 @@ export const SUPPLIER_SCHEDULE: ReadonlyArray<[string, string]> = [
   [JOBS.PRICE_WATCH, '43 5 * * *'],
   // أقسام المورّد الكبيرة (مفاتيح ستيم، بطاقات الدول الأخرى): فحص الأسعار من الكتالوج ودفعة جديدة، يوميًا 02:27
   [JOBS.BULK_CATALOG, '27 2 * * *'],
+  // رصيد الهاتف للدول: مشغّلو Reloadly وأسعارهم يوميًا 04:13، وظهور القسم بحسب الرصيد كل نصف ساعة
+  [JOBS.INTL_AIRTIME, '13 4 * * *'],
+  [JOBS.INTL_AIRTIME_GATE, '7,37 * * * *'],
 ];
 
 /**
@@ -49,6 +53,7 @@ export class SupplierCatalogProcessor extends WorkerHost {
   constructor(
     private readonly priceWatch: PriceWatchService,
     private readonly bulkCatalog: BulkCatalogService,
+    private readonly intlAirtime: IntlAirtimeService,
   ) {
     super();
   }
@@ -59,6 +64,10 @@ export class SupplierCatalogProcessor extends WorkerHost {
         return this.priceWatch.run('schedule');
       case JOBS.BULK_CATALOG:
         return this.bulkCatalog.run('schedule');
+      case JOBS.INTL_AIRTIME:
+        return this.intlAirtime.run('schedule');
+      case JOBS.INTL_AIRTIME_GATE:
+        return this.intlAirtime.gate('schedule');
       default:
         throw new Error(`Unknown supplier job "${job.name}"`);
     }

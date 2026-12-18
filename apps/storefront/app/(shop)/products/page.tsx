@@ -40,11 +40,13 @@ function arrange(list: Brand[], sort: SortId, offers: boolean, lang: Lang): Bran
 }
 
 
-/** مداخل الأقسام الكبيرة في كل تبويب: كلها في «الكل»، والمفاتيح مع بطاقات الألعاب، وبطاقات الدول مع بطاقات المتاجر. */
+/** مداخل الأقسام الكبيرة في كل تبويب: كلها في «الكل»، والمفاتيح مع بطاقات الألعاب، وبطاقات الدول مع بطاقات المتاجر، ورصيد الدول مع رصيد الهاتف. */
 function bulkFor(sectionId: string | null): BulkSection['id'][] {
   if (!sectionId) return BULK_SECTIONS.map((b) => b.id);
   if (sectionId === 'game-cards') return ['keys'];
   if (sectionId === 'cards') return ['cards'];
+  // رصيد موريتانيا في قسم «رصيد الهاتف»، ورصيد الدول الأخرى في صفحته
+  if (sectionId === 'mobile') return ['airtime'];
   return [];
 }
 

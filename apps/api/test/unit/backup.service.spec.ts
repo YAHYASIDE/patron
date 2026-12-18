@@ -76,7 +76,7 @@ describe('BackupService', () => {
         { id: 'i2', fieldKey: 'pin', value: 'enc:1234', isSensitive: true },
       ],
       productCode: [{ id: 'c1', codeEnc: 'iv.tag.ct' }],
-      systemSetting: [{ key: 'platform.name', value: 'patron' }, { key: 'payments.stripe_secret', value: 'sk' }],
+      systemSetting: [{ key: 'platform.name', value: 'patron' }, { key: 'payments.stripe_secret', value: 'sk' }, { key: 'supplier.intl_airtime.lock', value: { by: 'x' } }],
     });
     const file = await new BackupService(prisma as never).export();
 
