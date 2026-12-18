@@ -26,7 +26,7 @@ export type SupplierStatus = {
 };
 
 /** المورّدون الذين يُربطون من اللوحة. */
-export type SupplierCode = 'gamesdrop' | 'reloadly' | 'bulkepin';
+export type SupplierCode = 'gamesdrop' | 'reloadly' | 'bulkepin' | 'fazercards';
 
 export type CatalogOffer = {
   sku: string;
@@ -220,6 +220,7 @@ export const SUPPLIER_ABOUT: Record<string, string> = {
   gamesdrop: 'شحن الألعاب، بطاقات الهدايا، ومفاتيح ألعاب الحاسوب',
   reloadly: 'رصيد الهاتف للدول، وبطاقات الهدايا',
   bulkepin: 'شحن الألعاب، بطاقات الهدايا، ومفاتيح الألعاب',
+  fazercards: 'بطاقات الهدايا، شحن الألعاب بمعرّف اللاعب، ومفاتيح الألعاب',
 };
 
 /** اسم الدولة بالعربية، أو «عالمي» لمنطقة واسعة. */

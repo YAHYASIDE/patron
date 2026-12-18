@@ -9,6 +9,7 @@ import { money, SUPPLIER_ABOUT, type SupplierCard } from '@/lib/suppliers';
 import { ConnectCard, PriceWatch, ReloadlyConnect } from '@/components/suppliers/SupplierTools';
 import { PriceExport } from '@/components/suppliers/PriceExport';
 import { BulkEpinConnect } from '@/components/suppliers/BulkEpinTools';
+import { FazerCardsConnect } from '@/components/suppliers/FazerCards';
 
 /**
  * «المورّدون» (طلب المالك، 18 ديسمبر 2026): بطاقة لكل مورّد تفتح صفحته الكاملة، ورابط لمقارنة الأسعار.
@@ -46,6 +47,7 @@ export default function SuppliersPage() {
       {data && !has('gamesdrop') && <ConnectCard onDone={() => reload()} />}
       {data && !has('reloadly') && <ReloadlyConnect onDone={() => reload()} />}
       {data && !has('bulkepin') && <BulkEpinConnect onDone={() => reload()} />}
+      {data && !has('fazercards') && <FazerCardsConnect onDone={() => reload()} />}
 
       <PriceExport />
 
