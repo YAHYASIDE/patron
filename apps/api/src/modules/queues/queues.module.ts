@@ -121,6 +121,8 @@ export class QueuesModule implements OnModuleInit {
       [JOBS.ROLLUP_DAILY, '15 1 * * *'],
       [JOBS.RETENTION, '30 3 * * *'],
       [JOBS.TABLE_SIZES, '0 6 * * *'],
+      // نبضة كل ساعة؛ الفحص الفعلي كل 6 ساعات (انظر DbSizeService.tick)
+      [JOBS.DB_SIZE_CHECK, '41 * * * *'],
     ];
 
     for (const [name, pattern] of schedule) {
