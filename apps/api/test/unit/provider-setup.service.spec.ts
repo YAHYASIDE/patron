@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { ProviderSetupService, connectionProblem } from '../../src/modules/providers/provider-setup.service';
+import { ProviderSetupService, connectionProblem, hiddenOnlyByCapStop } from '../../src/modules/providers/provider-setup.service';
 import { Prisma } from '@prisma/client';
 import { GamesDropAdapter } from '../../src/modules/providers/adapters/gamesdrop.adapter';
 import { ProviderHttpError } from '../../src/modules/providers/adapters/base-http.adapter';
@@ -268,6 +268,28 @@ describe('ProviderSetupService', () => {
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 
+  it('re-enabling shows the product again only when this stop alone hid it', async () => {
+    prisma.productProvider.findUnique.mockResolvedValue({ id: 'link-1', productId: 'p1', providerId: 'prov-1', provider: { isActive: true } });
+    prisma.productProvider.count.mockResolvedValue(1);
+    prisma.product.findUnique.mockResolvedValueOnce({ isActive: false, metadata: { supplierCapStop: { 'prov-1': { hidProduct: true } } } });
+    await service.setAuto('link-1', true, 'owner');
+    expect(prisma.product.update).toHaveBeenLastCalledWith({ where: { id: 'p1' }, data: { delivery: 'AUTO_PROVIDER', isActive: true } });
+
+    // أخفاه المالك بنفسه أيضًا: يبقى مخفيًا
+    prisma.product.findUnique.mockResolvedValueOnce({ isActive: false, metadata: { supplierCapStop: { 'prov-1': { hidProduct: true } }, ownerHidden: true } });
+    await service.setAuto('link-1', true, 'owner');
+    expect(prisma.product.update).toHaveBeenLastCalledWith({ where: { id: 'p1' }, data: { delivery: 'AUTO_PROVIDER' } });
+  });
+
+  it('hiddenOnlyByCapStop: only this supplier\'s hiding mark, no other stop', () => {
+    const mark = { hidProduct: true };
+    expect(hiddenOnlyByCapStop({ supplierCapStop: { p: mark } }, 'p')).toBe(true);
+    expect(hiddenOnlyByCapStop({ supplierCapStop: { p: { cap: 1 } } }, 'p')).toBe(false);
+    expect(hiddenOnlyByCapStop({ supplierCapStop: { p: mark, q: mark } }, 'p')).toBe(false);
+    expect(hiddenOnlyByCapStop({ supplierCapStop: { p: mark }, priceJumpStop: { at: 'x' } }, 'p')).toBe(false);
+    expect(hiddenOnlyByCapStop(null, 'p')).toBe(false);
+  });
+
   it('links show why the engine stopped a link (charged above the cap)', async () => {
     prisma.productProvider.findMany.mockResolvedValueOnce([{
       id: 'l1', productId: 'p1', providerSku: 'topups:a:b', providerCost: '8', isActive: false,
@@ -275,7 +297,7 @@ describe('ProviderSetupService', () => {
         metadata: { supplierCapStop: { 'prov-1': { at: '2026-12-18T10:00:00Z', orderNumber: 'PTN-1', unitPrice: 9.5, cap: 8 }, other: { cap: 1 } } } },
     }]);
     const [l] = await service.links('prov-1');
-    expect(l.capStop).toEqual({ at: '2026-12-18T10:00:00Z', orderNumber: 'PTN-1', unitPrice: 9.5, cap: 8 });
+    expect(l.capStop).toEqual({ at: '2026-12-18T10:00:00Z', orderNumber: 'PTN-1', unitPrice: 9.5, cap: 8, hidProduct: false });
   });
 
   it('auto delivery cannot be switched on while the supplier is off', async () => {

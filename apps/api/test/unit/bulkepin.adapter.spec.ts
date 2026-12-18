@@ -172,6 +172,10 @@ describe('BulkEpinAdapter', () => {
       return adapter.fulfil(req(), creds);
     };
     expect(await run(402, 'insufficient_balance')).toMatchObject({ status: 'FAILED', errorCode: 'insufficient_balance', retryable: true });
+    expect(((await run(402, 'insufficient_balance')) as { raw: object }).raw).not.toHaveProperty('accountRefusal');
+    // المفتاح أو المحفظة: الحساب كله، يُعلَّم ليوقف المحرّك المورّد
+    expect(await run(401, 'unauthorized')).toMatchObject({ status: 'FAILED', errorCode: 'unauthorized', retryable: true, raw: { accountRefusal: true } });
+    expect(await run(403, 'wallet_blocked')).toMatchObject({ status: 'FAILED', errorCode: 'wallet_blocked', retryable: true, raw: { accountRefusal: true } });
     expect(await run(404, 'not_found')).toMatchObject({ status: 'FAILED', errorCode: 'not_found', retryable: true });
     expect(await run(422, 'invalid_request')).toMatchObject({ status: 'FAILED', errorCode: 'invalid_request', retryable: false });
     expect(await run(429, 'rate_limited')).toMatchObject({ status: 'FAILED', errorCode: 'rate_limited', retryable: true });

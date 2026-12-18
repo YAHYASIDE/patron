@@ -430,9 +430,9 @@ const INTERNAL_METADATA_KEYS = [
  * keyPruned وgamesdropDraft: قرار المالك بيده يحسم أمر المفتاح المخفي آليًا والمسودة (تفعيل «أظهر وفعّل»
  * لا يقرأ علامة المسودة، فمحوها لا يغيّره).
  */
-const AUTO_STOP_KEYS = [
+export const AUTO_STOP_KEYS = [
   'autoFrozen', 'lockedStop', 'keyPaused', 'priceJumpStop', 'airtimeHeld', 'airtimeStopped', 'airtimeGone', 'trialOnly',
-  'keyPruned', 'gamesdropDraft', 'giftGone',
+  'keyPruned', 'gamesdropDraft', 'giftGone', 'supplierCapStop',
 ] as const;
 
 /**

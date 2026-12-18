@@ -20,6 +20,8 @@ import { rememberUnlinked } from './reloadly-giftcards.service';
 import { currencyStepsOf, usdRatesOf } from './price-context';
 import { priceLockOf } from './price-follow';
 import { CAP_STOP_KEY } from './provider-engine.service';
+import { AUTO_STOP_KEYS } from '../catalog/products.service';
+import { OWNER_HIDDEN } from '../catalog/trial-mode';
 
 const DEFAULTS: Record<string, { name: string; baseUrl: string }> = {
   gamesdrop: { name: 'GamesDrop', baseUrl: 'https://partner.gamesdrop.io' },
@@ -51,7 +53,24 @@ export function capStopOf(metadata: Prisma.JsonValue | null | undefined, provide
   if (!mark || typeof mark !== 'object' || Array.isArray(mark)) return null;
   const m = mark as Record<string, unknown>;
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-  return { at: typeof m.at === 'string' ? m.at : null, orderNumber: typeof m.orderNumber === 'string' ? m.orderNumber : null, unitPrice: n(m.unitPrice), cap: n(m.cap) };
+  return { at: typeof m.at === 'string' ? m.at : null, orderNumber: typeof m.orderNumber === 'string' ? m.orderNumber : null, unitPrice: n(m.unitPrice), cap: n(m.cap), hidProduct: m.hidProduct === true };
+}
+
+/**
+ * هل أخفى المنتجَ إيقافُ هذا الربط وحده؟ علامة المورّد فيها hidProduct، ولا علامة إخفاء أخرى: لا مورّد آخر
+ * أخفاه بالسبب نفسه، ولا إيقاف آلي آخر، ولا إخفاء من المالك.
+ */
+export function hiddenOnlyByCapStop(metadata: Prisma.JsonValue | null | undefined, providerId: string): boolean {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
+  const m = metadata as Record<string, unknown>;
+  const stops = m[CAP_STOP_KEY];
+  if (!stops || typeof stops !== 'object' || Array.isArray(stops)) return false;
+  const entries = Object.entries(stops as Record<string, unknown>);
+  const hid = (v: unknown) => !!v && typeof v === 'object' && (v as { hidProduct?: unknown }).hidProduct === true;
+  if (!entries.some(([id, v]) => id === providerId && hid(v))) return false;
+  if (entries.some(([id, v]) => id !== providerId && hid(v))) return false;
+  const others = [...AUTO_STOP_KEYS.filter((k) => k !== CAP_STOP_KEY), OWNER_HIDDEN];
+  return !others.some((k) => m[k] !== undefined && m[k] !== null && m[k] !== false);
 }
 
 export type ConnectionProblem = {
@@ -620,8 +639,12 @@ export class ProviderSetupService {
     }
     await this.prisma.$transaction(async (tx) => {
       await tx.productProvider.update({ where: { id: linkId }, data: { isActive: enabled } });
-      // المالك راجع السعر وأعاد التفعيل: تزول علامة «خُصم أكثر من الحد» لهذا المورّد
+      // المالك راجع السعر وأعاد التفعيل: تزول علامة «خُصم أكثر من الحد» لهذا المورّد، ويعود المنتج ظاهرًا
+      // إن كانت هذه العلامة وحدها سبب إخفائه
+      let reshow = false;
       if (enabled) {
+        const before = await tx.product.findUnique({ where: { id: row.productId }, select: { isActive: true, metadata: true } });
+        reshow = before?.isActive === false && hiddenOnlyByCapStop(before.metadata, row.providerId);
         await tx.$executeRaw`
           UPDATE products SET metadata = metadata #- ARRAY[${CAP_STOP_KEY}::text, ${row.providerId}::text], "updatedAt" = now()
           WHERE id = ${row.productId}::uuid AND metadata ? ${CAP_STOP_KEY}::text`;
@@ -629,7 +652,7 @@ export class ProviderSetupService {
       const otherActive = await tx.productProvider.count({ where: { productId: row.productId, isActive: true } });
       await tx.product.update({
         where: { id: row.productId },
-        data: { delivery: otherActive > 0 ? DeliveryMode.AUTO_PROVIDER : DeliveryMode.MANUAL },
+        data: { delivery: otherActive > 0 ? DeliveryMode.AUTO_PROVIDER : DeliveryMode.MANUAL, ...(reshow && { isActive: true }) },
       });
     });
     await this.audit(actorId, enabled ? 'providers.auto_on' : 'providers.auto_off', linkId);

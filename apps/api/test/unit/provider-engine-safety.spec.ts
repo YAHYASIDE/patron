@@ -77,19 +77,20 @@ describe('ProviderEngine: حماية ما بعد الشراء', () => {
     raw: { order_id: 'ord_1', unitPrice: 9.5, priceAboveCap: true, cap: 8 },
   });
 
-  it('خصم فوق الحد: يُسلَّم الطلب، ويُطفأ الربط ويصير التسليم يدويًا، مع السبب والتدقيق وتنبيه عاجل', async () => {
+  it('خصم فوق الحد: يُسلَّم الطلب، ويُطفأ الربط ويُخفى المنتج (لا تسليم يدوي)، مع السبب والتدقيق وتنبيه عاجل', async () => {
     primary.fulfil.mockResolvedValue(aboveCap());
     const res = await engine.fulfilItem('item-1');
 
     expect(res.status).toBe('DELIVERED');
     expect(prisma.orderResult.createMany).toHaveBeenCalled();
     expect(prisma.productProvider.updateMany).toHaveBeenCalledWith({ where: { productId: 'p1', providerId: 'prov-1' }, data: { isActive: false } });
-    expect(prisma.product.updateMany).toHaveBeenCalledWith({ where: { id: 'p1', delivery: 'AUTO_PROVIDER' }, data: { delivery: 'MANUAL' } });
+    expect(prisma.product.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.product.updateMany).toHaveBeenCalledWith({ where: { id: 'p1', isActive: true }, data: { isActive: false } });
     // السبب في metadata المنتج تحت مفتاح المورّد
     const sqlArgs = prisma.$executeRaw.mock.calls[0].slice(1);
     expect(sqlArgs).toContain('supplierCapStop');
     expect(sqlArgs).toContain('prov-1');
-    expect(JSON.parse(sqlArgs.find((a: unknown) => typeof a === 'string' && a.startsWith('{')))).toMatchObject({ orderNumber: 'PTN-1', unitPrice: 9.5, cap: 8 });
+    expect(JSON.parse(sqlArgs.find((a: unknown) => typeof a === 'string' && a.startsWith('{')))).toMatchObject({ orderNumber: 'PTN-1', unitPrice: 9.5, cap: 8, hidProduct: true });
     expect(prisma.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'providers.link_stopped_above_cap' }) });
     const today = new Date().toISOString().slice(0, 10);
     expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
@@ -99,12 +100,14 @@ describe('ProviderEngine: حماية ما بعد الشراء', () => {
     expect(secondary.fulfil).not.toHaveBeenCalled();
   });
 
-  it('ربط آخر نشط للمنتج: يبقى التسليم تلقائيًا عبره', async () => {
+  it('ربط آخر نشط للمنتج: يبقى ظاهرًا ويُسلَّم تلقائيًا عبره، والعلامة بلا hidProduct', async () => {
     prisma.productProvider.count.mockResolvedValue(1);
     primary.fulfil.mockResolvedValue(aboveCap());
     await engine.fulfilItem('item-1');
     expect(prisma.productProvider.updateMany).toHaveBeenCalled();
     expect(prisma.product.updateMany).not.toHaveBeenCalled();
+    const mark = prisma.$executeRaw.mock.calls[0].slice(1).find((a: unknown) => typeof a === 'string' && a.startsWith('{'));
+    expect(JSON.parse(mark)).not.toHaveProperty('hidProduct');
   });
 
   it('نتيجة عادية لا توقف أي ربط ولا تنبّه', async () => {
@@ -118,7 +121,7 @@ describe('ProviderEngine: حماية ما بعد الشراء', () => {
     for (const errorCode of ['unauthorized', 'wallet_blocked']) {
       prisma.provider.update.mockClear();
       staff.notify.mockClear();
-      primary.fulfil.mockResolvedValue({ status: 'FAILED', errorCode, errorMessage: 'x', retryable: true, raw: null });
+      primary.fulfil.mockResolvedValue({ status: 'FAILED', errorCode, errorMessage: 'x', retryable: true, raw: { code: errorCode, accountRefusal: true } });
       secondary.fulfil.mockResolvedValue({ status: 'DELIVERED', providerRef: 'gd-1', results: [{ resultType: 'code', value: 'C' }], raw: {} });
       const res = await engine.fulfilItem('item-1');
       expect(res).toMatchObject({ status: 'DELIVERED', providerId: 'prov-2' });
@@ -127,6 +130,16 @@ describe('ProviderEngine: حماية ما بعد الشراء', () => {
         type: 'supplier.account', priority: 'URGENT', dedupeKey: 'supplier.account:prov-1', title: expect.stringContaining('bulkepin'),
       }));
     }
+  });
+
+  it('رفض 401/403 بلا علامة accountRefusal (Reloadly أو GamesDrop لمنتج واحد) لا يوقف المورّد ولا ينبّه', async () => {
+    for (const errorCode of ['http_403', 'http_401', 'forbidden', 'unauthorized']) {
+      primary.fulfil.mockResolvedValue({ status: 'FAILED', errorCode, errorMessage: 'Reloadly 403 on /topups', retryable: true, raw: { errorCode: 'FORBIDDEN' } });
+      secondary.fulfil.mockResolvedValue({ status: 'DELIVERED', providerRef: 'gd-1', results: [{ resultType: 'code', value: 'C' }], raw: {} });
+      await engine.fulfilItem('item-1');
+    }
+    expect(prisma.provider.update).not.toHaveBeenCalled();
+    expect(staff.notify).not.toHaveBeenCalled();
   });
 
   it('حالة عالقة (needsStaff): تنبيه واحد للبند مهما تكرر الاستعلام', async () => {

@@ -244,7 +244,7 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
       const e = err as ProviderHttpError;
       const refused = e instanceof ProviderHttpError && e.status !== null ? REFUSALS[e.status] : undefined;
       // رفض موثّق (4xx): لم يُخصم شيء. 422 = بيانات المستلم أو الطلب خاطئة، لن تتغيّر عند مورّد آخر
-      if (refused) return fail(beCode(e.body) ?? refused, e.message, e.status !== 422, safeBody(e.body));
+      if (refused) return fail(beCode(e.body) ?? refused, e.message, e.status !== 422, safeBody(e.body, e.status));
       // مهلة، انقطاع بعد الإرسال، 5xx أو رمز غير موثّق: ربما أُنشئ الطلب. لا شراء آخر.
       return this.unknownOutcome(req.idempotencyKey, e?.message ?? 'create order failed', e?.status ?? null);
     }
@@ -297,7 +297,7 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
   private preOrderFailure(err: unknown): FulfilOutcome {
     const e = err as ProviderHttpError;
     if (e instanceof ProviderHttpError && e.status !== null && REFUSALS[e.status]) {
-      return fail(beCode(e.body) ?? REFUSALS[e.status], e.message, e.status !== 422, safeBody(e.body));
+      return fail(beCode(e.body) ?? REFUSALS[e.status], e.message, e.status !== 422, safeBody(e.body, e.status));
     }
     return this.toTransportFailure(err);
   }
@@ -613,9 +613,15 @@ function beCode(body: unknown): string | undefined {
   return typeof c === 'string' && /^[a-z][a-z0-9_]{1,40}$/.test(c) ? c : undefined;
 }
 
-/** جسم الخطأ دون نص حر طويل: الرمز ومدة الانتظار فقط. */
-function safeBody(body: unknown) {
-  if (!body || typeof body !== 'object') return null;
-  const b = body as { code?: unknown; retry_after_seconds?: unknown };
-  return { code: beCode(body) ?? null, retryAfter: typeof b.retry_after_seconds === 'number' ? b.retry_after_seconds : null };
+/**
+ * جسم الخطأ دون نص حر طويل: الرمز ومدة الانتظار فقط. 401 (مفتاح مرفوض) و403 (المحفظة موقوفة) يخصّان الحساب كله
+ * لا هذا المنتج (الوثائق)، فيُعلَّمان accountRefusal ليوقف المحرّك المورّد وينبّه المالك.
+ */
+function safeBody(body: unknown, status: number | null = null) {
+  const b = (body && typeof body === 'object' ? body : {}) as { code?: unknown; retry_after_seconds?: unknown };
+  return {
+    code: beCode(body) ?? null,
+    retryAfter: typeof b.retry_after_seconds === 'number' ? b.retry_after_seconds : null,
+    ...((status === 401 || status === 403) && { accountRefusal: true }),
+  };
 }

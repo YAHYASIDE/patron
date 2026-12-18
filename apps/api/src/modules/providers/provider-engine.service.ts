@@ -34,8 +34,6 @@ const trialOpened = (item: object) => {
   return !!product && !product.isActive && trialOpens(product.metadata);
 };
 
-/** رموز رفض تعني أن المفتاح أو المحفظة عند المورّد لا تعمل: يُعلَّم المورّد متعثّرًا ويُنبَّه المالك. */
-const ACCOUNT_REFUSALS = new Set(['unauthorized', 'invalid_token', 'wallet_blocked', 'forbidden', 'http_401', 'http_403']);
 
 /** مفتاح علامة إيقاف الربط في metadata المنتج: { <providerId>: { at, orderNumber, unitPrice, cap } }. */
 export const CAP_STOP_KEY = 'supplierCapStop';
@@ -643,10 +641,11 @@ export class ProviderEngine {
     if (outcome.errorCode === 'transport_error' || outcome.errorCode.startsWith('http_5')) {
       await this.prisma.provider.update({ where: { id: providerId }, data: { isHealthy: false } });
     }
-    // مفتاح مرفوض أو محفظة موقوفة: كل شراء تالٍ سيُرفض، فلا يُرشَّح المورّد حتى يُصلح المالك الربط
-    if (ACCOUNT_REFUSALS.has(outcome.errorCode)) {
+    // مفتاح مرفوض أو محفظة موقوفة، حين يقول المحوّل صراحة إن الرفض للحساب كله (raw.accountRefusal): كل شراء
+    // تالٍ سيُرفض، فلا يُرشَّح المورّد حتى يُصلح المالك الربط. رفض 403 لمنتج واحد عند مورّد آخر لا يوقفه.
+    if ((outcome.raw as { accountRefusal?: unknown } | null)?.accountRefusal === true) {
       await this.prisma.provider.update({ where: { id: providerId }, data: { isHealthy: false } });
-      const blocked = outcome.errorCode === 'wallet_blocked' || outcome.errorCode === 'forbidden' || outcome.errorCode === 'http_403';
+      const blocked = outcome.errorCode === 'wallet_blocked';
       await this.staff?.notify({
         type: 'supplier.account',
         priority: 'URGENT',
@@ -681,10 +680,11 @@ export class ProviderEngine {
       await this.prisma.$transaction(async (tx) => {
         await tx.productProvider.updateMany({ where: { productId: item.productId, providerId }, data: { isActive: false } });
         const otherActive = await tx.productProvider.count({ where: { productId: item.productId, isActive: true } });
-        if (otherActive === 0) {
-          await tx.product.updateMany({ where: { id: item.productId, delivery: 'AUTO_PROVIDER' }, data: { delivery: 'MANUAL' } });
-        }
-        const mark = JSON.stringify({ at, orderNumber: item.order.orderNumber, unitPrice, cap });
+        // قاعدة المالك «لا شيء يدويًا»: بلا ربط آخر يُخفى المنتج (لا تسليم يدوي)، ويعود حين يعيد المالك التفعيل
+        const hid = otherActive === 0
+          ? (await tx.product.updateMany({ where: { id: item.productId, isActive: true }, data: { isActive: false } })).count > 0
+          : false;
+        const mark = JSON.stringify({ at, orderNumber: item.order.orderNumber, unitPrice, cap, ...(hid && { hidProduct: true }) });
         await tx.$executeRaw`
           UPDATE products SET metadata = COALESCE(metadata, '{}'::jsonb)
             || jsonb_build_object(${CAP_STOP_KEY}::text,
@@ -703,7 +703,7 @@ export class ProviderEngine {
         type: 'supplier.cap_breach',
         priority: 'URGENT',
         title: `خصم المورّد أكثر من الحد في الطلب ${item.order.orderNumber}`,
-        body: `ارتفع سعر المورّد بين التسعير والشراء: خُصم ${unitPrice ?? 'غير معروف'} دولار للقطعة من «${item.productNameAr}» والحد ${cap ?? 'غير معروف'} دولار. سُلّم الطلب، وأوقفنا ربط هذا المنتج بالمورّد حتى تراجع السعر وتعيد تفعيل التسليم التلقائي.`,
+        body: `ارتفع سعر المورّد بين التسعير والشراء: خُصم ${unitPrice ?? 'غير معروف'} دولار للقطعة من «${item.productNameAr}» والحد ${cap ?? 'غير معروف'} دولار. سُلّم الطلب، وأوقفنا ربط هذا المنتج بالمورّد (وأُخفي المنتج إن لم يكن له مورّد آخر) حتى تراجع السعر وتعيد تفعيل التسليم التلقائي.`,
         link: `/suppliers/${providerId}`,
         dedupeKey: `supplier.cap_breach:${item.productId}:${at.slice(0, 10)}`,
         entityType: 'Product',

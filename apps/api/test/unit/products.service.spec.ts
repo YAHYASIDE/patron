@@ -493,6 +493,13 @@ describe('ProductsService', () => {
       expect(keepInternalMetadata({ ownerHidden: true }, { guide: 2 })).toEqual({ guide: 2, ownerHidden: true });
     });
 
+    it('owner showing or hiding by hand clears the «supplier charged above the cap» stop; ordinary edits keep it', () => {
+      const stop = { supplierCapStop: { 'prov-1': { hidProduct: true } } };
+      expect(ownerMetadata({ metadata: { ...stop, guide: 1 }, isActive: false }, { isActive: true })).toEqual({ guide: 1 });
+      expect(ownerMetadata({ metadata: stop, isActive: true }, { isActive: false })).toEqual({ ownerHidden: true });
+      expect(keepInternalMetadata(stop, { guide: 2 })).toEqual({ guide: 2, ...stop });
+    });
+
     it('a deleted or unknown product is a 404', async () => {
       prisma.product.findFirst.mockResolvedValue(null);
       await expect(service.setPriceLock('nope', true, 'owner')).rejects.toBeInstanceOf(NotFoundException);
