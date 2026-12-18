@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { isAuthed, me } from '@/lib/api';
 import { useT } from '@/lib/i18n';
 import { BellIcon } from './discovery-icons';
+import { buzz, play } from '@/lib/sounds';
 
 /** Pages that mark notifications read can fire this to update the badge at once. */
 export const UNREAD_EVENT = 'patron-unread-changed';
@@ -21,16 +22,30 @@ export default function NotificationBell({ className = '' }: { className?: strin
   const pathname = usePathname();
   const [authed, setAuthed] = useState(false);
   const [count, setCount] = useState(0);
+  // آخر عدد معروف: أول قراءة أساسٌ لا خبر، وكل زيادة بعدها رنّة واهتزاز قصير
+  const last = useRef<number | null>(null);
 
   useEffect(() => {
     const on = isAuthed();
     setAuthed(on);
-    if (!on) return;
+    if (!on) {
+      last.current = null; // حساب آخر بعد الخروج: يبدأ من أساس جديد
+      return;
+    }
     let alive = true;
     const load = () => {
       if (document.visibilityState === 'hidden') return;
       me.unreadCount()
-        .then((r) => alive && setCount(Math.max(0, r.count ?? 0)))
+        .then((r) => {
+          if (!alive) return;
+          const next = Math.max(0, r.count ?? 0);
+          if (last.current !== null && next > last.current) {
+            play('notify');
+            buzz([30, 60, 30]);
+          }
+          last.current = next;
+          setCount(next);
+        })
         .catch(() => alive && setCount(0));
     };
     load();

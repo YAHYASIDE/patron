@@ -1,8 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../alerts/alert_platform.dart';
+import '../alerts/alert_rules.dart';
 import '../app.dart';
 import '../settings.dart';
 import 'bank_reading_screen.dart';
+import 'home_screen.dart' show muteEndText;
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -13,14 +16,63 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool? _biometricAvailable;
+  NotifyPermission? _permission;
+
+  /// العودة من إعدادات أندرويد: نعيد قراءة حالة إذن الإشعارات.
+  AppLifecycleListener? _life;
+
+  @override
+  void dispose() {
+    _life?.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final ok = await Services.of(context).session.biometricAvailable();
-      if (mounted) setState(() => _biometricAvailable = ok);
+    _life = AppLifecycleListener(onResume: () {
+      if (mounted) _refreshPermission(Services.of(context).alerts.platform);
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final s = Services.of(context);
+      final ok = await s.session.biometricAvailable();
+      if (mounted) setState(() => _biometricAvailable = ok);
+      await _refreshPermission(s.alerts.platform);
+    });
+  }
+
+  Future<void> _refreshPermission(AlertPlatform platform) async {
+    if (!platform.supported) return;
+    try {
+      final p = await platform.permission();
+      if (mounted) setState(() => _permission = p);
+    } on Object {
+      // الجسر غير متاح: نخفي السطر
+    }
+  }
+
+  Future<void> _fixPermission() async {
+    final platform = Services.of(context).alerts.platform;
+    if (_permission == NotifyPermission.denied) {
+      final p = await platform.requestPermission();
+      if (mounted) setState(() => _permission = p);
+      if (p == NotifyPermission.granted) return;
+    }
+    // رُفض سابقًا أو أُطفئ من أندرويد: النظام لا يعيد السؤال، فنفتح إعدادات إشعارات التطبيق.
+    await platform.openSettings();
+  }
+
+  Future<void> _tryTone(AlertLevel level) async {
+    final s = Services.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final r = await s.alerts.test(level);
+    final text = switch (r) {
+      PlayResult.played => null,
+      PlayResult.silent => 'الهاتف على الوضع الصامت: ارفع وضع الرنين لتسمع النغمة.',
+      PlayResult.vibrate => 'الهاتف على وضع الاهتزاز: ارفع وضع الرنين لتسمع النغمة.',
+      PlayResult.unsupported => 'تجربة النغمة متاحة على أندرويد فقط.',
+    };
+    if (text != null) messenger.showSnackBar(SnackBar(content: Text(text)));
   }
 
   Future<void> _confirmLogout() async {
@@ -77,6 +129,70 @@ class _SettingsScreenState extends State<SettingsScreen> {
               title: const Text('تسجيل الخروج'),
               onTap: _confirmLogout,
             ),
+            const _Header('الأصوات والتنبيهات'),
+            if (_permission != null && _permission != NotifyPermission.granted)
+              ListTile(
+                leading: const Icon(Icons.notifications_off_outlined, color: Colors.red),
+                title: const Text('الإشعارات غير مسموح بها'),
+                subtitle: const Text('لن يصلك تنبيه والتطبيق في الخلفية. اضغط للسماح.'),
+                onTap: _fixPermission,
+              ),
+            SwitchListTile(
+              secondary: const Icon(Icons.notifications_active_outlined),
+              title: const Text('أصوات الإشعارات'),
+              subtitle: const Text('نغمة قوية للعاجل (إيصالات الدفع، الشحن، فشل المورّد، الاسترجاع، النسخ الاحتياطي) ونغمة هادئة للباقي.'),
+              value: s.settings.alertSounds,
+              onChanged: s.settings.setAlertSounds,
+            ),
+            SwitchListTile(
+              secondary: const Icon(Icons.vibration),
+              title: const Text('الاهتزاز'),
+              subtitle: const Text('اهتزاز طويل للعاجل وقصير للعادي والتطبيق مفتوح.'),
+              value: s.settings.vibration,
+              onChanged: s.settings.setVibration,
+            ),
+            SwitchListTile(
+              secondary: const Icon(Icons.touch_app_outlined),
+              title: const Text('أصوات اللمس'),
+              subtitle: const Text('نقرة خفيفة واهتزاز بسيط عند لمس الأزرار والقوائم.'),
+              value: s.settings.touchSounds,
+              onChanged: s.settings.setTouchSounds,
+            ),
+            ListTile(
+              leading: Icon(s.alerts.muted ? Icons.notifications_off : Icons.timer_outlined),
+              title: const Text('كتم مؤقت لمدة ساعة'),
+              subtitle: Text(s.alerts.muted
+                  ? 'مكتوم حتى ${muteEndText(s.settings.mutedUntil)}. التنبيهات تظهر بلا صوت.'
+                  : 'يوقف الأصوات والاهتزاز وإعادة التنبيه ساعة واحدة.'),
+              trailing: s.alerts.muted
+                  ? TextButton(onPressed: s.alerts.unmute, child: const Text('إلغاء الكتم'))
+                  : TextButton(onPressed: s.alerts.muteForAnHour, child: const Text('اكتم')),
+            ),
+            ListTile(
+              leading: const Icon(Icons.priority_high, color: Colors.red),
+              title: const Text('نغمة «عاجل»'),
+              trailing: OutlinedButton.icon(
+                onPressed: () => _tryTone(AlertLevel.urgent),
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('جرّب الصوت'),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.notifications_none),
+              title: const Text('نغمة «عادي»'),
+              trailing: OutlinedButton.icon(
+                onPressed: () => _tryTone(AlertLevel.normal),
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('جرّب الصوت'),
+              ),
+            ),
+            if (s.alerts.platform.supported)
+              ListTile(
+                leading: const Icon(Icons.tune),
+                title: const Text('إعدادات إشعارات النظام'),
+                subtitle: const Text('قناتا «عاجل» و«عادي» في أندرويد: الصوت، الاهتزاز، الظهور فوق الشاشة.'),
+                onTap: () => s.alerts.platform.openSettings(),
+              ),
             if (s.bank.supported) ...[
               const _Header('إشعارات البنك'),
               ListTile(

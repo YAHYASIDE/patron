@@ -125,3 +125,18 @@ export const TrashIcon = ({ className, size }: P) => (
     <path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" />
   </svg>
 );
+
+// مكبّر الصوت: مفعّل بموجتين، ومكتوم بعلامة ×
+export const SpeakerIcon = ({ className, size, muted }: P & { muted?: boolean }) => (
+  <svg {...base(size)} className={className}>
+    <path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z" />
+    {muted ? (
+      <path d="m16 9.5 5 5M21 9.5l-5 5" />
+    ) : (
+      <>
+        <path d="M15.5 9a4.2 4.2 0 0 1 0 6" />
+        <path d="M18.2 6.5a7.8 7.8 0 0 1 0 11" />
+      </>
+    )}
+  </svg>
+);

@@ -3,6 +3,10 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 
+import 'alerts/alert_center.dart';
+import 'alerts/alert_platform.dart';
+import 'alerts/touch_feedback.dart';
+
 import 'api/api_client.dart';
 import 'app.dart';
 import 'auth/biometric.dart';
@@ -14,9 +18,13 @@ import 'bank/notice_queue.dart';
 import 'settings.dart';
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+  // بدل WidgetsFlutterBinding.ensureInitialized(): الربط نفسه مع وسيط أصوات اللمس.
+  PatronBinding();
 
   final settings = await AppSettings.load();
+  final alertsPlatform = MethodChannelAlerts();
+  TouchFeedback.enabled = () => settings.touchSounds;
+  if (alertsPlatform.supported) TouchFeedback.click = alertsPlatform.click;
   final api = ApiClient(
     httpClient: http.Client(),
     baseUrl: () => settings.apiUrl,
@@ -36,8 +44,19 @@ Future<void> main() async {
     canUpload: () => session.state == SessionState.signedIn,
   );
 
-  runApp(PatronAdminApp(
-    services: AppServices(settings: settings, api: api, session: session, bank: bank),
-  ));
+  final services = AppServices(
+    settings: settings,
+    api: api,
+    session: session,
+    bank: bank,
+    alerts: (openUrl) => AlertCenter(
+      settings: settings,
+      api: api,
+      platform: alertsPlatform,
+      openUrl: openUrl,
+      canPoll: () => session.state == SessionState.signedIn,
+    ),
+  );
+  runApp(PatronAdminApp(services: services));
   await session.init();
 }

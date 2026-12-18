@@ -22,7 +22,9 @@ description: >-
    event; payments/refunds/support/feedback call it for actions without outbox events).
    API `GET /admin/staff-notifications?state=open|all|resolved` (+ read, read-all, resolve, prefs
    with muted types). Reminders: repeatable job re-raises open HIGH/URGENT notices after 15/30
-   min, at most 6 times. Dashboard: `components/StaffBell.tsx`, `/notifications`.
+   min, at most 6 times. Dashboard: `components/StaffBell.tsx` (polls 25 s visible / 90 s hidden; new
+   NORMAL/LOW → `notify`, HIGH/URGENT → `urgent` repeated every 60 s up to 5 times until opened; top toast,
+   «(n)» in the tab title, favicon dot), `/notifications`. Store bell rings `notify` when the unread count rises.
 
 ## Adding a notice
 - Pick a stable `type` (`domain.event`), priority by urgency (URGENT = money or customers

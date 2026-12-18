@@ -7,7 +7,9 @@ import Link from 'next/link';
 import { isAuthed, logout } from '@/lib/api';
 import WakeBanner from '@/components/WakeBanner';
 import ErrorReporter from '@/components/ErrorReporter';
-import { usePulse, beep, soundOn, systemNotify, AlertsButton, Toast, type PulseEvent } from '@/components/Pulse';
+import { usePulse, systemNotify, SoundButton, Toast, type PulseEvent } from '@/components/Pulse';
+import { ALERTS_ACK, firstRing, isInboxLive, type AlertEvent } from '@/lib/alerts';
+import { installTapSounds, play } from '@/lib/sounds';
 
 type NavItem = { href: string; label: string; icon: string };
 type NavGroup = { id: string; label: string | null; items: NavItem[] };
@@ -344,12 +346,24 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     document.addEventListener('keydown', esc);
     return () => document.removeEventListener('keydown', esc);
   }, [open]);
-  const [toast, setToast] = useState<PulseEvent | null>(null);
+  const [toast, setToast] = useState<AlertEvent | null>(null);
   const closeToast = useCallback(() => setToast(null), []);
+  // منبثق واحد أعلى الشاشة: العادي لا يغطي عاجلًا ما زال ظاهرًا
+  const showAlert = useCallback((ev: AlertEvent) => setToast((cur) => (cur?.urgent && !ev.urgent ? cur : ev)), []);
+  // نقرة خفيفة عند لمس الأزرار والروابط، وأول لمسة تفتح الصوت للتنبيهات
+  useEffect(() => installTapSounds(), []);
+  // فتح الجرس أو إشعار منه يعني أن المالك رأى التنبيه: يُغلق المنبثق
+  useEffect(() => {
+    window.addEventListener(ALERTS_ACK, closeToast);
+    return () => window.removeEventListener(ALERTS_ACK, closeToast);
+  }, [closeToast]);
   // new order or transfer while the dashboard is open: sound, toast, browser notification
-  const pulse = usePulse(ready, (ev) => {
-    if (soundOn()) beep();
-    setToast(ev);
+  const pulse = usePulse(ready, (ev: PulseEvent) => {
+    // التحويل يعلنه مركز الإشعارات حين يعمل (إشعار مهم بتنبيه عاجل)، فلا يُعلَن مرتين
+    if (ev.kind === 'transfer' && isInboxLive()) return;
+    if (ev.kind === 'transfer') play('urgent');
+    else if (firstRing(ev.href)) play('notify');
+    showAlert(ev);
     systemNotify(ev, (href) => router.push(href));
   });
   const pendingCodes = pulse?.pendingVerifications ?? 0;
@@ -496,8 +510,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 {pendingCodes} رمز بانتظار الإرسال
               </Link>
             )}
-            <StaffBell />
-            <AlertsButton />
+            <StaffBell onAlert={showAlert} />
+            <SoundButton />
             <span className="grid h-9 w-9 flex-none place-items-center rounded-full bg-teal/15 text-sm font-bold text-teal">
               A
             </span>

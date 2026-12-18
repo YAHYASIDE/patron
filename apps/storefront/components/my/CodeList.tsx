@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useT, tNow } from '@/lib/i18n';
 import { catalog } from '@/lib/api';
+import { play } from '@/lib/sounds';
 import { isSingleCode, redeemLink, regionOf, type RedeemSource } from '@/lib/redeem-links';
 import { BoltIcon, CheckIcon } from '@/components/icons';
 import { WhatsAppMark } from '@/components/WhatsAppHelp';
@@ -57,6 +58,7 @@ export default function CodeList({ values, product, productId }: { values: Revea
   // ينسخ الكود دون انتظار، فيبقى فتح الرابط داخل لمسة الزبون (وإلا منعه المتصفح)
   function copyForRedeem(value: string) {
     navigator.clipboard?.writeText(value).catch(() => undefined);
+    play('success');
     setToast(true);
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(false), 3500);
@@ -65,6 +67,7 @@ export default function CodeList({ values, product, productId }: { values: Revea
   async function copy(i: number, value: string) {
     try {
       await navigator.clipboard.writeText(value);
+      play('success');
       setCopied(i);
       setTimeout(() => setCopied((c) => (c === i ? null : c)), 1800);
     } catch {

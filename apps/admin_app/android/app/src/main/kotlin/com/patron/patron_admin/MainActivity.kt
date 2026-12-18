@@ -1,5 +1,6 @@
 package com.patron.patron_admin
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
@@ -16,12 +17,17 @@ import io.flutter.plugin.common.MethodChannel
  * FlutterFragmentActivity because local_auth needs a FragmentActivity.
  * Also hosts the bridge to the bank-notification listener
  * (lib/bank/listener_channel.dart).
+ *
+ * وجسر تنبيهات الفريق (lib/alerts/alert_platform.dart): القنوات، النغمات، الاهتزاز،
+ * نقرة اللمس، وطلب إذن الإشعارات على أندرويد 13 فما فوق.
  */
 class MainActivity : FlutterFragmentActivity() {
 
     companion object {
         private const val METHODS = "patron/bank_listener"
         private const val EVENTS = "patron/bank_listener/events"
+        private const val ALERTS = "patron/alerts"
+        private const val NOTIFY_PERMISSION_REQUEST = 4021
 
         /** Words that make an installed app worth suggesting. A suggestion only: the owner decides. */
         private val BANK_HINTS = listOf(
@@ -30,9 +36,53 @@ class MainActivity : FlutterFragmentActivity() {
         )
     }
 
+    /** نتيجة طلب إذن الإشعارات المنتظرة حتى يجيب المالك. */
+    private var pendingPermission: MethodChannel.Result? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        StaffAlerts.ensureChannels(this)
+        MethodChannel(messenger, ALERTS).setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "notify" -> {
+                        StaffAlerts.post(
+                            this,
+                            call.argument<Int>("id") ?: 1,
+                            call.argument<String>("channel") ?: StaffAlerts.NORMAL,
+                            call.argument<String>("title") ?: "",
+                            call.argument<String>("body") ?: "",
+                            call.argument<Int>("count") ?: 1,
+                        )
+                        result.success(null)
+                    }
+                    "cancel" -> {
+                        StaffAlerts.cancel(this, call.argument<Int>("id") ?: 1)
+                        result.success(null)
+                    }
+                    "play" -> result.success(StaffAlerts.play(this, call.argument<Boolean>("urgent") ?: false))
+                    "vibrate" -> {
+                        StaffAlerts.vibrate(this, call.argument<Boolean>("urgent") ?: false)
+                        result.success(null)
+                    }
+                    "click" -> {
+                        StaffAlerts.click(this)
+                        result.success(null)
+                    }
+                    "permission" -> result.success(permissionState())
+                    "requestPermission" -> requestNotifyPermission(result)
+                    "openSettings" -> {
+                        StaffAlerts.openSettings(this)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("ALERTS", e.javaClass.simpleName, null)
+            }
+        }
 
         MethodChannel(messenger, METHODS).setMethodCallHandler { call, result ->
             try {
@@ -84,7 +134,34 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onDestroy() {
         BankNotificationListener.eventSink = null
+        pendingPermission?.success(permissionState())
+        pendingPermission = null
         super.onDestroy()
+    }
+
+    /** "granted" أو "denied" (يمكن السؤال) أو "blocked" (مطفأ من إعدادات أندرويد). */
+    private fun permissionState(): String = when {
+        StaffAlerts.canPost(this) -> "granted"
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED -> "denied"
+        else -> "blocked"
+    }
+
+    private fun requestNotifyPermission(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || StaffAlerts.canPost(this)) {
+            result.success(permissionState())
+            return
+        }
+        pendingPermission?.success(permissionState())
+        pendingPermission = result
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_PERMISSION_REQUEST)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != NOTIFY_PERMISSION_REQUEST) return
+        pendingPermission?.success(permissionState())
+        pendingPermission = null
     }
 
     /** True only when the owner enabled us in Settings › Notification access. */
