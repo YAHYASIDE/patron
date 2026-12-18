@@ -84,8 +84,9 @@ export function groupBrands(products: Product[]): Brand[] {
     const { head } = commonEdges(names);
     const title = first.game?.nameAr || (head.length ? head.join(' ') : names[0]);
     const withImage = list.find((x) => x.imageUrl);
+    // منتجات الأقسام الكبيرة (مفاتيح الألعاب، بطاقات الدول الأخرى) لا بطاقة علامة لها في /art/brand: تبقى صورتها كما هي
     const image = withImage?.imageUrl
-      ? PACK_ART.test(withImage.imageUrl)
+      ? PACK_ART.test(withImage.imageUrl) && !bulkOf(first.category?.slug)
         ? withImage.imageUrl.replace(PACK_ART, `/art/brand/${key}.svg`)
         : withImage.imageUrl
       : null;

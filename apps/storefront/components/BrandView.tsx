@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { arabicName } from '@/lib/api';
 import { cart } from '@/lib/cart';
 import { money } from '@/lib/format';
 import { denominationLabel, type Brand } from '@/lib/brands';
@@ -88,6 +89,8 @@ export default function BrandView({
   const [fieldErr, setFieldErr] = useState<{ key: string; msg: string } | null>(null);
   const fieldRefs = useRef<Record<string, HTMLInputElement | HTMLSelectElement | null>>({});
   const isNew = useIsNew(brand);
+  // صورة العلامة إن لم تُحمَّل (ملف غير موجود، انقطاع) يحلّ محلها الحرف الأول
+  const [imageBroken, setImageBroken] = useState(false);
   const reviews = useReviews(useMemo(() => brand.products.map((p) => p.id), [brand.products]));
   // account details used before for this game, and whether to keep these ones
   const saved = useSavedInputs(product.gameId);
@@ -177,7 +180,8 @@ export default function BrandView({
     cart.add({
       productId: product.id,
       sku: product.sku,
-      nameAr: product.nameAr || product.nameEn,
+      // الاسم العربي الأصلي (لا الاسم المعروض بالفرنسية أو الإنجليزية) كي تعرض السلّة الاسم الصحيح عند العودة إلى العربية
+      nameAr: arabicName(product),
       nameEn: product.nameEn || product.nameAr,
       imageUrl: product.imageUrl,
       unitPrice: product.sellPrice,
@@ -225,9 +229,14 @@ export default function BrandView({
         {/* brand card */}
         <aside className="surface flex gap-4 rounded-2xl p-4 shadow-card lg:sticky lg:top-20 lg:flex-col lg:p-5">
           <div className="aspect-square w-24 flex-none overflow-hidden rounded-xl bg-[rgb(var(--surface-2))] lg:w-full">
-            {brand.image ? (
+            {brand.image && !imageBroken ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={brand.image} alt={brand.title} className="h-full w-full object-cover" />
+              <img
+                src={brand.image}
+                alt={brand.title}
+                onError={() => setImageBroken(true)}
+                className="h-full w-full object-cover"
+              />
             ) : (
               <div className="grid h-full place-items-center text-3xl font-extrabold text-teal/40">
                 {brand.title.slice(0, 1)}
@@ -482,7 +491,8 @@ export default function BrandView({
             )}
           </Section>
 
-          {product.description && (
+          {/* الوصف بالعربية فقط، كما في بطاقة العلامة على الشاشات الأوسع */}
+          {product.description && lang === 'ar' && (
             <p className="px-4 text-sm leading-relaxed text-muted sm:hidden">{product.description}</p>
           )}
         </div>
