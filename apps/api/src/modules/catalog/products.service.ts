@@ -16,7 +16,7 @@ import { availabilityMap } from './availability';
  * well but leaves an unused binding — and, more importantly, hid the intent.
  * Naming it makes the rule explicit: provider cost is never exposed publicly,
  * and how the owner delivers (`selfDelivery`) only reaches customers as `inStock`.
- * The stock count is capped at `maxPerOrder` and the restock alert level is dropped.
+ * يُقصّ عدد المخزون عند `maxPerOrder`، ويُحذف حدّ تنبيه نقصه.
  */
 function withoutCost<
   T extends {
