@@ -280,6 +280,29 @@ export const suppliers = {
     api.post<{ ok: boolean; status: string; providerRef?: string; error?: string; message?: string }>(`/admin/providers/${id}/test-order`),
   products: (q: string) =>
     api.get<{ data: ProductHit[] }>(`/admin/catalog/products?limit=8&search=${encodeURIComponent(q.trim())}`),
+  startPriceExport: () => api.post<{ started: boolean; status: PriceExportStatus | null }>('/admin/providers/price-export'),
+};
+
+/** Contract: apps/api/src/modules/providers/price-export.service.ts (ExportStatus). */
+export type PriceExportSupplier = {
+  state: 'pending' | 'running' | 'done' | 'failed' | 'skipped';
+  rows: number;
+  reason?: string;
+};
+
+export type PriceExportStatus = {
+  state: 'running' | 'done' | 'failed';
+  startedAt: string;
+  finishedAt: string | null;
+  heartbeatAt: string;
+  totalRows: number;
+  suppliers: Record<string, PriceExportSupplier>;
+  fileName: string | null;
+  sizeBytes: number | null;
+  lastFile: { name: string; size: number; rows: number; finishedAt: string } | null;
+  error?: string;
+  /** «جارٍ» لكن لم يتقدّم منذ 10 دقائق (أُعيد تشغيل الخادم): يمكن البدء من جديد. */
+  stale?: boolean;
 };
 
 /** "1.50 USD" with Latin digits. */

@@ -7,6 +7,7 @@ import { dateTime, num } from '@/lib/format';
 import { Chip, Empty, Skeleton } from '@/components/IntelBits';
 import { money, SUPPLIER_ABOUT, type SupplierCard } from '@/lib/suppliers';
 import { ConnectCard, PriceWatch, ReloadlyConnect } from '@/components/suppliers/SupplierTools';
+import { PriceExport } from '@/components/suppliers/PriceExport';
 
 /**
  * «المورّدون» (طلب المالك، 18 ديسمبر 2026): بطاقة لكل مورّد تفتح صفحته الكاملة، ورابط لمقارنة الأسعار.
@@ -43,6 +44,8 @@ export default function SuppliersPage() {
 
       {data && !has('gamesdrop') && <ConnectCard onDone={() => reload()} />}
       {data && !has('reloadly') && <ReloadlyConnect onDone={() => reload()} />}
+
+      <PriceExport />
 
       <PriceWatch />
     </div>
