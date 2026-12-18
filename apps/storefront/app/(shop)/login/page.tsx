@@ -11,7 +11,7 @@ import { refreshMe } from '@/lib/session';
 import { COUNTRIES, DEFAULT_COUNTRY, nationalNumberProblem, toE164 } from '@/lib/countries';
 import PhoneField from '@/components/PhoneField';
 import WhatsAppHelp from '@/components/WhatsAppHelp';
-import { browseAsGuest } from '@/lib/guest';
+import { isPrivatePath } from '@/lib/private-paths';
 import { ShieldIcon } from '@/components/icons';
 import ContactField, { FormError, PasswordInput, type ContactValue } from '@/components/auth/ContactField';
 import PasskeyButton from '@/components/auth/PasskeyButton';
@@ -91,10 +91,10 @@ function LoginInner() {
     router.replace(next);
   }
 
-  // browse first; signing in is asked again only to buy
+  // التصفّح مفتوح للزوّار: التخطّي يعيده إلى ما كان يتصفّحه، والصفحات الشخصية تطلب الدخول من جديد
   function skip() {
-    browseAsGuest();
-    router.replace(/^\/(checkout|orders|account)/.test(next) ? '/' : next);
+    const path = next.split(/[?#]/)[0];
+    router.replace(path === '/checkout' ? '/cart' : isPrivatePath(path) ? '/' : next);
   }
 
   const skipLink = (
@@ -188,6 +188,11 @@ function LoginInner() {
           <>
             <h1 className="text-2xl font-extrabold">{t('أهلًا بك في patron')}</h1>
             <p className="mt-1.5 text-sm text-muted">{t('ادخل برقم واتساب واسمك، بلا كلمة مرور.')}</p>
+            {next === '/checkout' && (
+              <p role="status" className="mt-3 rounded-xl border border-teal/25 bg-teal/10 px-3.5 py-2.5 text-sm font-semibold text-teal">
+                {t('سجّل الدخول لإتمام طلبك. سلّتك محفوظة كما هي.')}
+              </p>
+            )}
 
             <form
               onSubmit={start}

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { catalog } from '@/lib/api';
+import { catalog, isAuthed } from '@/lib/api';
 import { useCart } from '@/lib/hooks';
 import { cart, lineName, type CartItem } from '@/lib/cart';
 import { useCurrency } from '@/lib/currency';
@@ -46,6 +46,9 @@ async function refreshPrices(items: CartItem[]): Promise<Record<string, Change>>
 
 export default function CartPage() {
   const t = useT();
+  // الزائر يملأ سلّته دون حساب؛ الدخول يُطلب عند الدفع فقط (بعد التحميل كي لا يختلف عن عرض الخادم)
+  const [guest, setGuest] = useState(false);
+  useEffect(() => setGuest(!isAuthed()), []);
   const lang = useLang();
   const { items, total } = useCart();
   const currency = useCurrency();
@@ -205,6 +208,9 @@ export default function CartPage() {
             <Link href="/checkout" className="btn-brand mt-5 block rounded-xl py-3 text-center text-[15px] font-bold">
               {t('متابعة الدفع')}
             </Link>
+            {guest && (
+              <p className="mt-2 text-center text-xs text-muted">{t('ستدخل برقم واتساب قبل الدفع، وتبقى سلّتك كما هي.')}</p>
+            )}
             <Link
               href="/products"
               className="mt-2 block rounded-xl border border-[rgb(var(--line))] py-3 text-center text-sm font-bold text-muted transition hover:text-[rgb(var(--text))]"

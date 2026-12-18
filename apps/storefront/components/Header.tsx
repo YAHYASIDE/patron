@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useCart } from '@/lib/hooks';
 import { isAuthed } from '@/lib/api';
 import { useT } from '@/lib/i18n';
+import { loginHref } from '@/lib/private-paths';
 import { CartIcon, MenuIcon, CloseIcon, UserIcon, HomeIcon, GridIcon } from './icons';
 import { BagIcon, BellIcon, ChatIcon, HeartIcon, KeyIcon, WalletIcon } from './my/icons';
 import ThemeToggle from './ThemeToggle';
@@ -22,6 +23,8 @@ const NAV: Entry[] = [
   { href: '/products', label: 'كل المنتجات', icon: GridIcon },
   { href: '/orders', label: 'طلباتي', icon: BagIcon },
 ];
+// الزائر لا طلبات له بعد: «طلباتي» تظهر بعد الدخول فقط
+const navFor = (authed: boolean) => (authed ? NAV : NAV.filter((n) => n.href !== '/orders'));
 
 // the customer's own pages
 const ACCOUNT: Entry[] = [
@@ -33,10 +36,8 @@ const ACCOUNT: Entry[] = [
   { href: '/support', label: 'الدعم', icon: ChatIcon },
 ];
 // a guest keeps hearts in this browser, so the favourites page works without an account
-const GUEST: Entry[] = [
-  { href: '/favorites', label: 'المفضّلة', icon: HeartIcon },
-  { href: '/login', label: 'تسجيل الدخول', icon: UserIcon },
-];
+// (زر «تسجيل الدخول» نفسه ظاهر في الشريط دائمًا للزائر)
+const GUEST: Entry[] = [{ href: '/favorites', label: 'المفضّلة', icon: HeartIcon }];
 
 /** The page a link belongs to: "/orders/123" is still "طلباتي". */
 const isHere = (pathname: string, href: string) =>
@@ -59,6 +60,30 @@ function MenuLink({ entry, here, role }: { entry: Entry; here: boolean; role?: s
         <Icon size={18} />
       </span>
       <span className="min-w-0 truncate">{t(entry.label)}</span>
+    </Link>
+  );
+}
+
+/**
+ * زر الدخول الظاهر للزائر بدل قائمة الحساب، على كل الشاشات. يعيده بعد الدخول إلى
+ * الصفحة التي كان فيها (مع ?بحثه)، وصفحة الدخول تتحقّق من المسار (safeNext).
+ */
+function SignInButton() {
+  const t = useT();
+  const router = useRouter();
+  const pathname = usePathname();
+  if (pathname === '/login') return null;
+  return (
+    <Link
+      href={loginHref(pathname)}
+      onClick={(e) => {
+        e.preventDefault();
+        router.push(loginHref(window.location.pathname + window.location.search));
+      }}
+      className="btn-brand flex h-9 flex-none items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 text-[13px] font-bold min-[360px]:h-10 min-[360px]:px-3 min-[360px]:text-sm"
+    >
+      <UserIcon size={17} className="hidden min-[400px]:block" />
+      {t('تسجيل الدخول')}
     </Link>
   );
 }
@@ -133,7 +158,7 @@ export default function Header() {
         <nav className="ms-4 hidden items-center gap-1 lg:flex">
           {/* زر الأقسام الجانبي أولًا (طلب المالك): أقسام الاستخدام لبطاقات الدول الأخرى */}
           <CardUsesButton className="inline-flex items-center gap-1.5 rounded-lg bg-teal/10 px-3 py-2 text-[15px] font-bold text-teal transition hover:bg-teal/15" />
-          {NAV.map((n) => (
+          {navFor(authed).map((n) => (
             <Link
               key={n.label}
               href={n.href}
@@ -157,9 +182,13 @@ export default function Header() {
           {/* الشاشات المتوسطة: زر الأقسام أيقونة؛ الهاتف: في القائمة، والعريضة: في الشريط */}
           <CardUsesButton compact className={`${ICON} hidden sm:grid lg:hidden`} />
           <NotificationBell className="h-9 w-9 min-[360px]:h-10 min-[360px]:w-10" />
-          <div className="hidden sm:block">
-            <AccountMenu authed={authed} />
-          </div>
+          {authed ? (
+            <div className="hidden sm:block">
+              <AccountMenu authed />
+            </div>
+          ) : (
+            <SignInButton />
+          )}
           <Link href="/cart" aria-label={t('السلّة')} className={`relative ${ICON}`}>
             <CartIcon size={20} />
             {count > 0 && (
@@ -183,7 +212,7 @@ export default function Header() {
         <nav className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-[rgb(var(--line))] bg-[rgb(var(--surface))] px-4 pb-3 pt-2 shadow-float lg:hidden">
           <div className="grid gap-0.5">
             <CardUsesButton className={`${ITEM} w-full !text-teal [&>svg]:box-content [&>svg]:rounded-lg [&>svg]:bg-teal/10 [&>svg]:p-1.5`} />
-            {NAV.map((n) => (
+            {navFor(authed).map((n) => (
               <MenuLink key={n.label} entry={n} here={isHere(pathname, n.href)} />
             ))}
             <UsdtNavLink className={ITEM} />
