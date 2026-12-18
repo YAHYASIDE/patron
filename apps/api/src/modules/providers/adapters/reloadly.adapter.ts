@@ -58,6 +58,8 @@ interface Operator {
   maxAmount?: number | null;
   pin?: boolean;
   senderCurrencyCode?: string;
+  /** رسوم الشحن الدولي إن أعلنها Reloadly: ثابتة بعملة الحساب ونسبة مئوية. */
+  fees?: { international?: number | null; internationalPercentage?: number | null } | null;
 }
 
 interface Topup {
@@ -200,13 +202,13 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
       if (!amountAllowed(op, sku.amount)) return fail('bad_amount', `Amount ${sku.amount} is not offered by this operator`, false);
       const rate = Number(op.fx?.rate);
       if (!Number.isFinite(rate) || rate <= 0) return fail('bad_quote', 'Reloadly returned no usable exchange rate', true);
-      cost = round4(sku.amount / rate);
+      cost = withFees(sku.amount / rate, op.fees);
     } else {
       // قيمة بعملة الحساب: يجب أن يكون الحساب بالدولار (عملة تكلفتنا وأسعارنا)
       const sender = (op.senderCurrencyCode ?? 'USD').toUpperCase();
       if (sender !== 'USD') return fail('bad_currency', `Operator sender currency ${sender} is not USD`, false);
       if (!senderAmountAllowed(op, sku.amount)) return fail('bad_amount', `Amount ${sku.amount} USD is not offered by this operator`, false);
-      cost = round4(sku.amount);
+      cost = withFees(sku.amount, op.fees);
     }
     const tooDear = priceCheck(cost, req);
     if (tooDear) return tooDear;
@@ -444,6 +446,14 @@ function pick(inputs: Record<string, string>, keys: string[]) {
 }
 
 const round4 = (n: number) => Math.ceil(n * 10_000) / 10_000;
+
+/** التكلفة مع رسوم Reloadly الدولية المعلنة للمشغّل (غيابها = صفر)، لأعلى بأربعة أرقام عشرية. */
+function withFees(base: number, fees: Operator['fees']): number {
+  const fixed = Number(fees?.international ?? 0);
+  const pct = Number(fees?.internationalPercentage ?? 0);
+  const total = base + (Number.isFinite(fixed) && fixed > 0 ? fixed : 0) + (Number.isFinite(pct) && pct > 0 ? (base * pct) / 100 : 0);
+  return round4(Number(total.toPrecision(12)));
+}
 
 /** رمز خطأ Reloadly (`errorCode`) بحروف كبيرة، دون أي نص آخر من الرد. */
 function reloadlyCode(body: unknown): string | undefined {

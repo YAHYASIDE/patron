@@ -1,6 +1,6 @@
 import {
-  airtimeGate, airtimePriceRule, airtimeSku, callingCodes, countryName, currentCost, kindOf, niceRound, operatorAr, operatorBase,
-  phoneRegex, phoneSchema, planOperator, rangeLadder, type AirtimeOperator, type PriceRuleInput,
+  airtimeGate, airtimeSku, callingCodes, COST_HOLD, countryName, currentCost, effectiveCost, kindOf, niceRound, operatorAr, operatorBase,
+  phoneRegex, phoneSchema, PIN_HOLD, planOperator, productHold, rangeLadder, withFees, type AirtimeOperator,
 } from '../../src/modules/providers/intl-airtime';
 
 const AT = '2026-12-18T00:00:00.000Z';
@@ -67,10 +67,19 @@ describe('رصيد الهاتف للدول: التخطيط', () => {
     expect(offers[0].metadata).toMatchObject({ kind: 'data', area: { code: 'OP401', ar: 'تركسل — باقة إنترنت', rank: 2 } });
   });
 
-  it('مشغّل بقيم بالدولار فقط (رموز PIN): رمز مورّد usd، ولا حاجة لرقم هاتف', () => {
+  it('مشغّل بقيم بالدولار فقط (رموز PIN): رمز مورّد usd، ورقم الهاتف مطلوب كالطلب الموثّق عند Reloadly', () => {
     const offers = planOperator(lebaraPin, AT);
     expect(offers.map((o) => [o.sku, o.providerSku, o.cost])).toEqual([['AIR-502-USD10', '502:usd:10', 10], ['AIR-502-USD20', '502:usd:20', 20]]);
-    expect(offers[0]).toMatchObject({ nameAr: 'بطاقة ليبارا فرنسا 10$ (رمز)', kind: 'pin', needsPhone: false, faceCurrency: 'USD', sell: 11 });
+    expect(offers[0]).toMatchObject({ nameAr: 'بطاقة ليبارا فرنسا 10$ (رمز)', kind: 'pin', needsPhone: true, faceCurrency: 'USD', sell: 11 });
+  });
+
+  it('رسوم Reloadly الدولية المعلنة تدخل التكلفة والسعر (الثابتة والنسبة)، وغيابها صفر', () => {
+    expect(withFees(10, null)).toBe(10);
+    expect(withFees(10, { international: 0.5, internationalPercentage: 2 })).toBe(10.7);
+    const [o] = planOperator({ ...lebaraPin, fees: { international: 0.5, internationalPercentage: 2 } }, AT);
+    expect(o).toMatchObject({ cost: 10.7, sell: 11.77 });
+    expect(currentCost({ ...lebaraPin, fees: { international: 0.5 } }, '502:usd:10')).toBe(10.5);
+    expect(currentCost({ ...orangeSn, fees: { internationalPercentage: 10 } }, '300:1000')).toBe(1.8334);
   });
 
   it('موريتانيا مستثناة (منتجاتها الحالية لا تُمسّ)، ومشغّل بلا دولة أو بعملة حساب أخرى لا يُخطَّط', () => {
@@ -128,58 +137,19 @@ describe('رصيد الهاتف للدول: التخطيط', () => {
   });
 });
 
-describe('رصيد الهاتف للدول: قاعدة تغيّر السعر', () => {
-  const ctx = { rates: new Map([['MRU', 40]]), steps: new Map([['MRU', 1]]) };
-  const p = (over: Partial<PriceRuleInput> = {}): PriceRuleInput => ({
-    sellPrice: 11, discountPercent: null, fixed: [], lastCost: 10, cost: 10, providerCost: 10.3, locked: false, stopped: false, ...over,
-  });
-
-  it('الغلاء يرفع كل أسعار البيع بالنسبة نفسها (الربح كما كان) ولا يُخفي المنتج', () => {
-    const r = airtimePriceRule(p({ cost: 12, sellPrice: 13, fixed: [{ id: 'mru', currencyCode: 'MRU', sellPrice: 500 }] }), ctx);
-    expect(r).toMatchObject({ action: 'raise', sellPrice: 15.6, costPrice: 12, deactivate: false });
-    expect(r.fixed).toEqual([{ id: 'mru', currencyCode: 'MRU', from: 500, to: 600 }]);
-    expect(r.providerCost).toBeGreaterThan(12);
-    expect(r.providerCost).toBeLessThan(15.6);
-  });
-
-  it('الغلاء يُبقي ربحًا 10% على الأقل', () => {
-    expect(airtimePriceRule(p({ sellPrice: 10.2, cost: 11 }), ctx).sellPrice).toBe(12.1);
-  });
-
-  it('الرخص تنبيه فقط: لا يُخفَّض أي سعر', () => {
-    const r = airtimePriceRule(p({ cost: 8 }), ctx);
-    expect(r).toMatchObject({ action: 'drop', sellPrice: 11, costPrice: 8, fixed: [] });
-  });
-
-  it('تذبذب صغير في سعر الصرف لا يُعدّ غلاءً', () => {
-    expect(airtimePriceRule(p({ cost: 10.03 }), ctx)).toMatchObject({ action: 'none', sellPrice: 11, costPrice: 10 });
-  });
-
-  it('السعر المجمّد لا يتغيّر؛ يتوقف البيع فقط إن بلغت التكلفة سعر البيع، ويعود حين تنزل', () => {
-    expect(airtimePriceRule(p({ locked: true, cost: 10.6 }), ctx)).toMatchObject({ action: 'locked_rose', sellPrice: 11, deactivate: false });
-    expect(airtimePriceRule(p({ locked: true, cost: 11 }), ctx)).toMatchObject({ action: 'stop', sellPrice: 11, deactivate: true });
-    // السعر الثابت بالأوقية أقل من الدولار: هو الذي يحسم (400 ÷ 40 = 10)
-    const mru = [{ id: 'm', currencyCode: 'MRU', sellPrice: 400 }];
-    expect(airtimePriceRule(p({ locked: true, cost: 10, fixed: mru }), ctx)).toMatchObject({ action: 'stop' });
-    expect(airtimePriceRule(p({ locked: true, cost: 11.5, stopped: true }), ctx)).toMatchObject({ action: 'none', deactivate: false, reactivate: false });
-    expect(airtimePriceRule(p({ locked: true, cost: 10, stopped: true }), ctx)).toMatchObject({ action: 'resume', reactivate: true, sellPrice: 11 });
-  });
-
-  it('فكّ التجميد يعيد المنتج المتوقف ويطبّق القاعدة العادية', () => {
-    expect(airtimePriceRule(p({ stopped: true, cost: 12 }), ctx)).toMatchObject({ action: 'raise', reactivate: true, sellPrice: 13.2 });
-  });
-
-  it('تكلفة فوق أقصى تكلفة للشراء دون عتبة الغلاء: تُرفع أقصى التكلفة فقط', () => {
-    const r = airtimePriceRule(p({ providerCost: 10, cost: 10.04 }), ctx);
-    expect(r).toMatchObject({ action: 'none', sellPrice: 11 });
-    expect(r.providerCost).toBeGreaterThan(10.04);
+describe('رصيد الهاتف للدول: التكلفة التي تُعطى للقاعدة المشتركة', () => {
+  it('تذبذب سعر الصرف تحت نصف بالمئة لا يُعدّ تغيّرًا (وإلا رُفعت الأسعار كل يوم بكسور)', () => {
+    expect(effectiveCost(10, 10.04)).toBe(10);
+    expect(effectiveCost(10, 9.96)).toBe(10);
+    expect(effectiveCost(10, 10.06)).toBe(10.06);
+    expect(effectiveCost(null, 7)).toBe(7);
   });
 });
 
 describe('رصيد الهاتف للدول: بوابة الظهور', () => {
   const ok = { isActive: true, isHealthy: true };
   it('يظهر فقط وحساب Reloadly سليم ورصيده 10$ على الأقل', () => {
-    expect(airtimeGate(ok, { balance: 10, currency: 'USD' })).toEqual({ open: true });
+    expect(airtimeGate(ok, { balance: 10, currency: 'USD' })).toEqual({ open: true, balance: 10 });
     expect(airtimeGate(ok, { balance: 0, currency: 'USD' })).toEqual({ open: false, reason: 'low_balance' });
     expect(airtimeGate(ok, { balance: 50, currency: 'EUR' })).toEqual({ open: false, reason: 'low_balance' });
     expect(airtimeGate({ isActive: true, isHealthy: false }, { balance: 50, currency: 'USD' })).toEqual({ open: false, reason: 'unhealthy' });
@@ -188,5 +158,17 @@ describe('رصيد الهاتف للدول: بوابة الظهور', () => {
   });
   it('رصيد لم يُقرأ (خطأ شبكة) لا يغيّر شيئًا', () => {
     expect(airtimeGate(ok, null)).toEqual({ open: null });
+  });
+});
+
+describe('رصيد الهاتف للدول: الحجب لكل منتج والبوابة مفتوحة', () => {
+  it('يُحجب ما تتجاوز أقصى تكلفة شرائه الرصيد، ويعود حين يكفي', () => {
+    expect(productHold({ maxCost: 206, held: null }, 15, true)).toBe(COST_HOLD);
+    expect(productHold({ maxCost: 206, held: COST_HOLD }, 300, true)).toBeNull();
+    expect(productHold({ maxCost: 5, held: null }, 15, true)).toBeNull();
+  });
+  it('رمز PIN محجوب حتى أول تسليم ناجح لرمز', () => {
+    expect(productHold({ maxCost: 5, held: PIN_HOLD }, 100, false)).toBe(PIN_HOLD);
+    expect(productHold({ maxCost: 5, held: PIN_HOLD }, 100, true)).toBeNull();
   });
 });

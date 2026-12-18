@@ -229,16 +229,22 @@ second purchase. Test offer 999 proves the token without real stock.
   - plan in `intl-airtime.ts` (pure): FIXED local → one product per amount, FIXED sender-only → SKU
     `AIR-<op>-USD<amt>` / providerSku `<op>:usd:<amt>` (adapter sends `useLocalAmount:false`), RANGE → nice
     ladder ≈ $1–50 in local money, added once per operator (`ladder`, fx drift must not add SKUs daily);
-    sell = cost ×1.10, providerCost = `maxCost`; `maxPerOrder` 1; PIN = GIFT_CARD without phone, others
-    GAME_TOPUP with game `air-<iso>` (phone input, regex from Reloadly `/countries` callingCodes);
+    sell = cost ×1.10, providerCost = `maxCost`; cost includes Reloadly `fees.international(+Percentage)` when the
+    operator lists them (planner and adapter alike); `maxPerOrder` 1; every product (PIN = GIFT_CARD too) has game
+    `air-<iso>` with a phone input (regex from Reloadly `/countries` callingCodes), so `recipientPhone` is always sent;
   - metadata `cardBrand` = country, `area` = operator (`OP<id>`), so `card-brands` endpoints group them;
   - job `intl-airtime` 04:13 + 15 min after boot (marker `supplier.intl_airtime`, 20 h gap), pages of 200
-    operators; never recreates a SKU (deleted included); price rule `airtimePriceRule` (rise → raise all
-    prices by the same factor, ≥10% margin; `metadata.priceLocked` → no change, stop only when cost ≥ sell
-    with `airtimeStopped`; drop → notice only); amounts no longer offered → `airtimeGone`;
+    operators; never recreates a SKU (deleted included); price rule = shared `followDecision` (price-follow.ts)
+    after a 0.5% fx deadband (`effectiveCost`), flags `lockedStop`/`priceJumpStop`; raises are one transaction per
+    chunk (price + cost guarded by old sellPrice / not locked / not deleted, then fixed prices and limits for the
+    returned rows only), so an interrupted run never compounds; amounts no longer offered → `airtimeGone`;
+  - all flag writes are SQL jsonb ops on the current row (`metadata || …`, `metadata - key`), isActive computed
+    from the remaining STOP_FLAGS; sync and gate share a lease row `supplier.intl_airtime.lock` (60 min stale);
   - gate `intl-airtime-gate` every 30 min: visible only when Reloadly is active, healthy and balance ≥ 10 USD,
-    else `metadata.airtimeHeld` + ONE notice (`supplier.intl_airtime.held_notice`); owner-hidden products
-    (inactive with none of our flags) are never shown;
+    else `metadata.airtimeHeld` + ONE notice (`supplier.intl_airtime.held_notice`); when open, a product whose
+    providerCost > balance stays held (`cost_above_balance`); PIN products are created held (`pin_unverified`)
+    until one PIN order item is DELIVERED (the owner can show one PIN product by hand to test it); owner-hidden
+    products (inactive with none of our flags) are never shown;
   - store `/airtime` (`components/AirtimeSection.tsx`: country → operator → phone + amount), section `airtime`
     in `lib/bulk.ts`. Backups skip these products unless referenced.
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,

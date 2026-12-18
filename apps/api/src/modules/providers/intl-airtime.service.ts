@@ -1,24 +1,33 @@
+import { randomUUID } from 'crypto';
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { DeliveryMode, Prisma, ProductType } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
-import { currencyTable } from '../../bootstrap/supplier-pack';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { ProviderRegistry } from './provider-registry.service';
 import { ReloadlyAdapter } from './adapters/reloadly.adapter';
 import type { ProviderCredentials } from './adapters/provider-adapter.interface';
 import { withRetry } from './catalog-census.service';
 import { pageRows, type Paged } from './reloadly-census';
+import { followDecision, hasMetaKey, priceLockOf, type FollowContext, type FollowDecision } from './price-follow';
+import { currencyStepsOf, usdRatesOf } from './price-context';
+import { PRICE_WATCH_KEY, readSettings } from './price-watch';
 import {
-  AIRTIME_CATEGORY, AIRTIME_GAME_PREFIX, AIRTIME_SKU_PREFIX, airtimeGate, airtimePriceRule, callingCodes, countryName, currentCost,
-  EXCLUDED_COUNTRIES, MIN_BALANCE_USD, phoneSchema, planOperator, type AirtimeOffer, type AirtimeOperator, type GateState,
-  type PriceRuleContext,
+  AIRTIME_CATEGORY, AIRTIME_GAME_PREFIX, AIRTIME_SKU_PREFIX, airtimeGate, callingCodes, COST_HOLD, countryName, currentCost,
+  effectiveCost, EXCLUDED_COUNTRIES, MIN_BALANCE_USD, phoneSchema, PIN_HOLD, planOperator, SECTION_HOLD_REASONS, STOP_FLAGS,
+  type AirtimeOffer, type AirtimeOperator, type GateState,
 } from './intl-airtime';
 
 /** نتيجة آخر مزامنة (والعلامة التي تمنع تكرارها في اليوم نفسه). */
 export const AIRTIME_KEY = 'supplier.intl_airtime';
 /** أُرسل تنبيه «القسم جاهز وينتظر الرصيد» مرة: لا يتكرر حتى يظهر القسم ثم يُحجب من جديد. */
 export const AIRTIME_HELD_NOTICE_KEY = 'supplier.intl_airtime.held_notice';
+/**
+ * قفل المزامنة والبوابة (صف في system_settings): لا يعملان معًا ولو في عمليتين (الخادم والعامل)، فلا تكتب
+ * إحداهما فوق علامة كتبتها الأخرى. قفل لم يُجدَّد منذ LOCK_STALE_MIN دقيقة يُعدّ ميتًا (عملية انتهت فجأة).
+ */
+export const AIRTIME_LOCK_KEY = 'supplier.intl_airtime.lock';
+const LOCK_STALE_MIN = 60;
 /** بعد الإقلاع بـ 15 دقيقة: بعد إحصاء GamesDrop والأقسام الكبيرة وإحصاء Reloadly. */
 const BOOT_DELAY_MS = 15 * 60_000;
 /** لا مزامنة كاملة مرتين في أقل من هذا (الإقلاع + المهمة اليومية). */
@@ -29,36 +38,38 @@ const MAX_OPERATOR_PAGES = 20;
 /** منتجات تُكتب في معاملة واحدة. */
 const CHUNK = 500;
 
-type Flags = { held: boolean; stopped: boolean; gone: boolean };
+type Reloadly = { provider: { id: string; isActive: boolean; isHealthy: boolean }; adapter: ReloadlyAdapter; creds: ProviderCredentials };
 type LinkRow = {
-  id: string; providerSku: string; providerCost: Prisma.Decimal;
+  providerSku: string; providerCost: Prisma.Decimal;
   product: {
-    id: string; sku: string; isActive: boolean; sellPrice: Prisma.Decimal; costPrice: Prisma.Decimal; discountPercent: number | null;
+    id: string; isActive: boolean; sellPrice: Prisma.Decimal; costPrice: Prisma.Decimal | null; discountPercent: number | null;
     metadata: Prisma.JsonValue; prices: Array<{ id: string; currencyCode: string; sellPrice: Prisma.Decimal }>;
   };
 };
-type Counts = { created: number; existing: number; raised: number; dropped: number; stopped: number; resumed: number; gone: number; back: number };
+type Raise = { productId: string; from: number; sellPrice: number; cost: number; fixed: FollowDecision['fixed']; limit: number | null };
+type Counts = {
+  created: number; existing: number; raised: number; dropped: number; stopped: number; jumps: number; resumed: number; gone: number; back: number;
+};
 
-/** أعلامنا على المنتج: محجوب لنقص الرصيد، متوقف بالسعر المجمّد، لم يعد المشغّل يعرضه. */
-function flagsOf(metadata: Prisma.JsonValue): Flags {
-  const m = (metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {}) as Record<string, unknown>;
-  return { held: !!m.airtimeHeld, stopped: !!m.airtimeStopped, gone: !!m.airtimeGone };
-}
-const anyFlag = (f: Flags) => f.held || f.stopped || f.gone;
+/** مصفوفة أعلام التوقف لـ SQL. */
+const STOP_SQL = Prisma.sql`ARRAY[${Prisma.join(STOP_FLAGS.map((f) => Prisma.sql`${f}`))}]::text[]`;
 
 /**
  * قسم «رصيد الهاتف للدول» من Reloadly (intl-airtime): مرة في اليوم (وبعد الإقلاع بربع ساعة) تُقرأ قائمة
- * المشغّلين صفحةً صفحة، فيُضاف ما لم يُضف من قبل (ولو حذفه المالك)، وتُطبّق قاعدة تغيّر السعر على
- * الموجود. لا يشتري شيئًا: الشراء بعد دفع زبون فقط، بفحص السعر الحي قبله في المحوّل.
+ * المشغّلين صفحةً صفحة، فيُضاف ما لم يُضف من قبل (ولو حذفه المالك)، وتُطبّق قاعدة تغيّر السعر المشتركة
+ * (followDecision) على الموجود. لا يشتري شيئًا: الشراء بعد دفع زبون فقط، بفحص السعر الحي قبله في المحوّل.
  *
- * بوابة الظهور (gate): المنتجات تظهر للزبائن فقط وحساب Reloadly سليم ورصيده 10$ على الأقل؛ غير ذلك
- * تُحجب بعلامة metadata.airtimeHeld وتنبيه واحد للمالك، وتعود وحدها حين يكفي الرصيد. ما أخفاه المالك
- * بنفسه (غير ظاهر وبلا علاماتنا) لا يُظهره شيء هنا.
+ * بوابة الظهور (gate): المنتجات تظهر للزبائن فقط وحساب Reloadly سليم ورصيده 10$ على الأقل، وكل منتج
+ * أقصى تكلفة شرائه لا تتجاوز الرصيد، ورموز PIN بعد أول تسليم ناجح لرمز؛ غير ذلك تُحجب بعلامة
+ * metadata.airtimeHeld (وتنبيه واحد للمالك عند حجب القسم كله)، وتعود وحدها. ما أخفاه المالك بنفسه
+ * (غير ظاهر وبلا علاماتنا) لا يُظهره شيء هنا.
+ *
+ * كل كتابة تُحرس بالصف الحالي في SQL: الأعلام تُضاف وتُحذف بعوامل jsonb (لا تُكتب metadata كاملة من لقطة
+ * قديمة)، والظهور يُحسب من أعلام الصف بعد التعديل، ورفع السعر لا يتم إلا إن بقي السعر كما قُرئ.
  */
 @Injectable()
 export class IntlAirtimeService implements OnApplicationBootstrap {
   private readonly log = new Logger(IntlAirtimeService.name);
-  private running = false;
 
   constructor(
     private prisma: PrismaService,
@@ -73,8 +84,41 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
     }, BOOT_DELAY_MS).unref();
   }
 
-  /** حساب Reloadly المفعّل ومحوّله، أو null. */
-  private async reloadly() {
+  /** يأخذ القفل المشترك أو يعيد null إن كان عملٌ آخر جاريًا. */
+  private async lock(): Promise<string | null> {
+    const token = randomUUID();
+    const rows = await this.prisma.$queryRaw<Array<{ key: string }>>`
+      INSERT INTO system_settings (key, value, "group", description, "isPublic", "updatedAt")
+      VALUES (${AIRTIME_LOCK_KEY}, jsonb_build_object('by', ${token}::text, 'at', now()), 'providers', 'قفل مزامنة رصيد الدول', false, now())
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = now()
+      WHERE system_settings."updatedAt" < now() - make_interval(mins => ${LOCK_STALE_MIN}::int)
+      RETURNING key`;
+    return rows.length ? token : null;
+  }
+
+  /** يجدّد القفل أثناء مزامنة طويلة. */
+  private async touch(token: string) {
+    await this.prisma.$executeRaw`
+      UPDATE system_settings SET "updatedAt" = now() WHERE key = ${AIRTIME_LOCK_KEY} AND value->>'by' = ${token}`;
+  }
+
+  private async unlock(token: string) {
+    await this.prisma.$executeRaw`DELETE FROM system_settings WHERE key = ${AIRTIME_LOCK_KEY} AND value->>'by' = ${token}`;
+  }
+
+  /** يشغّل `work` تحت القفل المشترك، أو يعيد { skipped: 'running' }. */
+  private async exclusive<T>(work: (token: string) => Promise<T>): Promise<T | { skipped: 'running' }> {
+    const token = await this.lock();
+    if (!token) return { skipped: 'running' };
+    try {
+      return await work(token);
+    } finally {
+      await this.unlock(token).catch((e: Error) => this.log.warn(`intl airtime unlock failed: ${e.message}`));
+    }
+  }
+
+  /** حساب Reloadly ومحوّله، أو null. */
+  private async reloadly(): Promise<Reloadly | null> {
     const provider = await this.prisma.provider.findFirst({
       where: { code: 'reloadly' }, select: { id: true, isActive: true, isHealthy: true },
     });
@@ -85,7 +129,7 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
   }
 
   /** حالة البوابة الآن: الحساب ورصيده (قراءة فقط). */
-  private async gateState(r: NonNullable<Awaited<ReturnType<IntlAirtimeService['reloadly']>>> | null): Promise<GateState> {
+  private async gateState(r: Reloadly | null): Promise<GateState> {
     if (!r || !r.provider.isActive) return airtimeGate(r?.provider ?? null, null);
     const balance = await r.adapter.getBalance(r.creds).catch((e: Error) => {
       this.log.warn(`intl airtime balance unknown: ${e.message}`);
@@ -95,14 +139,12 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
   }
 
   /** المزامنة اليومية: إضافة وأسعار ثم البوابة. */
-  async run(source: 'boot' | 'schedule' | 'manual') {
-    if (this.running) return { skipped: 'running' as const };
-    this.running = true;
-    try {
+  run(source: 'boot' | 'schedule' | 'manual') {
+    return this.exclusive(async (token) => {
       const last = await this.prisma.systemSetting.findUnique({ where: { key: AIRTIME_KEY } });
       const at = (last?.value as { at?: string } | null)?.at;
       if (source !== 'manual' && at && Date.now() - Date.parse(at) < MIN_GAP_MS) {
-        await this.gate('sync-skip');
+        await this.applyGate(await this.gateState(await this.reloadly()));
         return { skipped: 'recent' as const };
       }
       const r = await this.reloadly();
@@ -110,32 +152,32 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
         await this.applyGate(await this.gateState(r));
         return { skipped: 'no_provider' as const };
       }
-      return await this.sync(source, r);
-    } finally {
-      this.running = false;
-    }
+      return this.sync(source, r, token);
+    });
   }
 
-  /** البوابة وحدها (كل نصف ساعة): قراءة الرصيد وإظهار القسم أو حجبه. */
-  async gate(source = 'schedule') {
-    const state = await this.gateState(await this.reloadly());
-    const changed = await this.applyGate(state);
-    if (changed) this.log.log(`intl airtime gate ${JSON.stringify({ source, state, changed })}`);
-    return { state, changed };
+  /** البوابة وحدها (كل نصف ساعة): قراءة الرصيد وإظهار القسم أو حجبه. لا تعمل أثناء المزامنة. */
+  gate(source = 'schedule') {
+    return this.exclusive(async () => {
+      const state = await this.gateState(await this.reloadly());
+      const changed = await this.applyGate(state);
+      if (changed) this.log.log(`intl airtime gate ${JSON.stringify({ source, state, changed })}`);
+      return { state, changed };
+    });
   }
 
-  private async sync(source: string, r: NonNullable<Awaited<ReturnType<IntlAirtimeService['reloadly']>>>) {
+  private async sync(source: string, r: Reloadly, token: string) {
     const { provider, adapter, creds } = r;
     const at = new Date().toISOString();
     const state = await this.gateState(r);
+    const pinVerified = await this.pinVerified();
     const category = await this.prisma.category.upsert({
       where: { slug: AIRTIME_CATEGORY.slug }, create: AIRTIME_CATEGORY, update: {}, select: { id: true },
     });
     const codes = await this.countryCodes(adapter, creds);
-    const { rates, steps } = await currencyTable(this.prisma);
-    const ctx: PriceRuleContext = { rates, steps };
+    const minMarginPercent = readSettings((await this.prisma.systemSetting.findUnique({ where: { key: PRICE_WATCH_KEY } }))?.value).minMarginPercent;
     const games = new Map<string, string>();
-    const counts: Counts = { created: 0, existing: 0, raised: 0, dropped: 0, stopped: 0, resumed: 0, gone: 0, back: 0 };
+    const counts: Counts = { created: 0, existing: 0, raised: 0, dropped: 0, stopped: 0, jumps: 0, resumed: 0, gone: 0, back: 0 };
     const countries = new Set<string>();
     const seenOps = new Set<number>();
     const errors: string[] = [];
@@ -161,14 +203,11 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
       const offers = rows.flatMap((op) => planOperator(op, at));
       for (const o of offers) countries.add(o.country);
       await this.ensureGames(category.id, offers, codes, games);
-      counts.created += await this.create(provider.id, category.id, offers, games, state);
-      await this.syncPrices(provider.id, rows, ctx, counts);
+      counts.created += await this.create(provider.id, category.id, offers, games, state, pinVerified);
+      await this.syncPrices(provider.id, rows, minMarginPercent, counts);
+      await this.touch(token);
       const pages = Array.isArray(res) ? 1 : Number(res?.totalPages ?? 0);
-      if (!rows.length && !pageRows(res).length) {
-        complete = true;
-        break;
-      }
-      if (Array.isArray(res) || page >= pages) {
+      if (Array.isArray(res) || !pageRows(res).length || page >= pages) {
         complete = true;
         break;
       }
@@ -177,8 +216,10 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
     if (complete && seenOps.size) counts.gone += await this.markVanished(provider.id, seenOps);
     counts.existing = await this.prisma.product.count({ where: { deletedAt: null, category: { slug: AIRTIME_CATEGORY.slug } } });
 
-    await this.applyGate(state);
-    const summary = { at, source, operators, countries: countries.size, ...counts, gate: state, complete, errors };
+    // البوابة بحالة الرصيد الآن (قد يتغيّر أثناء المزامنة)
+    const gate = await this.gateState(r);
+    await this.applyGate(gate);
+    const summary = { at, source, operators, countries: countries.size, ...counts, gate, complete, errors };
     await this.prisma.systemSetting.upsert({
       where: { key: AIRTIME_KEY },
       create: { key: AIRTIME_KEY, group: 'providers', value: summary as Prisma.InputJsonValue, description: 'رصيد الهاتف للدول من Reloadly: آخر مزامنة' },
@@ -229,9 +270,11 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
 
   /**
    * يكتب المنتجات الجديدة وروابطها بـ Reloadly. ما وُجد رمزه من قبل لا يُعاد ولو حُذف (حذف المالك نهائي).
-   * البوابة المغلقة (أو رصيد مجهول) تنشئها محجوبة بعلامة airtimeHeld.
+   * يُنشأ محجوبًا: كل شيء والبوابة مغلقة (أو الرصيد مجهول)، ورموز PIN قبل التحقق، وما تتجاوز تكلفته الرصيد.
    */
-  private async create(providerId: string, categoryId: string, offers: AirtimeOffer[], games: Map<string, string>, state: GateState) {
+  private async create(
+    providerId: string, categoryId: string, offers: AirtimeOffer[], games: Map<string, string>, state: GateState, pinVerified: boolean,
+  ) {
     if (!offers.length) return 0;
     const taken = new Set(
       (await this.prisma.product.findMany({ where: { sku: { in: offers.map((o) => o.sku) } }, select: { sku: true } })).map((p) => p.sku),
@@ -246,22 +289,30 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
       for (const r of rows) started.add(Number(r.sku.slice(AIRTIME_SKU_PREFIX.length).split('-')[0]));
     }
     const fresh = offers.filter((o) => !taken.has(o.sku) && !(o.ladder && started.has(o.operatorId)));
-    const open = state.open === true;
-    const held = open ? null : { reason: state.open === false ? state.reason : 'balance_unknown', at: new Date().toISOString() };
+    const now = new Date().toISOString();
+    const holdOf = (o: AirtimeOffer): string | null => {
+      if (o.kind === 'pin' && !pinVerified) return PIN_HOLD;
+      if (state.open === null) return 'balance_unknown';
+      if (state.open === false) return state.reason;
+      return o.maxCost > state.balance ? COST_HOLD : null;
+    };
     let created = 0;
     for (let i = 0; i < fresh.length; i += CHUNK) {
       const chunk = fresh.slice(i, i + CHUNK);
       await this.prisma.$transaction(async (tx) => {
         const res = await tx.product.createMany({
-          data: chunk.map((o) => ({
-            sku: o.sku, nameAr: o.nameAr, nameEn: o.nameEn, description: o.description,
-            type: o.kind === 'pin' ? ProductType.GIFT_CARD : ProductType.GAME_TOPUP,
-            categoryId, gameId: o.needsPhone ? games.get(o.country) ?? null : null, imageUrl: null, currency: 'USD',
-            // شحنة واحدة لكل بند (المحوّل يرفض الكمية الأكبر)
-            maxPerOrder: 1, etaMinutes: 5, delivery: DeliveryMode.AUTO_PROVIDER, costPrice: o.cost, sellPrice: o.sell,
-            isActive: open, selfDelivery: false, sortOrder: 1000,
-            metadata: (held ? { ...o.metadata, airtimeHeld: held } : o.metadata) as Prisma.InputJsonValue,
-          })),
+          data: chunk.map((o) => {
+            const hold = holdOf(o);
+            return {
+              sku: o.sku, nameAr: o.nameAr, nameEn: o.nameEn, description: o.description,
+              type: o.kind === 'pin' ? ProductType.GIFT_CARD : ProductType.GAME_TOPUP,
+              categoryId, gameId: o.needsPhone ? games.get(o.country) ?? null : null, imageUrl: null, currency: 'USD',
+              // شحنة واحدة لكل بند (المحوّل يرفض الكمية الأكبر)
+              maxPerOrder: 1, etaMinutes: 5, delivery: DeliveryMode.AUTO_PROVIDER, costPrice: o.cost, sellPrice: o.sell,
+              isActive: !hold, selfDelivery: false, sortOrder: 1000,
+              metadata: (hold ? { ...o.metadata, airtimeHeld: { reason: hold, at: now } } : o.metadata) as Prisma.InputJsonValue,
+            };
+          }),
           skipDuplicates: true,
         });
         const ids = await tx.product.findMany({ where: { sku: { in: chunk.map((o) => o.sku) } }, select: { id: true, sku: true } });
@@ -279,8 +330,11 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
     return created;
   }
 
-  /** قاعدة تغيّر السعر على منتجات مشغّلي هذه الصفحة الموجودة من قبل. */
-  private async syncPrices(providerId: string, ops: AirtimeOperator[], ctx: PriceRuleContext, counts: Counts) {
+  /**
+   * قاعدة تغيّر السعر المشتركة (followDecision) على منتجات مشغّلي هذه الصفحة. القرار من لقطة القراءة،
+   * والكتابة محروسة بالصف الحالي (writePrices، setFlag، clearFlag).
+   */
+  private async syncPrices(providerId: string, ops: AirtimeOperator[], minMarginPercent: number, counts: Counts) {
     const byId = new Map<number, AirtimeOperator>();
     for (const op of ops) {
       const id = Number(op.operatorId ?? op.id);
@@ -294,93 +348,181 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
         product: { deletedAt: null, category: { slug: AIRTIME_CATEGORY.slug } },
       },
       select: {
-        id: true, providerSku: true, providerCost: true,
+        providerSku: true, providerCost: true,
         product: {
           select: {
-            id: true, sku: true, isActive: true, sellPrice: true, costPrice: true, discountPercent: true, metadata: true,
+            id: true, isActive: true, sellPrice: true, costPrice: true, discountPercent: true, metadata: true,
             prices: { where: { isActive: true }, select: { id: true, currencyCode: true, sellPrice: true } },
           },
         },
       },
     });
-    const productRows: Array<{ id: string; sell: number; cost: number }> = [];
-    const linkRows: Array<{ id: string; providerCost: number }> = [];
+    if (!links.length) return;
+    const codes = [...new Set(links.flatMap((l) => l.product.prices.map((x) => x.currencyCode)))];
+    const [rates, steps] = await Promise.all([usdRatesOf(this.prisma, codes), currencyStepsOf(this.prisma, codes)]);
+    const ctx: FollowContext = { rates, steps, minMarginPercent };
+
+    const raises: Raise[] = [];
+    const costs: Array<{ productId: string; cost: number }> = [];
+    const limits: Array<{ productId: string; providerCost: number }> = [];
+    const stops: Array<{ productId: string; key: 'lockedStop' | 'priceJumpStop'; info: Record<string, unknown>; cost: number | null }> = [];
+    const resumes: string[] = [];
+    const gone: string[] = [];
+    const back: string[] = [];
+    const at = new Date().toISOString();
+
     for (const l of links) {
       const op = byId.get(Number(l.providerSku.split(':')[0]));
       if (!op) continue;
       const p = l.product;
-      const meta = (p.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata) ? p.metadata : {}) as Record<string, unknown>;
-      const flags = flagsOf(p.metadata);
-      const cost = currentCost(op, l.providerSku);
-      const next = { ...flags };
-      if (cost === null) {
+      const now = currentCost(op, l.providerSku);
+      if (now === null) {
         // القيمة لم تعد معروضة: يتوقف المنتج حتى تعود (لا تكلفة نعرفها)
-        if (!flags.gone) counts.gone++;
-        next.gone = true;
-        await this.writeFlags(p, flags, next);
+        if (!hasMetaKey(p.metadata, 'airtimeGone')) gone.push(p.id);
         continue;
       }
-      if (flags.gone) counts.back++;
-      next.gone = false;
-      const lastCost = Number(p.costPrice);
-      const decision = airtimePriceRule({
+      if (hasMetaKey(p.metadata, 'airtimeGone')) back.push(p.id);
+      const lastCost = p.costPrice !== null ? Number(p.costPrice) : null;
+      const cost = effectiveCost(lastCost, now);
+      const d = followDecision({
         sellPrice: Number(p.sellPrice), discountPercent: p.discountPercent,
         fixed: p.prices.map((x) => ({ id: x.id, currencyCode: x.currencyCode, sellPrice: Number(x.sellPrice) })),
-        lastCost: lastCost > 0 ? lastCost : cost, cost, providerCost: Number(l.providerCost),
-        locked: !!meta.priceLocked, stopped: flags.stopped,
-      }, ctx);
-      if (decision.action === 'raise') counts.raised++;
-      if (decision.action === 'drop') counts.dropped++;
-      if (decision.deactivate) {
+        lastCost, providerCost: Number(l.providerCost), locked: !!priceLockOf(p.metadata),
+        lockedStop: hasMetaKey(p.metadata, 'lockedStop'), oldFreeze: false,
+      }, cost, ctx);
+      if (d.action === 'raise') {
+        raises.push({ productId: p.id, from: Number(p.sellPrice), sellPrice: d.sellPrice, cost, fixed: d.fixed, limit: d.newProviderCost });
+        continue;
+      }
+      if (d.action === 'jump_stop') {
+        counts.jumps++;
+        stops.push({ productId: p.id, key: 'priceJumpStop', info: { at, cost, lastCost, sellUsd: d.sellUsdBefore }, cost });
+        continue;
+      }
+      if (d.action === 'stop' && d.deactivate) {
         counts.stopped++;
-        next.stopped = true;
+        stops.push({ productId: p.id, key: 'lockedStop', info: { at, cost, sellUsd: d.sellUsdBefore }, cost: null });
       }
-      if (decision.reactivate) {
+      if (d.action === 'drop') counts.dropped++;
+      if (d.reactivate && hasMetaKey(p.metadata, 'lockedStop')) {
         counts.resumed++;
-        next.stopped = false;
+        resumes.push(p.id);
       }
-      if (decision.sellPrice !== Number(p.sellPrice) || decision.costPrice !== lastCost) {
-        productRows.push({ id: p.id, sell: decision.sellPrice, cost: decision.costPrice });
-      }
-      if (decision.providerCost !== Number(l.providerCost)) linkRows.push({ id: l.id, providerCost: decision.providerCost });
-      for (const f of decision.fixed) {
-        await this.prisma.productPrice.update({ where: { id: f.id }, data: { sellPrice: f.to } });
-      }
-      await this.writeFlags(p, flags, next);
+      if (lastCost === null || Math.abs(cost - lastCost) > 1e-9) costs.push({ productId: p.id, cost });
+      if (d.newProviderCost !== null) limits.push({ productId: p.id, providerCost: d.newProviderCost });
     }
-    for (let i = 0; i < productRows.length; i += CHUNK) {
-      const c = productRows.slice(i, i + CHUNK);
+
+    counts.raised += await this.writePrices(providerId, raises);
+    for (const s of stops) {
+      await this.setFlag([s.productId], s.key, s.info, s.key === 'lockedStop' ? 'locked' : 'any');
+      if (s.cost !== null) await this.writeCosts([{ productId: s.productId, cost: s.cost }]);
+    }
+    await this.clearFlag(resumes, 'lockedStop');
+    counts.gone += await this.setFlag(gone, 'airtimeGone', { reason: 'not_offered', at }, 'ours');
+    counts.back += await this.clearFlag(back, 'airtimeGone');
+    await this.writeCosts(costs);
+    await this.writeLimits(providerId, limits);
+  }
+
+  /**
+   * رفع الأسعار: لكل دفعة معاملة واحدة تكتب سعر البيع والتكلفة الجديدة معًا، ثم الأسعار الثابتة وحدّ الشراء
+   * للصفوف التي كُتبت فقط. لا يُرفع منتج حُذف أو جُمّد سعره أو تغيّر سعره منذ القراءة، ولا سعر ثابت تغيّر
+   * أو أُوقف. انقطاعٌ في الوسط لا يترك سعرًا مرفوعًا مع تكلفة قديمة، فلا يتضاعف الرفع في التشغيل التالي.
+   * يعيد عدد ما رُفع فعلًا.
+   */
+  private async writePrices(providerId: string, raises: Raise[]): Promise<number> {
+    let done = 0;
+    for (let i = 0; i < raises.length; i += CHUNK) {
+      const chunk = raises.slice(i, i + CHUNK);
+      done += await this.prisma.$transaction(async (tx) => {
+        const rows = await tx.$queryRaw<Array<{ id: string }>>`
+          UPDATE products p SET "sellPrice" = v.sell, "costPrice" = v.cost, "updatedAt" = now()
+          FROM unnest(
+            ${chunk.map((r) => r.productId)}::uuid[], ${chunk.map((r) => r.sellPrice)}::numeric[],
+            ${chunk.map((r) => r.cost)}::numeric[], ${chunk.map((r) => r.from)}::numeric[]
+          ) AS v(id, sell, cost, old)
+          WHERE p.id = v.id AND p."sellPrice" = v.old AND p."deletedAt" IS NULL
+            AND NOT (COALESCE(p.metadata, '{}'::jsonb) ? 'priceLocked')
+          RETURNING p.id`;
+        const ok = new Set(rows.map((r) => r.id));
+        const fixed = chunk.filter((r) => ok.has(r.productId)).flatMap((r) => r.fixed);
+        if (fixed.length) {
+          await tx.$executeRaw`
+            UPDATE product_prices pp SET "sellPrice" = v.sell, "updatedAt" = now()
+            FROM unnest(${fixed.map((f) => f.id)}::uuid[], ${fixed.map((f) => f.to)}::numeric[], ${fixed.map((f) => f.from)}::numeric[]) AS v(id, sell, old)
+            WHERE pp.id = v.id AND pp."isActive" = true AND pp."sellPrice" = v.old`;
+        }
+        const limits = chunk.filter((r) => ok.has(r.productId) && r.limit !== null);
+        if (limits.length) {
+          await tx.$executeRaw`
+            UPDATE product_providers pp SET "providerCost" = v.cost, "updatedAt" = now()
+            FROM unnest(${limits.map((r) => r.productId)}::uuid[], ${limits.map((r) => r.limit!)}::numeric[]) AS v(id, cost)
+            WHERE pp."productId" = v.id AND pp."providerId" = ${providerId}::uuid AND pp."providerCost" < v.cost`;
+        }
+        return ok.size;
+      }, { timeout: 120_000 });
+    }
+    return done;
+  }
+
+  /** آخر تكلفة لما لم يُرفع سعره (قيمة مطلقة: إعادتها لا تضاعف شيئًا). */
+  private async writeCosts(costs: Array<{ productId: string; cost: number }>) {
+    for (let i = 0; i < costs.length; i += CHUNK) {
+      const c = costs.slice(i, i + CHUNK);
       await this.prisma.$executeRaw`
-        UPDATE products p SET "sellPrice" = v.sell, "costPrice" = v.cost, "updatedAt" = now()
-        FROM unnest(${c.map((r) => r.id)}::uuid[], ${c.map((r) => r.sell)}::numeric[], ${c.map((r) => r.cost)}::numeric[]) AS v(id, sell, cost)
-        WHERE p.id = v.id`;
+        UPDATE products p SET "costPrice" = v.cost, "updatedAt" = now()
+        FROM unnest(${c.map((r) => r.productId)}::uuid[], ${c.map((r) => r.cost)}::numeric[]) AS v(id, cost)
+        WHERE p.id = v.id AND p."deletedAt" IS NULL`;
     }
-    for (let i = 0; i < linkRows.length; i += CHUNK) {
-      const c = linkRows.slice(i, i + CHUNK);
+  }
+
+  /** أقصى تكلفة للشراء التلقائي: تُرفع فقط، ولمنتج غير محذوف. */
+  private async writeLimits(providerId: string, limits: Array<{ productId: string; providerCost: number }>) {
+    for (let i = 0; i < limits.length; i += CHUNK) {
+      const c = limits.slice(i, i + CHUNK);
       await this.prisma.$executeRaw`
         UPDATE product_providers pp SET "providerCost" = v.cost, "updatedAt" = now()
-        FROM unnest(${c.map((r) => r.id)}::uuid[], ${c.map((r) => r.providerCost)}::numeric[]) AS v(id, cost)
-        WHERE pp.id = v.id`;
+        FROM unnest(${c.map((r) => r.productId)}::uuid[], ${c.map((r) => r.providerCost)}::numeric[]) AS v(id, cost), products p
+        WHERE pp."productId" = v.id AND pp."providerId" = ${providerId}::uuid AND p.id = pp."productId"
+          AND p."deletedAt" IS NULL AND pp."providerCost" < v.cost`;
     }
   }
 
   /**
-   * يكتب أعلام التوقف والظهور لمنتج واحد إن تغيّرت. منتج أخفاه المالك (غير ظاهر بلا أي علامة منّا) يبقى
-   * مخفيًا: تُكتب العلامة فقط ولا يُظهر.
+   * يضع علامة توقف ويخفي المنتج، على الصف الحالي (لا من لقطة). `when`:
+   * - 'locked': فقط ما زال سعره مجمّدًا (إيقاف التجميد)؛
+   * - 'ours': فقط ما هو ظاهر أو عليه علامة منّا (ما أخفاه المالك لا يُعلَّم، فلا يُظهره رفعُ العلامة لاحقًا)؛
+   * - 'any': كل منتج غير محذوف.
    */
-  private async writeFlags(p: { id: string; isActive: boolean; metadata: Prisma.JsonValue }, before: Flags, after: Flags) {
-    if (before.stopped === after.stopped && before.gone === after.gone) return;
-    const ownerHidden = !p.isActive && !anyFlag(before);
-    const meta = { ...((p.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata) ? p.metadata : {}) as Record<string, unknown>) };
-    const now = new Date().toISOString();
-    if (after.stopped) meta.airtimeStopped = { reason: 'locked_price_reached', at: now };
-    else delete meta.airtimeStopped;
-    if (after.gone) meta.airtimeGone = { reason: 'not_offered', at: now };
-    else delete meta.airtimeGone;
-    await this.prisma.product.update({
-      where: { id: p.id },
-      data: { metadata: meta as Prisma.InputJsonValue, ...(!ownerHidden && { isActive: !anyFlag(after) }) },
-    });
+  private async setFlag(ids: string[], key: (typeof STOP_FLAGS)[number], info: Record<string, unknown>, when: 'locked' | 'ours' | 'any') {
+    if (!ids.length) return 0;
+    const value = JSON.stringify(info);
+    const guard = when === 'locked'
+      ? Prisma.sql`AND COALESCE(p.metadata, '{}'::jsonb) ? 'priceLocked'`
+      : when === 'ours' ? Prisma.sql`AND (p."isActive" = true OR COALESCE(p.metadata, '{}'::jsonb) ?| ${STOP_SQL})` : Prisma.empty;
+    let n = 0;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const c = ids.slice(i, i + CHUNK);
+      n += await this.prisma.$executeRaw`
+        UPDATE products p SET "isActive" = false,
+          metadata = COALESCE(p.metadata, '{}'::jsonb) || jsonb_build_object(${key}::text, ${value}::jsonb), "updatedAt" = now()
+        WHERE p.id = ANY(${c}::uuid[]) AND p."deletedAt" IS NULL AND NOT (COALESCE(p.metadata, '{}'::jsonb) ? ${key}::text) ${guard}`;
+    }
+    return n;
+  }
+
+  /** يرفع علامة توقف، ويُظهر المنتج فقط إن لم تبقَ عليه علامة أخرى (محسوبة من الصف الحالي). */
+  private async clearFlag(ids: string[], key: (typeof STOP_FLAGS)[number]) {
+    if (!ids.length) return 0;
+    let n = 0;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const c = ids.slice(i, i + CHUNK);
+      n += await this.prisma.$executeRaw`
+        UPDATE products p SET metadata = p.metadata - ${key}::text,
+          "isActive" = NOT ((p.metadata - ${key}::text) ?| ${STOP_SQL}), "updatedAt" = now()
+        WHERE p.id = ANY(${c}::uuid[]) AND p."deletedAt" IS NULL AND p.metadata ? ${key}::text`;
+    }
+    return n;
   }
 
   /** منتجات مشغّلين لم يعودوا في قائمة Reloadly: تتوقف بعلامة airtimeGone (ما أخفاه المالك يبقى كما هو). */
@@ -392,36 +534,62 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
         "updatedAt" = now()
       FROM product_providers pp, categories c
       WHERE pp."productId" = p.id AND pp."providerId" = ${providerId}::uuid AND c.id = p."categoryId" AND c.slug = ${AIRTIME_CATEGORY.slug}
-        AND p."deletedAt" IS NULL AND NOT (p.metadata ? 'airtimeGone')
-        AND (p."isActive" = true OR p.metadata ? 'airtimeHeld' OR p.metadata ? 'airtimeStopped')
+        AND p."deletedAt" IS NULL AND NOT (COALESCE(p.metadata, '{}'::jsonb) ? 'airtimeGone')
+        AND (p."isActive" = true OR COALESCE(p.metadata, '{}'::jsonb) ?| ${STOP_SQL})
         AND split_part(pp."providerSku", ':', 1)::int <> ALL(${ids}::int[])`;
   }
 
+  /** هل سُلّم رمز PIN واحد على الأقل من هذا القسم فعلًا؟ (ردّ Reloadly للرموز لم يُجرَّب قبل ذلك). */
+  private async pinVerified(): Promise<boolean> {
+    const rows = await this.prisma.$queryRaw<Array<{ ok: boolean }>>`
+      SELECT EXISTS (
+        SELECT 1 FROM order_items oi JOIN products p ON p.id = oi."productId" JOIN categories c ON c.id = p."categoryId"
+        WHERE c.slug = ${AIRTIME_CATEGORY.slug} AND p.metadata->>'kind' = 'pin' AND oi.status = 'DELIVERED'
+      ) AS ok`;
+    return !!rows[0]?.ok;
+  }
+
   /**
-   * يطبّق البوابة على كل القسم: مفتوحة ← يُرفع الحجب عمّا حجبناه نحن (ويظهر إن لم تبقَ عليه علامة أخرى)؛
-   * مغلقة ← يُحجب كل ظاهر بعلامة airtimeHeld، وتنبيه واحد للمالك. مجهولة ← لا شيء.
+   * يطبّق البوابة على كل القسم، بالصف الحالي في SQL:
+   * - مغلقة: كل ظاهر يُحجب بسبب القسم، وتنبيه واحد للمالك؛
+   * - مفتوحة: يُرفع الحجب عمّا تكفي تكلفته الرصيد (ورموز PIN بعد التحقق)، ويُحجب كل ظاهر تتجاوز تكلفته
+   *   الرصيد. يظهر المرفوع عنه الحجب فقط إن لم تبقَ عليه علامة توقف أخرى؛
+   * - مجهولة (الرصيد لم يُقرأ): لا شيء.
+   * يعيد عدد المنتجات التي تغيّرت.
    */
   private async applyGate(state: GateState): Promise<number> {
     if (state.open === null) return 0;
-    if (state.open) {
+    const cat = Prisma.sql`p."categoryId" = (SELECT id FROM categories WHERE slug = ${AIRTIME_CATEGORY.slug}) AND p."deletedAt" IS NULL`;
+    if (state.open === false) {
+      const held = JSON.stringify({ reason: state.reason, at: new Date().toISOString() });
       const n = await this.prisma.$executeRaw`
-        UPDATE products p SET
-          "isActive" = NOT (p.metadata ? 'airtimeStopped' OR p.metadata ? 'airtimeGone'),
-          metadata = p.metadata - 'airtimeHeld', "updatedAt" = now()
-        FROM categories c
-        WHERE c.id = p."categoryId" AND c.slug = ${AIRTIME_CATEGORY.slug} AND p."deletedAt" IS NULL AND p.metadata ? 'airtimeHeld'`;
-      await this.prisma.systemSetting.deleteMany({ where: { key: AIRTIME_HELD_NOTICE_KEY } });
-      if (n) await this.staff.resolve('supplier.intl_airtime.held').catch(() => undefined);
+        UPDATE products p SET "isActive" = false,
+          metadata = COALESCE(p.metadata, '{}'::jsonb) || jsonb_build_object('airtimeHeld', ${held}::jsonb), "updatedAt" = now()
+        WHERE ${cat} AND p."isActive" = true`;
+      await this.notifyHeld(state.reason);
       return n;
     }
-    const held = JSON.stringify({ reason: state.reason, at: new Date().toISOString() });
-    const n = await this.prisma.$executeRaw`
+    const balance = state.balance;
+    const pinOk = await this.pinVerified();
+    // أقصى ما قد يُدفع في القطعة: حدّ الشراء عند Reloadly
+    const maxCost = Prisma.sql`(SELECT max(pp."providerCost") FROM product_providers pp WHERE pp."productId" = p.id)`;
+    const reasons: string[] = [...SECTION_HOLD_REASONS, COST_HOLD, ...(pinOk ? [PIN_HOLD] : [])];
+    const releasable = Prisma.sql`ARRAY[${Prisma.join(reasons.map((r) => Prisma.sql`${r}`))}]::text[]`;
+    const released = await this.prisma.$executeRaw`
+      UPDATE products p SET metadata = p.metadata - 'airtimeHeld',
+        "isActive" = NOT ((p.metadata - 'airtimeHeld') ?| ${STOP_SQL}), "updatedAt" = now()
+      WHERE ${cat} AND p.metadata ? 'airtimeHeld' AND p.metadata->'airtimeHeld'->>'reason' = ANY(${releasable})
+        AND COALESCE(${maxCost}, 0) <= ${balance}::numeric`;
+    const costHeld = JSON.stringify({ reason: COST_HOLD, at: new Date().toISOString(), balance });
+    const held = await this.prisma.$executeRaw`
       UPDATE products p SET "isActive" = false,
-        metadata = COALESCE(p.metadata, '{}'::jsonb) || jsonb_build_object('airtimeHeld', ${held}::jsonb), "updatedAt" = now()
-      FROM categories c
-      WHERE c.id = p."categoryId" AND c.slug = ${AIRTIME_CATEGORY.slug} AND p."deletedAt" IS NULL AND p."isActive" = true`;
-    await this.notifyHeld(state.reason);
-    return n;
+        metadata = COALESCE(p.metadata, '{}'::jsonb) || jsonb_build_object('airtimeHeld', ${costHeld}::jsonb), "updatedAt" = now()
+      WHERE ${cat} AND p."isActive" = true AND COALESCE(${maxCost}, 0) > ${balance}::numeric`;
+    if (released) {
+      await this.prisma.systemSetting.deleteMany({ where: { key: AIRTIME_HELD_NOTICE_KEY } });
+      await this.staff.resolve('supplier.intl_airtime.held').catch(() => undefined);
+    }
+    return released + held;
   }
 
   /** تنبيه واحد: القسم جاهز وينتظر شحن رصيد Reloadly. لا يتكرر حتى يظهر القسم ثم يُحجب من جديد. */
@@ -441,7 +609,8 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
       type: 'supplier.intl_airtime.held',
       priority: 'NORMAL',
       title: `قسم رصيد الدول جاهز: ${total} منتجًا في ${y} دولة، ويظهر للزبائن بعد شحن رصيد Reloadly بـ ${MIN_BALANCE_USD}$ على الأقل`,
-      body: `${why} المنتجات محجوبة عن الزبائن حتى لا يُباع ما لا يُدفع ثمنه، وتظهر وحدها خلال نصف ساعة من شحن الرصيد. موريتانيا غير مشمولة.`,
+      body: `${why} المنتجات محجوبة عن الزبائن حتى لا يُباع ما لا يُدفع ثمنه، وتظهر وحدها خلال نصف ساعة من شحن الرصيد ` +
+        '(ما تتجاوز تكلفته الرصيد يبقى محجوبًا حتى يكفي). بطاقات الرموز (PIN) تظهر بعد أول تسليم ناجح لرمز. موريتانيا غير مشمولة.',
       link: '/suppliers',
       dedupeKey: 'supplier.intl_airtime.held',
       data: { total, countries: y, reason } as Prisma.InputJsonValue,
@@ -451,18 +620,19 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
     });
   }
 
-  /** ملخص تغيّر الأسعار في اليوم (تنبيه واحد): رُفع، توقف بالسعر المجمّد، رخص. */
+  /** ملخص تغيّر الأسعار في اليوم (تنبيه واحد): رُفع، توقف، رخص. */
   private async notifyPrices(at: string, c: Counts) {
-    if (!c.raised && !c.stopped && !c.dropped && !c.resumed) return;
+    if (!c.raised && !c.stopped && !c.dropped && !c.resumed && !c.jumps) return;
     const parts = [
-      c.raised ? `رُفع سعر بيع ${c.raised} منتجًا بنسبة غلاء التكلفة نفسها (بقي الربح كما هو).` : '',
+      c.raised ? `رُفع سعر بيع ${c.raised} منتجًا لأن تكلفة Reloadly ارتفعت، فبقي الربح كما كان.` : '',
       c.stopped ? `توقف ${c.stopped} منتجًا سعره مجمّد لأن التكلفة بلغت سعر البيع.` : '',
+      c.jumps ? `توقف ${c.jumps} منتجًا قفزت تكلفته أكثر من 3 أضعاف، فلم يُرفع سعره وينتظرك.` : '',
       c.resumed ? `عاد ${c.resumed} منتجًا للبيع بعد نزول التكلفة.` : '',
       c.dropped ? `نزلت تكلفة ${c.dropped} منتجًا؛ لم يُخفَّض أي سعر.` : '',
     ].filter(Boolean);
     await this.staff.notify({
       type: 'supplier.intl_airtime.prices',
-      priority: c.stopped ? 'HIGH' : 'NORMAL',
+      priority: c.jumps ? 'URGENT' : c.stopped ? 'HIGH' : 'NORMAL',
       title: `تغيّر أسعار Reloadly في رصيد الدول`,
       body: parts.join(' '),
       link: '/products',

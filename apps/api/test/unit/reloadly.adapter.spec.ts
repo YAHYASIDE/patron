@@ -215,6 +215,12 @@ describe('ReloadlyAdapter', () => {
         expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
       });
 
+      it('القيمة بالدولار مع رسم نسبي: التكلفة = القيمة + النسبة', async () => {
+        const fn = mockApi(pinRoutes([resp({})], lebara({ fees: { internationalPercentage: 5 } })));
+        await expect(adapter.fulfil(pinReq({ saleCeiling: 10.4 }), creds())).resolves.toMatchObject({ errorCode: 'below_sale_price', raw: { unitPrice: 10.5 } });
+        expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
+      });
+
       it('مدى بالدولار: القيمة داخل minAmount/maxAmount فقط', async () => {
         const range = lebara({ denominationType: 'RANGE', minAmount: 5, maxAmount: 15, fixedAmounts: [] });
         const fn = mockApi(pinRoutes([resp({ transactionId: 2, status: 'SUCCESSFUL' })], range));
@@ -258,6 +264,15 @@ describe('ReloadlyAdapter', () => {
         const fn = mockApi(topupRoutes([resp({})], { [`${API}/operators/651`]: [resp(operator({ fx: { rate: 30 } }))] }));
         const out = await adapter.fulfil(req({ maxUnitCost: 3, saleCeiling: 10 }), creds()); // 100/30 = 3.34
         expect(out).toMatchObject({ status: 'FAILED', errorCode: 'price_above_cost', retryable: false });
+        expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
+      });
+
+      it('رسوم Reloadly الدولية المعلنة تدخل التكلفة قبل حدّي السعر', async () => {
+        // 100 ÷ 39.8 = 2.5126، ومعها رسم ثابت 1$ = 3.5126 فوق التكلفة المتفق عليها (3)
+        const fn = mockApi(topupRoutes([resp({})], { [`${API}/operators/651`]: [resp(operator({ fees: { international: 1 } }))] }));
+        await expect(adapter.fulfil(req({ maxUnitCost: 3, saleCeiling: 10 }), creds())).resolves.toMatchObject({
+          status: 'FAILED', errorCode: 'price_above_cost', raw: { unitPrice: 3.5126 },
+        });
         expect(callsTo(fn, `${API}/topups`)).toHaveLength(0);
       });
 

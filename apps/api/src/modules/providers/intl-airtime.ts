@@ -6,12 +6,10 @@
  * - كل فئة منتج: FIXED بقيم محلية ← منتج لكل قيمة؛ FIXED بقيم بعملة الحساب فقط ← منتج لكل قيمة؛
  *   RANGE ← سلّم قيم مستديرة معتادة لعملة البلد (لا كل رقم بين الحدّين).
  * - التكلفة كما يحسبها المحوّل قبل الشراء (القيمة المحلية ÷ سعر الصرف، مقرّبة لأعلى)، والبيع بها + 10%.
- * - قاعدة تغيّر السعر (airtimePriceRule): الغلاء يرفع أسعار البيع بالنسبة نفسها فيبقى الربح كما كان،
- *   والسعر المجمّد (metadata.priceLocked) لا يتغيّر ويتوقف البيع فقط إن بلغت التكلفة سعر البيع،
- *   والرخص تنبيه فقط ولا يُخفَّض سعر آليًا. لا يُخفى منتج بسبب الغلاء أبدًا.
+ * - قاعدة تغيّر السعر هي القاعدة المشتركة followDecision (price-follow.ts)، بعد تجاهل تذبذب سعر الصرف
+ *   الصغير (effectiveCost).
  */
-import { ceilCents, ceilTo, floorPrice, listPriceFor, maxCost } from '../../bootstrap/supplier-pack';
-import { afterDiscount } from './gamesdrop-activation';
+import { floorPrice, maxCost } from '../../bootstrap/supplier-pack';
 import type { RlOperator } from './reloadly-census';
 
 export const AIRTIME_CATEGORY = {
@@ -44,6 +42,8 @@ export interface AirtimeOperator extends RlOperator {
   supportsLocalAmounts?: boolean;
   localFixedAmountsDescriptions?: Record<string, string> | null;
   fixedAmountsDescriptions?: Record<string, string> | null;
+  /** رسوم Reloadly على الشحن الدولي (ثابتة بعملة الحساب، ونسبة مئوية)؛ غيابها = صفر. */
+  fees?: { international?: number | null; internationalPercentage?: number | null } | null;
 }
 
 export type Named = { ar: string; en: string };
@@ -63,7 +63,10 @@ export type AirtimeOffer = {
   nameAr: string;
   nameEn: string;
   description: string;
-  /** المنتج يحتاج رقم هاتف (كل الأنواع عدا الرموز). */
+  /**
+   * المنتج يحتاج رقم هاتف: كل الأنواع، ومنها الرموز، لأن طلب الشحن الموثّق عند Reloadly يحمل
+   * recipientPhone دائمًا (الطلب بلا رقم لم يُجرَّب، فلا نعتمد عليه).
+   */
   needsPhone: boolean;
   /**
    * قيمة من سلّم المدى (لا فئة ثابتة من Reloadly): السلّم يتغيّر مع سعر الصرف، فلا يُضاف إلا لمشغّل
@@ -82,6 +85,17 @@ const nums = (a: unknown): number[] => (Array.isArray(a) ? a.map(num).filter((n)
 const clean = (n: number) => Number(n.toPrecision(10));
 /** التكلفة بالدولار كما يحسبها المحوّل قبل الشراء: لأعلى بأربعة أرقام عشرية. */
 export const costOfLocal = (amount: number, rate: number) => Math.ceil((amount / rate) * 10_000) / 10_000;
+
+/**
+ * التكلفة مع رسوم Reloadly الدولية إن أعلنها المشغّل (`fees.international` ثابتة، و`internationalPercentage`
+ * نسبة)، بالحساب نفسه الذي يجريه المحوّل قبل الشراء. رسوم غير معلنة = صفر.
+ */
+export function withFees(base: number, fees: AirtimeOperator['fees']): number {
+  const fixed = num(fees?.international) ?? 0;
+  const pct = num(fees?.internationalPercentage) ?? 0;
+  const total = base + Math.max(0, fixed) + (base * Math.max(0, pct)) / 100;
+  return Math.ceil(Number(total.toPrecision(12)) * 10_000) / 10_000;
+}
 
 /** نوع منتجات المشغّل من أعلام Reloadly. */
 export function kindOf(op: Pick<AirtimeOperator, 'pin' | 'data' | 'bundle'>): AirtimeKind {
@@ -263,7 +277,7 @@ export function airtimeNames(
     ? `${op.en} ${country.en} ${moneyEn} PIN${extra}`
     : `${op.en} ${country.en} ${moneyEn} ${label.en}${extra}`;
   const description = kind === 'pin'
-    ? `بطاقة شحن ${op.ar} في ${country.ar}: يصلك الرمز بعد تأكيد الدفع وتستعمله على خط من هذه الشبكة.`
+    ? `بطاقة شحن ${op.ar} في ${country.ar}: يصلك الرمز بعد تأكيد الدفع وتستعمله على خط من هذه الشبكة. اكتب رقم هذا الخط عند الطلب.`
     : `${label.ar} يُشحن تلقائيًا إلى الرقم الذي تكتبه بعد تأكيد الدفع. الشبكة: ${op.ar} (${country.ar}). ` +
       'تأكّد أن الرقم تابع لهذه الشبكة وفي هذه الدولة؛ الشحن لا يُسترجع بعد وصوله.';
   return { nameAr: nameAr.slice(0, 200), nameEn: nameEn.slice(0, 200), description };
@@ -361,7 +375,7 @@ export function planOperator(op: AirtimeOperator, at: string): AirtimeOffer[] {
   };
   const out: AirtimeOffer[] = [];
   for (const amount of amounts) {
-    const cost = usd ? clean(amount) : costOfLocal(amount, rate!);
+    const cost = withFees(usd ? clean(amount) : costOfLocal(amount, rate!), op.fees);
     if (cost < MIN_COST || cost > MAX_COST) continue;
     const sell = floorPrice(cost);
     const faceCurrency = usd ? 'USD' : localCur;
@@ -372,7 +386,7 @@ export function planOperator(op: AirtimeOperator, at: string): AirtimeOffer[] {
       providerSku: usd ? `${operatorId}:usd:${amountText(amount)}` : `${operatorId}:${amountText(amount)}`,
       operatorId, country: iso, kind, faceValue: amount, faceCurrency, cost, sell, maxCost: maxCost(cost, sell),
       ...names,
-      needsPhone: kind !== 'pin',
+      needsPhone: true,
       ladder: type === 'RANGE',
       metadata: {
         reloadlyAirtime: { operatorId, at },
@@ -404,114 +418,45 @@ export function currentCost(op: AirtimeOperator, providerSku: string): number | 
   };
   if (m[2]) {
     if ((op.senderCurrencyCode ?? 'USD').toUpperCase() !== 'USD') return null;
-    return (fixed ? has(op.fixedAmounts) : within(op.minAmount, op.maxAmount)) ? clean(amount) : null;
+    return (fixed ? has(op.fixedAmounts) : within(op.minAmount, op.maxAmount)) ? withFees(clean(amount), op.fees) : null;
   }
   const rate = num(op.fx?.rate);
   if (!rate || rate <= 0 || op.supportsLocalAmounts === false) return null;
   const ok = fixed ? has(op.localFixedAmounts) : within(op.localMinAmount, op.localMaxAmount);
-  return ok ? costOfLocal(amount, rate) : null;
+  return ok ? withFees(costOfLocal(amount, rate), op.fees) : null;
 }
 
 // ─── قاعدة تغيّر السعر ───
 
-export type FixedPrice = { id: string; currencyCode: string; sellPrice: number };
-
-export type PriceRuleInput = {
-  /** سعر البيع الأساسي بالدولار قبل الخصم. */
-  sellPrice: number;
-  discountPercent: number | null;
-  /** أسعار ثابتة بعملات أخرى (قبل الخصم) وضعها المالك. */
-  fixed: FixedPrice[];
-  /** آخر تكلفة عرفناها (costPrice). */
-  lastCost: number;
-  /** التكلفة الآن. */
-  cost: number;
-  providerCost: number;
-  locked: boolean;
-  /** متوقف لأن التكلفة بلغت السعر المجمّد (metadata.airtimeStopped). */
-  stopped: boolean;
-};
-
-export type PriceRuleContext = { rates: ReadonlyMap<string, number>; steps: ReadonlyMap<string, number> };
-
-export type PriceRuleResult = {
-  action: 'none' | 'raise' | 'drop' | 'locked_rose' | 'stop' | 'resume';
-  sellPrice: number;
-  fixed: Array<{ id: string; currencyCode: string; from: number; to: number }>;
-  costPrice: number;
-  providerCost: number;
-  /** يعود المنتج للبيع (كان متوقفًا بالتجميد). */
-  reactivate: boolean;
-  /** يتوقف المنتج عن البيع (السعر مجمّد والتكلفة بلغته). */
-  deactivate: boolean;
-};
-
-/** أقل ما يدفعه الزبون بالدولار بعد الخصم في كل عملات البيع. */
-export function lowestSellUsd(p: Pick<PriceRuleInput, 'sellPrice' | 'discountPercent' | 'fixed'>, rates: ReadonlyMap<string, number>) {
-  const sells = [afterDiscount(p.sellPrice, p.discountPercent)];
-  for (const f of p.fixed) {
-    const r = rates.get(f.currencyCode);
-    if (r && r > 0) sells.push(afterDiscount(f.sellPrice, p.discountPercent) / r);
-  }
-  return Math.round(Math.min(...sells) * 100) / 100;
-}
-
 /**
- * قاعدة المالك لتغيّر تكلفة منتج من منتجات رصيد الدول:
- * - غير مجمّد والتكلفة ارتفعت: كل أسعار البيع (الدولار وكل سعر ثابت) تُضرب في نسبة الغلاء مقرّبةً لأعلى،
- *   فتبقى نسبة الربح كما كانت، وبحدّ أدنى ربح 10%؛ وتُرفع أقصى تكلفة للشراء. لا يُخفى المنتج.
- * - مجمّد: لا يتغيّر سعر البيع؛ إن بلغت التكلفة أقل سعر بيع يتوقف البيع، ويعود حين تنزل تحته.
- * - التكلفة نزلت: تنبيه فقط، لا يُخفَّض أي سعر.
+ * التكلفة التي تُعطى للقاعدة المشتركة (followDecision): فرق نسبي أصغر من COST_EPS عن آخر تكلفة يُعدّ
+ * تذبذبًا في سعر الصرف فتبقى التكلفة السابقة، وإلا لرفعت القاعدة الأسعار كل يوم بكسور (ولا تخفضها أبدًا).
  */
-export function airtimePriceRule(p: PriceRuleInput, ctx: PriceRuleContext): PriceRuleResult {
-  const base: PriceRuleResult = {
-    action: 'none', sellPrice: p.sellPrice, fixed: [], costPrice: p.lastCost, providerCost: p.providerCost, reactivate: false, deactivate: false,
-  };
-  const rose = p.cost > p.lastCost * (1 + COST_EPS) + 1e-9;
-  const dropped = p.cost < p.lastCost * (1 - COST_EPS) - 1e-9;
-
-  if (p.locked) {
-    const lowest = lowestSellUsd(p, ctx.rates);
-    const ceiling = Math.max(0, Math.round((lowest - 0.01) * 100) / 100);
-    const providerCost = Math.max(p.providerCost, Math.min(ceilCents(p.cost * 1.03), ceiling));
-    if (p.cost >= lowest) return { ...base, action: p.stopped ? 'none' : 'stop', costPrice: p.cost, deactivate: !p.stopped };
-    if (p.stopped) return { ...base, action: 'resume', costPrice: p.cost, providerCost, reactivate: true };
-    if (rose) return { ...base, action: 'locked_rose', costPrice: p.cost, providerCost };
-    return { ...base, action: dropped ? 'drop' : 'none', costPrice: dropped ? p.cost : p.lastCost };
-  }
-
-  // غير مجمّد: إيقاف قديم بالتجميد يُرفع (المالك فكّ التجميد)، والسعر يتبع القاعدة العادية
-  const reactivate = p.stopped;
-  if (rose) {
-    const factor = p.lastCost > 0 ? p.cost / p.lastCost : 1;
-    const sellPrice = Math.max(p.sellPrice, ceilCents(p.sellPrice * factor), listPriceFor(p.cost, p.discountPercent));
-    const fixed = p.fixed.flatMap((f) => {
-      const step = ctx.steps.get(f.currencyCode) ?? 0.01;
-      const to = Math.max(f.sellPrice, Number(ceilTo(f.sellPrice * factor, step > 0 ? step : 0.01).toFixed(4)));
-      return to > f.sellPrice ? [{ id: f.id, currencyCode: f.currencyCode, from: f.sellPrice, to }] : [];
-    });
-    const after = afterDiscount(sellPrice, p.discountPercent);
-    return {
-      action: 'raise', sellPrice, fixed, costPrice: p.cost, providerCost: Math.max(p.providerCost, maxCost(p.cost, after)), reactivate, deactivate: false,
-    };
-  }
-  // سعر مرتفع قليلًا فوق أقصى تكلفة (دون عتبة الغلاء): تُرفع أقصى تكلفة فقط إن بقيت تحت سعر البيع
-  if (p.cost > p.providerCost) {
-    const after = afterDiscount(p.sellPrice, p.discountPercent);
-    const providerCost = Math.max(p.providerCost, maxCost(p.cost, after));
-    return { ...base, providerCost, reactivate };
-  }
-  if (dropped) return { ...base, action: 'drop', costPrice: p.cost, reactivate };
-  return { ...base, reactivate };
+export function effectiveCost(lastCost: number | null, cost: number): number {
+  if (lastCost === null || !(lastCost > 0)) return cost;
+  return Math.abs(cost - lastCost) / lastCost < COST_EPS ? lastCost : cost;
 }
 
 // ─── بوابة الظهور ───
 
-export type GateState = { open: true } | { open: false; reason: 'no_provider' | 'unhealthy' | 'low_balance' } | { open: null };
+export type GateState =
+  | { open: true; balance: number }
+  | { open: false; reason: 'no_provider' | 'unhealthy' | 'low_balance' }
+  | { open: null };
+
+/** أسباب الحجب (metadata.airtimeHeld.reason). */
+export const SECTION_HOLD_REASONS = ['no_provider', 'unhealthy', 'low_balance', 'balance_unknown'] as const;
+/** القطعة أغلى من رصيد Reloadly الحالي: تُحجب وحدها وتعود حين يكفي الرصيد. */
+export const COST_HOLD = 'cost_above_balance';
+/** رموز PIN تُحجب حتى يُسلَّم أول رمز فعلًا (لم نجرّب ردّ Reloadly للرموز بعد). */
+export const PIN_HOLD = 'pin_unverified';
+
+/** علامات التوقف التي يضعها النظام: منتج عليه إحداها لا يظهر، ومنتج بلا أي منها يظهر حين تُرفع آخرها. */
+export const STOP_FLAGS = ['airtimeHeld', 'airtimeGone', 'lockedStop', 'priceJumpStop'] as const;
 
 /**
  * هل يظهر القسم للزبائن؟ فقط إن كان حساب Reloadly مفعّلًا وسليمًا ورصيده بالدولار 10 على الأقل.
- * رصيد لم يُقرأ (خطأ شبكة) لا يغيّر شيئًا: open = null.
+ * رصيد لم يُقرأ (خطأ شبكة) لا يغيّر شيئًا: open = null. عند الفتح يُعاد الرصيد ليُحجب ما يتجاوزه.
  */
 export function airtimeGate(
   provider: { isActive: boolean; isHealthy: boolean } | null,
@@ -521,5 +466,14 @@ export function airtimeGate(
   if (!provider.isHealthy) return { open: false, reason: 'unhealthy' };
   if (!balance) return { open: null };
   if (balance.currency.toUpperCase() !== 'USD' || !(balance.balance >= MIN_BALANCE_USD)) return { open: false, reason: 'low_balance' };
-  return { open: true };
+  return { open: true, balance: balance.balance };
+}
+
+/**
+ * قرار منتج واحد والبوابة مفتوحة: يُحجب إن كانت أقصى تكلفة شرائه فوق الرصيد، أو كان رمز PIN لم يُتحقق منه
+ * وما زال محجوبًا لهذا السبب. `held` = سبب الحجب الحالي أو null.
+ */
+export function productHold(p: { maxCost: number; held: string | null }, balance: number, pinVerified: boolean): string | null {
+  if (p.held === PIN_HOLD && !pinVerified) return PIN_HOLD;
+  return p.maxCost > balance ? COST_HOLD : null;
 }
