@@ -4,6 +4,7 @@ describe('ProvidersController', () => {
   let providers: any;
   let engine: any;
   let orders: any;
+  let giftcards: any;
   let controller: ProvidersController;
 
   beforeEach(() => {
@@ -14,7 +15,13 @@ describe('ProvidersController', () => {
     };
     engine = { retry: jest.fn().mockResolvedValue({ status: 'DELIVERED', orderId: 'o-1' }) };
     orders = { syncStatus: jest.fn().mockResolvedValue({}) };
-    controller = new ProvidersController(providers, engine, {} as any, orders, {} as any, {} as any, {} as any);
+    giftcards = { run: jest.fn().mockResolvedValue({ created: 4 }) };
+    controller = new ProvidersController(providers, engine, {} as any, orders, {} as any, {} as any, {} as any, giftcards);
+  });
+
+  it('links Reloadly gift cards on demand (manual run)', async () => {
+    expect(await controller.linkReloadlyGiftcards()).toEqual({ created: 4 });
+    expect(giftcards.run).toHaveBeenCalledWith('manual');
   });
 
   it('lists providers', async () => {

@@ -314,6 +314,22 @@ second purchase. Test offer 999 proves the token without real stock.
   connect forms for a missing supplier, `/suppliers/[id]` tabs (الحالة والرصيد / ما عنده / ما نبيعه
   منه / الطلبات الأخيرة; GamesDrop tools on its page, Reloadly status/keys on its page),
   `/suppliers/compare`. The old page's forms live in `components/suppliers/SupplierTools.tsx`.
+- Reloadly gift cards as a second supplier (18 Dec 2026): `ReloadlyAdapter` buys cards with
+  `providerSku` `gc:<productId>:<face>` (optional `~<tag>` when two shop products share one offer):
+  live price `GET /products/{id}` (census formula `giftCostFor`, fees included) → guards per unit →
+  `POST /orders` (customIdentifier = key, senderName Patron, `recipientEmail` only from provider
+  `extraConfig.giftRecipientEmail`) → codes `GET /orders/transactions/{id}/cards` (pin = code,
+  cardNumber = serial when both). Success without all codes = PENDING `gc:<id>[:q<qty>]`, polled until
+  the codes arrive; timeout/5xx = unconfirmed, `lookupByKey` checks the top-up then the gift-card
+  report. Every explicit gift-card refusal (incl. INSUFFICIENT_BALANCE and price_above_cost) is
+  retryable, so the engine falls to GamesDrop. `ReloadlyGiftcardsService` (20 min after boot, job
+  `reloadly-giftcards` 04:53, `POST /admin/providers/reloadly/link-giftcards` providers.write) adds an
+  active Reloadly link at the GamesDrop link's priority to every exact country/currency/face match
+  (`reloadly-giftcards.ts`; only products with an active GamesDrop link and AUTO_PROVIDER delivery,
+  USD accounts only), `providerCost = maxCost(cost, sell)`; daily it updates link costs only (never
+  sell prices, costPrice, delivery or the GamesDrop link). Owner deleting a `gc:` link records the
+  product in `supplier.reloadly_giftcards.unlinked` (never relinked); a link switched off stays off.
+  Summary `supplier.reloadly_giftcards.v1`, one notice per run that linked something.
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another

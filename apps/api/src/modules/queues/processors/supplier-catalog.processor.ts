@@ -4,6 +4,7 @@ import { Job, Queue } from 'bullmq';
 import { PriceWatchService } from '../../providers/price-watch.service';
 import { BulkCatalogService } from '../../providers/bulk-catalog.service';
 import { IntlAirtimeService } from '../../providers/intl-airtime.service';
+import { ReloadlyGiftcardsService } from '../../providers/reloadly-giftcards.service';
 import { JOBS } from '../queue.constants';
 
 /**
@@ -12,7 +13,7 @@ import { JOBS } from '../queue.constants';
  * وقد تعملان معًا فتتضاعف الذاكرة.
  */
 export const SUPPLIER_QUEUE = 'supplier-catalog';
-export const SUPPLIER_JOBS = [JOBS.PRICE_WATCH, JOBS.BULK_CATALOG, JOBS.INTL_AIRTIME, JOBS.INTL_AIRTIME_GATE] as const;
+export const SUPPLIER_JOBS = [JOBS.PRICE_WATCH, JOBS.BULK_CATALOG, JOBS.INTL_AIRTIME, JOBS.INTL_AIRTIME_GATE, JOBS.RELOADLY_GIFTCARDS] as const;
 
 /** جدولة مهام المورّد الطويلة: أوقاتها كما كانت، لكن في طابور supplier-catalog. */
 export const SUPPLIER_SCHEDULE: ReadonlyArray<[string, string]> = [
@@ -23,6 +24,8 @@ export const SUPPLIER_SCHEDULE: ReadonlyArray<[string, string]> = [
   // رصيد الهاتف للدول: مشغّلو Reloadly وأسعارهم يوميًا 04:13، وظهور القسم بحسب الرصيد كل نصف ساعة
   [JOBS.INTL_AIRTIME, '13 4 * * *'],
   [JOBS.INTL_AIRTIME_GATE, '7,37 * * * *'],
+  // بطاقات Reloadly كمورّد ثانٍ يوميًا 04:53 (بعد رصيد الدول وقبل فحص أسعار GamesDrop)
+  [JOBS.RELOADLY_GIFTCARDS, '53 4 * * *'],
 ];
 
 /**
@@ -54,6 +57,7 @@ export class SupplierCatalogProcessor extends WorkerHost {
     private readonly priceWatch: PriceWatchService,
     private readonly bulkCatalog: BulkCatalogService,
     private readonly intlAirtime: IntlAirtimeService,
+    private readonly reloadlyGiftcards: ReloadlyGiftcardsService,
   ) {
     super();
   }
@@ -68,6 +72,8 @@ export class SupplierCatalogProcessor extends WorkerHost {
         return this.intlAirtime.run('schedule');
       case JOBS.INTL_AIRTIME_GATE:
         return this.intlAirtime.gate('schedule');
+      case JOBS.RELOADLY_GIFTCARDS:
+        return this.reloadlyGiftcards.run('schedule');
       default:
         throw new Error(`Unknown supplier job "${job.name}"`);
     }

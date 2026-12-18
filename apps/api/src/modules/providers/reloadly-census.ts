@@ -67,6 +67,8 @@ export interface RlGiftProduct {
   minSenderDenomination?: number | null;
   maxSenderDenomination?: number | null;
   recipientCurrencyToSenderCurrencyExchangeRate?: number | null;
+  /** ACTIVE أو INACTIVE إن أعلنها Reloadly. */
+  status?: string;
   brand?: { brandId?: number; brandName?: string } | null;
   category?: { id?: number; name?: string } | null;
   country?: { isoName?: string; name?: string } | null;
@@ -208,6 +210,29 @@ export function fixedPairs(p: RlGiftProduct): Array<{ face: number; sender: numb
   const s = nums(p.fixedSenderDenominations);
   if (r.length && r.length === s.length) return r.map((face, i) => ({ face, sender: s[i] })).filter((x) => x.face > 0 && x.sender > 0);
   return [];
+}
+
+/**
+ * المبلغ بعملة الحساب لبطاقة قيمتها `face` بعملتها: من الفئات الثابتة، أو من المدى الحر بسعر التحويل.
+ * null إن لم تُعرض هذه القيمة (فئة غير موجودة أو خارج المدى أو بلا سعر تحويل).
+ */
+export function senderAmountFor(p: RlGiftProduct, face: number): number | null {
+  const pairs = fixedPairs(p);
+  if (pairs.length) return pairs.find((x) => Math.abs(x.face - face) < 0.005)?.sender ?? null;
+  const min = num(p.minRecipientDenomination);
+  const max = num(p.maxRecipientDenomination);
+  const rate = num(p.recipientCurrencyToSenderCurrencyExchangeRate);
+  if (min === null || max === null || !rate || rate <= 0 || face < min || face > max) return null;
+  return round4(face * rate);
+}
+
+/**
+ * تكلفة بطاقة واحدة قيمتها `face` الآن بعملة الحساب (الحساب نفسه في الإحصاء والربط والشراء)، أو null
+ * إن لم تُعرض القيمة.
+ */
+export function giftCostFor(p: RlGiftProduct, face: number): number | null {
+  const sender = senderAmountFor(p, face);
+  return sender === null ? null : unitCost(sender, p);
 }
 
 /** وصف الفئات للسجل: الثابتة أو المدى. */

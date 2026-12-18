@@ -37,6 +37,8 @@ export const JOBS = {
   // رصيد الهاتف للدول (Reloadly): مزامنة يومية، وبوابة الظهور بحسب الرصيد كل نصف ساعة
   INTL_AIRTIME: 'intl-airtime',
   INTL_AIRTIME_GATE: 'intl-airtime-gate',
+  // بطاقات Reloadly كمورّد ثانٍ: ربط ما يطابق منتجات GamesDrop وتحديث حدّ الشراء، يوميًا
+  RELOADLY_GIFTCARDS: 'reloadly-giftcards',
 } as const;
 
 /**

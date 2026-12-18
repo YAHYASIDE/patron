@@ -393,14 +393,31 @@ describe('ReloadlyAdapter', () => {
     });
 
     it('lookupByKey: تقرير فارغ صراحةً = «غير موجود» (قابل لإعادة المحاولة)، وغير واضح أو خطأ = قيد الانتظار', async () => {
-      mockApi({ [AUTH]: [token()], [`${API}/topups/reports/transactions`]: [resp({ content: [], totalElements: 0 })] });
+      // لا شيء في تقريرَي الشحن والبطاقات معًا
+      mockApi({
+        [AUTH]: [token()], [`${API}/topups/reports/transactions`]: [resp({ content: [], totalElements: 0 })],
+        ['giftcards.reloadly.com/reports/transactions']: [resp({ content: [], totalElements: 0 })],
+      });
       await expect(adapter.lookupByKey('idem-2', creds())).resolves.toMatchObject({ status: 'FAILED', errorCode: 'order_not_found', retryable: true });
+
+      // تقرير الشحن فارغ وتقرير البطاقات لا يجيب: لا يثبت شيئًا
+      mockApi({ [AUTH]: [token()], [`${API}/topups/reports/transactions`]: [resp({ content: [], totalElements: 0 })] });
+      await expect(adapter.lookupByKey('idem-2', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-2' });
 
       mockApi({ [AUTH]: [token()], [`${API}/topups/reports/transactions`]: [resp({ unexpected: true })] });
       await expect(adapter.lookupByKey('idem-2', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-2' });
 
       mockApi({ [AUTH]: [token()], [`${API}/topups/reports/transactions`]: [resp({}, 503)] });
       await expect(adapter.lookupByKey('idem-2', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-2' });
+
+      // صف شحن بلا مفتاح (تقرير تجاهل المرشِّح): لا يُقبل كأنه طلبنا، ولا يُسأل عن حالته
+      const fn = mockApi({
+        [AUTH]: [token()],
+        [`${API}/topups/reports/transactions`]: [resp({ content: [{ transactionId: 777, status: 'SUCCESSFUL' }], totalElements: 1 })],
+        ['giftcards.reloadly.com/reports/transactions']: [resp({}, 503)],
+      });
+      await expect(adapter.lookupByKey('idem-2', creds())).resolves.toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-2' });
+      expect(fn.mock.calls.some(([u]) => String(u).includes('/topups/777'))).toBe(false);
     });
   });
 });
