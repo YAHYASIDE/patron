@@ -19,6 +19,7 @@ function setup() {
     overview: jest.fn(() => 'overview'),
     runs: jest.fn(() => 'runs'),
     encryptedDownload: jest.fn(() => Promise.resolve({ filename: 'patron-backup-x.patronbak', body: Readable.from([Buffer.from('LOCKED')]), length: 6 })),
+    uploadsDownload: jest.fn(() => Promise.resolve({ filename: 'patron-uploads-x.patronbak', body: Readable.from([Buffer.from('IMAGES')]), length: 6 })),
     verify: jest.fn(() => Promise.resolve('checked')),
     setSchedule: jest.fn((patch: object) => Promise.resolve({ ...patch })),
     schedule: jest.fn(() => Promise.resolve({ daily: true, weekly: false })),
@@ -50,7 +51,7 @@ function setup() {
 
 describe('BackupController', () => {
   it('guards every new route with backup.manage and keeps the plain download on settings.manage', () => {
-    for (const m of ['overview', 'list', 'encrypted', 'verify', 'schedule', 'connect', 'disconnect', 'runNow']) {
+    for (const m of ['overview', 'list', 'encrypted', 'uploadsEncrypted', 'verify', 'schedule', 'connect', 'disconnect', 'runNow']) {
       expect(meta(PERMISSIONS_KEY, BackupController, m)).toEqual(['backup.manage']);
     }
     expect(meta(PERMISSIONS_KEY, DataExportController, 'backup')).toEqual(['settings.manage']);
@@ -67,7 +68,21 @@ describe('BackupController', () => {
     expect(runs.runs).toHaveBeenCalledWith(5);
     await expect(c.schedule({ daily: true, hourUtc: 3 }, 'owner-1')).resolves.toEqual({ daily: true, hourUtc: 3 });
     expect(runs.setSchedule).toHaveBeenCalledWith({ daily: true, hourUtc: 3 }, 'owner-1');
-    expect(c.runNow('owner-1')).toBe('sent');
+    expect(c.runNow('owner-1', {})).toBe('sent');
+    expect(runs.sendToDriveNow).toHaveBeenLastCalledWith('owner-1', 'main');
+    void c.runNow('owner-1', { kind: 'uploads' });
+    expect(runs.sendToDriveNow).toHaveBeenLastCalledWith('owner-1', 'uploads');
+  });
+
+  it('sends the receipts and images backup, always encrypted, as a private file download', async () => {
+    const { c, runs, res } = setup();
+    const r = res();
+    const file = await c.uploadsEncrypted({ passphrase: 'a long passphrase' }, r as never, 'owner-1');
+    expect(file).toBeInstanceOf(StreamableFile);
+    expect(runs.uploadsDownload).toHaveBeenCalledWith('a long passphrase', 'owner-1');
+    expect(r.setHeader).toHaveBeenCalledWith('content-disposition', 'attachment; filename="patron-uploads-x.patronbak"');
+    expect(r.setHeader).toHaveBeenCalledWith('content-type', 'application/octet-stream');
+    expect(r.setHeader).toHaveBeenCalledWith('cache-control', 'no-store');
   });
 
   it('sends the encrypted backup as a private file download', async () => {

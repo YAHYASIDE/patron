@@ -11,10 +11,10 @@ description: >-
 # Patron backup
 
 ## What exists
-- `apps/api/src/modules/admin-tools/backup.service.ts` (file format version 3; version-2 files still
-  restore): TABLES in restore order, including V2 tables (passkeys, recovery requests, USDT orders and
-  events, agents, payouts, commissions, bank notices) (every table money
-  and customers depend on), omitted secrets (password hashes, 2FA secrets, sensitive inputs,
+- `apps/api/src/modules/admin-tools/backup.service.ts` (file format version 4 adds the audit log and keeps
+  `usdtOrder.proofUploadId`; version-2 and 3 files still restore): TABLES in restore order, including V2
+  tables (passkeys, recovery requests, USDT orders and events, agents, payouts, commissions, bank notices)
+  and `auditLog` after users (every table money and customers depend on), omitted secrets (password hashes, 2FA secrets, sensitive inputs,
   settings named secret/password/token/api_key/private), codes as stored ciphertext.
   `export()`, `restore()` (empty DB only, one transaction), `fingerprint()` (counts, wallet sums =
   ledger, payments, refunds, codes).
@@ -28,6 +28,14 @@ description: >-
   Drive uploads go resumable in 8 MiB chunks (`uploadFile`), verify stores the upload on disk and parses
   it as a stream (`backup-scan.ts`). `export()` (whole object) is for tests only. Proof:
   `test/integration/backup-memory.spec.ts`. Restore still loads the whole file (offline tool).
+- Receipts and images backup (`uploads-backup.ts`): a second artifact kind `uploads` (BackupRun.kind) with
+  the `uploads` table and its bytes, one row per line (`{"kind":"patron-uploads","version":1,…}`), images
+  read in groups of at most 4 MB and written in base64 slices; same gzip + `.patronbak`. Download
+  `POST /admin/backup/uploads/encrypted` (passphrase only), Drive with every scheduled slot (tags
+  `uploads-daily|weekly|manual`, retention `keepUploads`), `gdrive/run?kind=uploads`, its own failure notice
+  `backup.uploads.failed`. Restore: `restore-runner <patron-uploads file>` after the main one: scans, then
+  inserts only missing ids (never overwrites). Proof: `test/integration/backup-uploads-memory.spec.ts`
+  (32 × 4 MB images, 64 MB heap) and `backup-restore.spec.ts`.
 - Docs: `docs/DISASTER_RECOVERY.md`.
 
 ## Encrypted and scheduled

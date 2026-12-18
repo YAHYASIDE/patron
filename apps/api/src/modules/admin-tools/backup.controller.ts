@@ -17,7 +17,9 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { AuditService } from '../../common/audit/audit.service';
-import { BackupRunsQueryDto, BackupScheduleDto, ConnectDriveQueryDto, EncryptedBackupDto, VerifyBackupDto } from './backup.dto';
+import {
+  BackupRunsQueryDto, BackupScheduleDto, ConnectDriveQueryDto, DriveRunQueryDto, EncryptedBackupDto, VerifyBackupDto,
+} from './backup.dto';
 import { BackupRunsService } from './backup-runs.service';
 import { GoogleDriveService } from './google-drive.service';
 
@@ -120,6 +122,20 @@ export class BackupController {
     return streamBackup(res, body, length);
   }
 
+  @ApiOperation({
+    summary: 'Receipts and uploaded images backup, encrypted with a passphrase (.patronbak)',
+    description: 'The uploads table (payment receipts, USDT proofs, logos) with the image bytes, streamed. Only ever encrypted: it holds customer receipts.',
+  })
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  @RequirePermissions('backup.manage') @Post('uploads/encrypted') @HttpCode(200)
+  async uploadsEncrypted(@Body() dto: EncryptedBackupDto, @Res({ passthrough: true }) res: Response, @CurrentUser('id') actorId: string) {
+    const { filename, body, length } = await this.runs.uploadsDownload(dto.passphrase, actorId);
+    res.setHeader('content-type', 'application/octet-stream');
+    res.setHeader('content-disposition', `attachment; filename="${filename}"`);
+    res.setHeader('cache-control', 'no-store');
+    return streamBackup(res, body, length);
+  }
+
   @ApiOperation({ summary: 'Check a backup file (JSON or .patronbak) the way a restore would, writing nothing' })
   @ApiConsumes('multipart/form-data')
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
@@ -201,10 +217,10 @@ export class BackupController {
     return { connected: false };
   }
 
-  @ApiOperation({ summary: 'Send an encrypted copy to Google Drive now' })
+  @ApiOperation({ summary: 'Send an encrypted copy to Google Drive now (?kind=uploads: the receipts and images backup)' })
   @Throttle({ default: { limit: 3, ttl: 60_000 } })
   @RequirePermissions('backup.manage') @Post('gdrive/run') @HttpCode(200)
-  runNow(@CurrentUser('id') actorId: string) {
-    return this.runs.sendToDriveNow(actorId);
+  runNow(@CurrentUser('id') actorId: string, @Query() q: DriveRunQueryDto) {
+    return this.runs.sendToDriveNow(actorId, q.kind ?? 'main');
   }
 }
