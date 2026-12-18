@@ -14,7 +14,7 @@ import SuggestButton from '@/components/SuggestProduct';
 import BrandTile from '@/components/BrandTile';
 import { SearchIcon } from '@/components/icons';
 import BulkLinks from '@/components/BulkEntry';
-import CardUsesButton from '@/components/CardUsesDrawer';
+import { UsesButton } from '@/components/UseChips';
 import { BULK_SECTIONS, type BulkSection } from '@/lib/bulk';
 
 const SORTS = [
@@ -102,7 +102,7 @@ function ProductsInner() {
           lead={
             // بطاقات الدول الأخرى أولًا (طلب المالك)، ثم أقسام المتجر
             <>
-              <CardUsesButton className="inline-flex min-h-10 flex-none items-center gap-1.5 rounded-full bg-teal px-4 text-sm font-bold text-white" />
+              <UsesButton />
               <Link href="/cards" className="chip">
                 <span aria-hidden>🌍</span>
                 {t('بطاقات الدول الأخرى')}

@@ -11,7 +11,10 @@ import { money } from '@/lib/format';
 import { useLang, useT } from '@/lib/i18n';
 import type { Product } from '@/lib/types';
 import { CloseIcon, SearchIcon } from './icons';
-import CardUsesButton, { useCardUses } from './CardUsesDrawer';
+import { useCardUses } from './CardUsesDrawer';
+import UseChips, { UsesButton } from './UseChips';
+import { BrandCard, ItemCardSkeleton } from './BulkCards';
+import CardUseRows, { CardUseRowsSkeleton } from './CardUseRows';
 
 /**
  * صفحة قسم كبير (مفاتيح الألعاب في /keys، بطاقات الدول الأخرى في /cards):
@@ -123,43 +126,6 @@ function ItemCard({ p, section }: { p: Product; section: BulkSection }) {
         </div>
       </div>
     </Link>
-  );
-}
-
-/** بطاقة علامة: تفتح كل بطاقاتها (كل الفئات والدول) بدل تكرارها في القائمة. use: القسم المختار يبقى للرجوع. */
-export function BrandCard({ b, section, use }: { b: CardBrand; section: BulkSection; use?: CardUse }) {
-  const t = useT();
-  const href = `${section.path}?brand=${encodeURIComponent(b.key)}${use ? `&use=${use.id}` : ''}`;
-  return (
-    <Link href={href} className="group flex min-w-0 flex-col gap-2">
-      <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-[rgb(var(--surface-2))] shadow-card transition group-hover:shadow-float">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={b.imageUrl || section.fallbackImage}
-          alt=""
-          loading="lazy"
-          className={`h-full w-full ${b.imageUrl ? 'object-contain p-2' : 'object-cover opacity-80'}`}
-        />
-      </div>
-      <div className="px-0.5">
-        <div className="line-clamp-2 text-[13px] font-bold leading-[1.25] [overflow-wrap:anywhere] sm:text-sm">
-          <bdi>{b.nameAr}</bdi>
-        </div>
-        <div className="mt-1 text-xs text-muted">{t(countText(section, b.count), { n: b.count })}</div>
-      </div>
-    </Link>
-  );
-}
-
-export function ItemCardSkeleton() {
-  return (
-    // شكل البطاقة نفسه: الصورة، سطرا الاسم، السعر
-    <div aria-hidden className="flex flex-col gap-2">
-      <div className="skel aspect-[4/3] rounded-xl" />
-      <div className="skel h-3.5 w-3/4" />
-      <div className="skel h-3.5 w-1/2" />
-      <div className="skel h-3 w-1/3" />
-    </div>
   );
 }
 
@@ -301,6 +267,8 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
     [ranked, use, list.items],
   );
   const total = ranked && use ? items.length : list.total;
+  // بلا قسم ولا بحث: كل العلامات في صفوف بأقسامها (مثل الواجهة)؛ قسم أو بحث: شبكة واحدة
+  const grouped = ranked && !use && !query;
   const { uses } = useCardUses(ranked);
 
   const loading = list.status === 'loading';
@@ -319,20 +287,6 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
   const brandHref = brand ? `${section.path}?brand=${encodeURIComponent(brand)}` : section.path;
   // الرجوع من علامة إلى القائمة يعيد القسم المختار
   const backHref = use ? cardsHref(use.id) : section.path;
-
-  // اختيار قسم: الرابط نفسه مع البحث المكتوب
-  const chipFor = (id: CardUse['id'] | null, label: string) => (
-    <Link
-      key={id ?? 'all'}
-      href={cardsHref(id, query)}
-      replace
-      scroll={false}
-      aria-current={(use?.id ?? null) === id ? 'page' : undefined}
-      className="chip"
-    >
-      {label}
-    </Link>
-  );
 
   const body = (
     <div className="min-w-0">
@@ -360,6 +314,10 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
         </>
       ) : (
         <>
+          {ranked && (
+            // زر الأقسام أعلى الصفحة في جهة البداية (اليمين في العربية)، ظاهر دائمًا
+            <UsesButton current={use?.id ?? null} q={query || undefined} className="mb-3" />
+          )}
           <h1 className="text-2xl font-extrabold">
             {t(section.title)}
             {use && (
@@ -405,17 +363,14 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
       </form>
 
       {ranked && (
-        // زر الأقسام الجانبي ثم الأقسام نفسها في صف يمرَّر أفقيًا؛ على الشاشات العريضة عمود جانبي بدلها
-        <div className="no-scrollbar -mx-4 mt-3 flex items-center gap-2 overflow-x-auto px-4 pb-1 lg:hidden">
-          <CardUsesButton
-            current={use?.id ?? null}
-            q={query || undefined}
-            className="inline-flex min-h-10 flex-none items-center gap-1.5 rounded-full bg-teal px-4 text-sm font-bold text-white"
-          />
-          <span aria-hidden className="mx-0.5 h-5 w-px flex-none bg-[rgb(var(--line))]" />
-          {chipFor(null, t('الكل'))}
-          {uses.map((u) => chipFor(u.use.id, t(u.use.label)))}
-        </div>
+        // الأقسام رقاقات ملوّنة بمقاس واحد؛ على الشاشات العريضة عمود جانبي بدلها
+        <UseChips
+          uses={uses.map((u) => u.use)}
+          current={use?.id ?? null}
+          q={query || undefined}
+          onPage
+          className="mt-3 lg:hidden"
+        />
       )}
 
       {/* عدد النتائج، حتى لا تُظن قائمة مضيّقة أنها كل القسم */}
@@ -458,7 +413,17 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
         </div>
       )}
 
-      {!failed && !showAreas && !areasPending && (
+      {grouped && !failed && (
+        <div className="mt-3">
+          {busy ? (
+            <CardUseRowsSkeleton wideCols="lg:grid-cols-6" />
+          ) : (
+            <CardUseRows brands={items.filter(isBrand)} section={section} heading="h2" wideCols="lg:grid-cols-6" />
+          )}
+        </div>
+      )}
+
+      {!grouped && !failed && !showAreas && !areasPending && (
         <div className={`mt-2 ${GRID}`}>
           {busy
             ? Array.from({ length: 10 }).map((_, i) => <ItemCardSkeleton key={i} />)
@@ -502,7 +467,7 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
       )}
 
       {/* المزيد: ثلاثون في كل مرة */}
-      {!busy && !showAreas && !failed && items.length > 0 && (
+      {!busy && !grouped && !showAreas && !failed && items.length > 0 && (
         <div className="mt-8 flex flex-col items-center gap-2">
           {list.status === 'more-error' && (
             <p role="alert" className="text-sm text-bad">

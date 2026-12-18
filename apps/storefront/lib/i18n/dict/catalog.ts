@@ -163,8 +163,11 @@ const dict: Dict = {
     'كل البطاقات': 'Toutes les cartes',
     'في المتجر: {section}': 'Dans la boutique : {section}',
     'لا توجد بطاقات في هذا القسم الآن.': 'Aucune carte dans cette catégorie pour le moment.',
-    'الأكثر استخدامًا أولًا. كل بطاقة تعمل بحساب من دولتها.': 'Les plus utilisées d’abord. Chaque carte fonctionne avec un compte de son pays.',
+    'كل البطاقات بأقسامها، والأكثر استخدامًا أولًا. كل بطاقة تعمل بحساب من دولتها.': 'Toutes les cartes par catégorie, les plus utilisées d’abord. Chaque carte fonctionne avec un compte de son pays.',
     'عرض الكل': 'Tout voir',
+    'اشتراكات وتطبيقات': 'Abonnements et applis',
+    'ترفيه': 'Divertissement',
+    'سفر وتوصيل': 'Voyage et livraison',
   },
   en: {
     'قبل الدفع': 'Before you pay',
@@ -327,8 +330,11 @@ const dict: Dict = {
     'كل البطاقات': 'All cards',
     'في المتجر: {section}': 'In the shop: {section}',
     'لا توجد بطاقات في هذا القسم الآن.': 'No cards in this category right now.',
-    'الأكثر استخدامًا أولًا. كل بطاقة تعمل بحساب من دولتها.': 'Most used first. Each card works with an account from its country.',
+    'كل البطاقات بأقسامها، والأكثر استخدامًا أولًا. كل بطاقة تعمل بحساب من دولتها.': 'Every card by category, most used first. Each card works with an account from its country.',
     'عرض الكل': 'See all',
+    'اشتراكات وتطبيقات': 'Subscriptions & apps',
+    'ترفيه': 'Entertainment',
+    'سفر وتوصيل': 'Travel & delivery',
   },
 };
 

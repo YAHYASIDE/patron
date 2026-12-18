@@ -4,19 +4,17 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import type { CardBrand } from '@/lib/api';
 import { bulkSection } from '@/lib/bulk';
-import { cardsHref, loadCardBrands } from '@/lib/card-uses';
+import { loadCardBrands } from '@/lib/card-uses';
 import { useLang, useT } from '@/lib/i18n';
-import { BrandCard, ItemCardSkeleton } from './BulkSection';
-import CardUsesButton, { useCardUses } from './CardUsesDrawer';
+import CardUseRows, { CardUseRowsSkeleton } from './CardUseRows';
+import { useCardUses } from './CardUsesDrawer';
+import UseChips, { UsesButton } from './UseChips';
 import { BulkLink } from './BulkEntry';
 
-/** العلامات المعروضة في الرئيسية (تسع على الهاتف). */
-const SHOWN = 12;
-const PHONE = 9;
-
 /**
- * بطاقات الدول الأخرى في واجهة الرئيسية (طلب المالك: «اجعلها الأمام»): الأشهر أولًا بترتيب
- * lib/card-uses.ts، وأقسام الاستخدام تحتها، وزر «الأقسام» يفتح القائمة الجانبية.
+ * بطاقات الدول الأخرى في واجهة الرئيسية (طلب المالك: «اجعلها الأمام»، ثم «كل الذين داخلين اجعلهم
+ * الأمام بنظام»): كل العلامات، صفًّا لكل قسم استخدام بترتيب lib/card-uses.ts، وزر «الأقسام» يفتح
+ * القائمة الجانبية.
  */
 export default function CardsFront() {
   const t = useT();
@@ -49,45 +47,26 @@ export default function CardsFront() {
   return (
     <section aria-labelledby="cards-front" className="mx-auto max-w-page px-4 pt-6">
       <div className="surface rounded-2xl p-4 shadow-card sm:p-5">
-        <div className="flex items-baseline justify-between gap-3">
-          <div className="min-w-0">
-            <h2 id="cards-front" className="text-xl font-extrabold">
-              {t(section.title)}
-            </h2>
-            <p className="mt-0.5 text-sm text-muted">{t('الأكثر استخدامًا أولًا. كل بطاقة تعمل بحساب من دولتها.')}</p>
-          </div>
+        {/* زر الأقسام أعلى القسم في جهة البداية (اليمين في العربية)، ظاهر دائمًا؛ «عرض الكل» في الجهة الأخرى */}
+        <div className="flex items-center justify-between gap-3">
+          <UsesButton />
           <Link
             href="/cards"
-            className="-my-2 inline-flex min-h-10 flex-none items-center text-sm font-bold text-teal hover:underline"
+            className="inline-flex min-h-10 flex-none items-center text-sm font-bold text-teal hover:underline"
           >
             {brands ? t('عرض الكل ({n})', { n: brands.length }) : t('عرض الكل')}
           </Link>
         </div>
+        <h2 id="cards-front" className="mt-3 text-xl font-extrabold">
+          {t(section.title)}
+        </h2>
+        <p className="mt-0.5 text-sm text-muted">{t('كل البطاقات بأقسامها، والأكثر استخدامًا أولًا. كل بطاقة تعمل بحساب من دولتها.')}</p>
 
-        {/* زر الأقسام الجانبي ثم الأقسام نفسها */}
-        <div className="no-scrollbar -mx-4 mt-3 flex items-center gap-2 overflow-x-auto px-4 pb-1 sm:-mx-5 sm:px-5 md:mx-0 md:flex-wrap md:overflow-visible md:px-0">
-          <CardUsesButton className="inline-flex min-h-10 flex-none items-center gap-1.5 rounded-full bg-teal px-4 text-sm font-bold text-white" />
-          <span aria-hidden className="mx-0.5 h-5 w-px flex-none bg-[rgb(var(--line))]" />
-          {uses.map(({ use }) => (
-            <Link key={use.id} href={cardsHref(use.id)} className="chip">
-              <span aria-hidden>{use.emoji}</span>
-              {t(use.label)}
-            </Link>
-          ))}
-        </div>
+        {/* الأقسام: رقاقات ملوّنة بارزة بمقاس واحد */}
+        <UseChips uses={uses.map((u) => u.use)} className="mt-3 sm:-mx-5 sm:px-5 md:mx-0 md:px-0" />
 
-        <div className="mt-4 grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4 md:grid-cols-6">
-          {brands
-            ? brands.slice(0, SHOWN).map((b, i) => (
-                <div key={b.key} className={i >= PHONE ? 'hidden sm:block' : undefined}>
-                  <BrandCard b={b} section={section} />
-                </div>
-              ))
-            : Array.from({ length: SHOWN }).map((_, i) => (
-                <div key={i} className={i >= PHONE ? 'hidden sm:block' : undefined}>
-                  <ItemCardSkeleton />
-                </div>
-              ))}
+        <div className="mt-5">
+          {brands ? <CardUseRows brands={brands} section={section} /> : <CardUseRowsSkeleton />}
         </div>
       </div>
     </section>

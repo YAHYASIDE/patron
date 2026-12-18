@@ -251,3 +251,131 @@
     animation: none;
   }
 }
+
+/* ───────── رقاقات الأقسام البارزة (components/UseChips.tsx) ─────────
+ * مقاس واحد للجميع، تدرّج لون القسم (--c1 → --c2) وحافة سفلية بارزة (--c3) تنخفض عند الضغط،
+ * والمختارة بإطار أبيض ولمعة تمرّ عليها. */
+.use-chip {
+  position: relative;
+  display: flex;
+  height: 4.5rem;
+  width: 6.75rem;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  overflow: hidden;
+  border-radius: 1rem;
+  padding: 0.35rem 0.4rem;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.2;
+  color: #fff;
+  text-shadow: 0 1px 1px rgb(0 0 0 / 0.3);
+  background: linear-gradient(160deg, var(--c1), var(--c2));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.35),
+    inset 0 -2px 0 rgb(0 0 0 / 0.12),
+    0 4px 0 var(--c3),
+    0 8px 14px -6px rgb(0 0 0 / 0.45);
+  transition:
+    transform 0.12s ease-out,
+    box-shadow 0.12s ease-out,
+    filter 0.15s ease-out;
+  -webkit-tap-highlight-color: transparent;
+  overflow-wrap: anywhere;
+}
+.use-chip:hover {
+  filter: brightness(1.07) saturate(1.05);
+}
+.use-chip:active {
+  transform: translateY(3px);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.3),
+    inset 0 -1px 0 rgb(0 0 0 / 0.12),
+    0 1px 0 var(--c3),
+    0 3px 6px -3px rgb(0 0 0 / 0.45);
+}
+.use-chip:focus-visible {
+  outline: 3px solid rgb(var(--text));
+  outline-offset: 2px;
+}
+.use-chip-icon {
+  font-size: 1.35rem;
+  line-height: 1;
+  filter: drop-shadow(0 2px 1px rgb(0 0 0 / 0.25));
+}
+.use-chip[aria-current='page'] {
+  box-shadow:
+    inset 0 0 0 2px #fff,
+    inset 0 1px 0 rgb(255 255 255 / 0.5),
+    0 4px 0 var(--c3),
+    0 10px 18px -6px var(--c2);
+}
+.use-chip[aria-current='page'] .use-chip-icon {
+  animation: use-bounce 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+/* لمعة تمرّ على المختارة كل بضع ثوانٍ */
+.use-chip[aria-current='page']::after {
+  content: '';
+  position: absolute;
+  inset: -20% auto -20% -60%;
+  width: 40%;
+  transform: skewX(-20deg);
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.45), transparent);
+  animation: use-shine 3.2s ease-in-out 0.3s infinite;
+  pointer-events: none;
+}
+@keyframes use-shine {
+  0% { left: -60%; }
+  35%, 100% { left: 130%; }
+}
+@keyframes use-bounce {
+  0% { transform: scale(0.6); }
+  100% { transform: scale(1); }
+}
+/* زر «الأقسام»: الشكل البارز نفسه بلون المتجر، أفقي */
+.use-btn {
+  display: inline-flex;
+  min-height: 2.75rem;
+  flex: none;
+  align-items: center;
+  gap: 0.4rem;
+  border-radius: 0.9rem;
+  padding: 0 1rem;
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: #fff;
+  background: linear-gradient(160deg, #16a394, #0d6d64);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.3),
+    0 4px 0 #074a44,
+    0 8px 14px -6px rgb(0 0 0 / 0.45);
+  transition: transform 0.12s ease-out, box-shadow 0.12s ease-out;
+  margin-bottom: 4px;
+}
+.use-btn:active {
+  transform: translateY(3px);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.3),
+    0 1px 0 #074a44,
+    0 3px 6px -3px rgb(0 0 0 / 0.45);
+}
+@media (prefers-reduced-motion: reduce) {
+  .use-chip,
+  .use-btn {
+    transition: none;
+  }
+  .use-chip:active,
+  .use-btn:active {
+    transform: none;
+  }
+  .use-chip[aria-current='page']::after,
+  .use-chip[aria-current='page'] .use-chip-icon {
+    animation: none;
+  }
+  .use-chip[aria-current='page']::after {
+    display: none;
+  }
+}
