@@ -115,18 +115,28 @@ describe('FazerCardsAdapter', () => {
       });
     });
 
-    it('maps an http error to an http_<status> transport failure', async () => {
+    it('treats a 5xx after sending as an unconfirmed order (pending), never a failover', async () => {
       global.fetch = jest.fn().mockResolvedValue(resp({}, 502)) as any;
       const out: any = await adapter.fulfil(req, creds);
-      expect(out.errorCode).toBe('http_502');
-      expect(out.retryable).toBe(true);
+      expect(out.status).toBe('PENDING');
+      expect(out.providerRef).toBe(`unconfirmed:${req.idempotencyKey}`);
+      expect(out.raw.order_id).toBe(out.providerRef);
     });
 
-    it('maps a network failure to a retryable transport error', async () => {
+    it('treats a timeout or a dropped connection as unconfirmed, not as a retryable failure', async () => {
       global.fetch = jest.fn().mockRejectedValue(new Error('ETIMEDOUT')) as any;
+      expect(await adapter.fulfil(req, creds)).toMatchObject({ status: 'PENDING', providerRef: `unconfirmed:${req.idempotencyKey}` });
+    });
+
+    it('fails over only when the request never left (connection refused)', async () => {
+      global.fetch = jest.fn().mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })) as any;
       const out: any = await adapter.fulfil(req, creds);
-      expect(out.errorCode).toBe('transport_error');
-      expect(out.retryable).toBe(true);
+      expect(out).toMatchObject({ status: 'FAILED', errorCode: 'transport_error', retryable: true });
+    });
+
+    it('a 4xx refusal stays a failure (nothing was bought)', async () => {
+      global.fetch = jest.fn().mockResolvedValue(resp({}, 422)) as any;
+      expect(await adapter.fulfil(req, creds)).toMatchObject({ status: 'FAILED', errorCode: 'http_422', retryable: false });
     });
   });
 
@@ -139,9 +149,9 @@ describe('FazerCardsAdapter', () => {
       expect(opts.method).toBe('GET');
     });
 
-    it('returns a transport failure when the poll throws', async () => {
+    it('a failed lookup proves nothing: the order stays pending', async () => {
       global.fetch = jest.fn().mockRejectedValue(new Error('down')) as any;
-      expect((await adapter.checkStatus('O1', creds)).status).toBe('FAILED');
+      expect(await adapter.checkStatus('O1', creds)).toMatchObject({ status: 'PENDING', providerRef: 'O1' });
     });
   });
 

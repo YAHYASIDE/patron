@@ -23,11 +23,11 @@ describe('Provider adapters under failure', () => {
       expect(result).toMatchObject({ results: [{ resultType: 'code', value: 'CODE-1' }] });
     });
 
-    it('treats a 500 as retryable', async () => {
+    it('treats a 500 as an unconfirmed order (pending), not a failover: the supplier may have bought', async () => {
       nock(BASE).post('/orders').reply(500, { message: 'boom' });
 
       const result = await adapter.fulfil(req, creds);
-      expect(result).toMatchObject({ status: 'FAILED', retryable: true });
+      expect(result).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
     });
 
     it('treats a 400 as non-retryable — retrying will fail identically', async () => {
@@ -43,18 +43,25 @@ describe('Provider adapters under failure', () => {
       expect(result).toMatchObject({ status: 'FAILED', retryable: true });
     });
 
-    it('times out rather than holding a worker slot forever', async () => {
+    it('times out rather than holding a worker slot forever, and leaves the order unconfirmed', async () => {
       nock(BASE).post('/orders').delay(2000).reply(200, {});
 
       const result = await adapter.fulfil(req, creds);
-      expect(result).toMatchObject({ status: 'FAILED', errorCode: 'transport_error', retryable: true });
+      expect(result).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
     });
 
-    it('survives a socket hang-up', async () => {
+    it('survives a socket hang-up (unconfirmed: it may have been received)', async () => {
       nock(BASE).post('/orders').replyWithError({ code: 'ECONNRESET' });
 
       const result = await adapter.fulfil(req, creds);
-      expect(result.status).toBe('FAILED');
+      expect(result.status).toBe('PENDING');
+    });
+
+    it('a refused connection never reached the supplier: a retryable failure', async () => {
+      nock(BASE).post('/orders').replyWithError({ code: 'ECONNREFUSED' });
+
+      const result = await adapter.fulfil(req, creds);
+      expect(result).toMatchObject({ status: 'FAILED', errorCode: 'transport_error', retryable: true });
     });
 
     it('does not choke on a malformed body', async () => {

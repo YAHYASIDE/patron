@@ -15,8 +15,17 @@ export interface ProviderCredentials {
   timeoutMs: number;
 }
 
+/**
+ * بادئة مرجع طلب أُرسل إلى المورّد ولم يُعرف مصيره (مهلة أو 5xx). يحلّه
+ * ProviderEngine.pollItem بإعادة الطلب نفسه بالمفتاح نفسه، لا بالشراء من مورّد آخر.
+ */
+export const UNCONFIRMED_REF_PREFIX = 'unconfirmed:';
+
 export interface FulfilRequest {
-  /** Stable per order item + attempt. Providers use it to dedupe retries. */
+  /**
+   * ثابت لكل بند ومورّد عبر إعادة المحاولات (لا يتغيّر إلا بعد رفض صريح من المورّد).
+   * Providers use it to dedupe retries.
+   */
   idempotencyKey: string;
   providerSku: string;
   quantity: number;
@@ -29,6 +38,11 @@ export interface FulfilRequest {
    * above it, so a supplier price rise can never turn a sale into a loss.
    */
   maxUnitCost?: number;
+  /**
+   * ما دفعه الزبون في القطعة محوّلًا إلى عملة الأساس ناقص سنت: حدّ صارم بلا هامش تقريب.
+   * المورّد ذو السعر اللحظي يرفض الشراء فوقه بالسبب `below_sale_price`.
+   */
+  saleCeiling?: number;
 }
 
 export type FulfilOutcome =
@@ -44,6 +58,12 @@ export interface DeliveredResult {
 
 export interface ProviderAdapter {
   readonly code: string;
+
+  /**
+   * يسعّر المورّد لحظيًا ويرفض بنفسه الشراء فوق `maxUnitCost` و`saleCeiling`.
+   * غير ذلك فالسعر هو التكلفة المتفق عليها، ويتحقق المحرّك منها قبل الإرسال.
+   */
+  readonly quotesLivePrice?: boolean;
 
   /** Submit a fulfilment request. MUST be safe to call twice with the same key. */
   fulfil(req: FulfilRequest, creds: ProviderCredentials): Promise<FulfilOutcome>;

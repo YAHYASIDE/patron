@@ -91,20 +91,19 @@ describe('FoxReloadAdapter', () => {
       });
     });
 
-    it('maps an http error into an http_<status> transport failure', async () => {
+    it('treats a 5xx after sending as an unconfirmed order (pending), never a failover', async () => {
       global.fetch = jest.fn().mockResolvedValue(resp({ error: 'server' }, 500)) as any;
-      const out: any = await adapter.fulfil(req, creds);
-      expect(out.status).toBe('FAILED');
-      expect(out.errorCode).toBe('http_500');
-      expect(out.retryable).toBe(true);
+      expect(await adapter.fulfil(req, creds)).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
     });
 
-    it('maps a network failure into a retryable transport error', async () => {
+    it('treats a dropped connection as unconfirmed', async () => {
       global.fetch = jest.fn().mockRejectedValue(new Error('socket hang up')) as any;
-      const out: any = await adapter.fulfil(req, creds);
-      expect(out.status).toBe('FAILED');
-      expect(out.errorCode).toBe('transport_error');
-      expect(out.retryable).toBe(true);
+      expect(await adapter.fulfil(req, creds)).toMatchObject({ status: 'PENDING', providerRef: 'unconfirmed:idem-1' });
+    });
+
+    it('a rate limit (429) is a retryable failure: the supplier did not take the order', async () => {
+      global.fetch = jest.fn().mockResolvedValue(resp({}, 429)) as any;
+      expect(await adapter.fulfil(req, creds)).toMatchObject({ status: 'FAILED', errorCode: 'http_429', retryable: true });
     });
   });
 
@@ -118,10 +117,9 @@ describe('FoxReloadAdapter', () => {
       expect(out.status).toBe('DELIVERED');
     });
 
-    it('returns a transport failure when the poll errors', async () => {
+    it('a failed lookup proves nothing: the transaction stays pending', async () => {
       global.fetch = jest.fn().mockRejectedValue(new Error('down')) as any;
-      const out: any = await adapter.checkStatus('T1', creds);
-      expect(out.status).toBe('FAILED');
+      expect(await adapter.checkStatus('T1', creds)).toMatchObject({ status: 'PENDING', providerRef: 'T1' });
     });
   });
 

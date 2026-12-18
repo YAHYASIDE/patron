@@ -75,12 +75,15 @@ describe('BaseHttpAdapter', () => {
       expect(err.status).toBe(503);
       expect(err.retryable).toBe(true);
       expect(err.body).toEqual({ msg: 'boom' });
+      // وصل الطلب وتعثّر المورّد في الرد: ربما نفّذه
+      expect(err.maybeExecuted).toBe(true);
     });
 
     it('treats 429 as retryable', async () => {
       global.fetch = jest.fn().mockResolvedValue(okResponse({}, 429)) as any;
       const err: any = await adapter.callRequest(creds, '/x').catch((e: any) => e);
       expect(err.retryable).toBe(true);
+      expect(err.maybeExecuted).toBe(false);
     });
 
     it('treats a 4xx as non-retryable', async () => {
@@ -88,6 +91,7 @@ describe('BaseHttpAdapter', () => {
       const err: any = await adapter.callRequest(creds, '/x').catch((e: any) => e);
       expect(err.status).toBe(400);
       expect(err.retryable).toBe(false);
+      expect(err.maybeExecuted).toBe(false);
     });
 
     it('maps an abort into a retryable timeout error with a null status', async () => {
@@ -99,6 +103,14 @@ describe('BaseHttpAdapter', () => {
       expect(err.message).toMatch(/Timed out after 5000ms/);
       expect(err.status).toBeNull();
       expect(err.retryable).toBe(true);
+      expect(err.maybeExecuted).toBe(true);
+    });
+
+    it('a connection that was never opened did not reach the supplier', async () => {
+      global.fetch = jest.fn().mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } })) as any;
+      const err: any = await adapter.callRequest(creds, '/x').catch((e: any) => e);
+      expect(err.retryable).toBe(true);
+      expect(err.maybeExecuted).toBe(false);
     });
 
     it('maps a generic network failure to a retryable transport error', async () => {
@@ -107,6 +119,7 @@ describe('BaseHttpAdapter', () => {
       expect(err.message).toBe('ECONNRESET');
       expect(err.status).toBeNull();
       expect(err.retryable).toBe(true);
+      expect(err.maybeExecuted).toBe(true);
     });
   });
 
@@ -127,6 +140,21 @@ describe('BaseHttpAdapter', () => {
       expect(out.errorCode).toBe('transport_error');
       expect(out.retryable).toBe(false);
       expect(out.raw).toBeNull();
+    });
+  });
+
+  describe('toSubmitFailure', () => {
+    const submit = (err: unknown) => (adapter as any).toSubmitFailure(err, 'K1');
+
+    it('an order that may have gone through is pending under an unconfirmed reference', () => {
+      expect(submit(new ProviderHttpError('Timed out', null, null, true, true))).toEqual({
+        status: 'PENDING', providerRef: 'unconfirmed:K1',
+        raw: { order_id: 'unconfirmed:K1', note: 'Timed out', httpStatus: null, body: null },
+      });
+    });
+
+    it('a request that never reached the supplier is an ordinary failure', () => {
+      expect(submit(new ProviderHttpError('refused', null, null, true, false))).toMatchObject({ status: 'FAILED', errorCode: 'transport_error' });
     });
   });
 

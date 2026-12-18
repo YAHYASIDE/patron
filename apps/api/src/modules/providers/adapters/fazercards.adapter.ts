@@ -34,7 +34,8 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
       const res = await this.request<FazerResponse>(creds, '/orders', { body, headers: this.headers(creds) });
       return this.toOutcome(res);
     } catch (err) {
-      return this.toFailure(err);
+      // مهلة أو 5xx بعد الإرسال: ربما اشترى المورّد، فلا انتقال إلى مورّد آخر
+      return this.toSubmitFailure(err, req.idempotencyKey);
     }
   }
 
@@ -46,7 +47,7 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
       });
       return this.toOutcome(res);
     } catch (err) {
-      return this.toFailure(err);
+      return this.lookupFailed(providerRef, err);
     }
   }
 
@@ -110,10 +111,6 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
           raw: res,
         };
     }
-  }
-
-  private toFailure(err: unknown): FulfilOutcome {
-    return this.toTransportFailure(err);
   }
 }
 
