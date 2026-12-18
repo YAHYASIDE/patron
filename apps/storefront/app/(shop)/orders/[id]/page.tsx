@@ -177,7 +177,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
               </div>
 
               {shown ? (
-                <CodeList values={shown} product={name} />
+                <CodeList values={shown} product={name} productId={it.productId} />
               ) : delivered ? (
                 <button
                   onClick={() => reveal(it.id)}

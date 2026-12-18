@@ -62,6 +62,10 @@ const dict: Dict = {
     'ابحث في أكوادي': 'Rechercher dans mes codes',
     'تم النسخ': 'Copié',
     'أرسله لصديق': 'Envoyer à un ami',
+    // فعّل بلمسة (lib/redeem-links.ts)
+    'فعّل في {app}': 'Activer sur {app}',
+    'نُسخ الكود. الصقه إن لم يظهر تلقائيًا': "Code copié. Collez-le s'il n'apparaît pas automatiquement",
+    'البطاقة تعمل فقط بحساب من نفس دولة البطاقة': 'La carte ne fonctionne qu’avec un compte du même pays que la carte',
     'هدية لك 🎁': 'Un cadeau pour toi 🎁',
     'الكود: {code}': 'Code : {code}',
     // favourites (#6)
@@ -206,6 +210,9 @@ const dict: Dict = {
     'ابحث في أكوادي': 'Search my codes',
     'تم النسخ': 'Copied',
     'أرسله لصديق': 'Send to a friend',
+    'فعّل في {app}': 'Redeem on {app}',
+    'نُسخ الكود. الصقه إن لم يظهر تلقائيًا': "Code copied. Paste it if it doesn't appear automatically",
+    'البطاقة تعمل فقط بحساب من نفس دولة البطاقة': 'This card only works with an account from the same country as the card',
     'هدية لك 🎁': 'A gift for you 🎁',
     'الكود: {code}': 'Code: {code}',
     // favourites (#6)
