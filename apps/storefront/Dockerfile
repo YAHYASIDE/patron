@@ -33,6 +33,9 @@ ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000
 
+# ترقية حزم Alpine الأساسية (busybox وssl_client…) إلى إصلاحاتها الأمنية
+# المنشورة بعد صورة node الأساسية، فلا يُسقط فحص Trivy البناء عند كل ثغرة جديدة.
+RUN apk upgrade --no-cache
 RUN apk add --no-cache dumb-init \
  && addgroup -g 1001 -S nodejs \
  && adduser -u 1001 -S nextjs -G nodejs
