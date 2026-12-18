@@ -62,6 +62,8 @@ export async function repriceCart(code: string) {
       }),
     ),
   );
+  // تغيّرت العملة أثناء الانتظار: لهذا الطلب القديم نتيجة لم تعد مطلوبة، والتسعير الأحدث يتولّى السلّة
+  if (getCurrency() !== code) return;
   const byId = new Map(fresh.filter((p) => p !== null).map((p) => [p.id, p]));
   cart.reprice((i) => {
     const p = byId.get(i.productId);
