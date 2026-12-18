@@ -45,6 +45,16 @@ export const MenuIcon = ({ className, size }: P) => (
   </svg>
 );
 
+/** أقسام الاستخدام: أربعة مربعات بأحجام مختلفة، تختلف عن أيقونة «كل المنتجات». */
+export const CategoriesIcon = ({ className, size }: P) => (
+  <svg {...base(size)} className={className}>
+    <rect x="4" y="4" width="7" height="9" rx="1.6" />
+    <rect x="13" y="4" width="7" height="5" rx="1.6" />
+    <rect x="13" y="11" width="7" height="9" rx="1.6" />
+    <rect x="4" y="15" width="7" height="5" rx="1.6" />
+  </svg>
+);
+
 export const CloseIcon = ({ className, size }: P) => (
   <svg {...base(size)} className={className}>
     <path d="M6 6l12 12M18 6 6 18" />

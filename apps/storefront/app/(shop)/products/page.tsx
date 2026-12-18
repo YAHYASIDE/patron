@@ -14,6 +14,7 @@ import SuggestButton from '@/components/SuggestProduct';
 import BrandTile from '@/components/BrandTile';
 import { SearchIcon } from '@/components/icons';
 import BulkLinks from '@/components/BulkEntry';
+import CardUsesButton from '@/components/CardUsesDrawer';
 import { BULK_SECTIONS, type BulkSection } from '@/lib/bulk';
 
 const SORTS = [
@@ -98,6 +99,17 @@ function ProductsInner() {
       <div className="mt-4">
         <SectionTabs
           brands={brands}
+          lead={
+            // بطاقات الدول الأخرى أولًا (طلب المالك)، ثم أقسام المتجر
+            <>
+              <CardUsesButton className="inline-flex min-h-10 flex-none items-center gap-1.5 rounded-full bg-teal px-4 text-sm font-bold text-white" />
+              <Link href="/cards" className="chip">
+                <span aria-hidden>🌍</span>
+                {t('بطاقات الدول الأخرى')}
+              </Link>
+              <span aria-hidden className="mx-0.5 h-5 w-px flex-none bg-[rgb(var(--line))]" />
+            </>
+          }
           value={sectionId}
           onChange={(id) => {
             const q = search.trim();

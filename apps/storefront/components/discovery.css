@@ -221,3 +221,33 @@
     transform: none;
   }
 }
+
+/* ───────── قائمة الأقسام الجانبية (components/CardUsesDrawer.tsx) ─────────
+ * تنزلق من جهة البداية: من اليمين في العربية ومن اليسار في الفرنسية والإنجليزية. */
+@keyframes uses-in-rtl {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+@keyframes uses-in-ltr {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@keyframes uses-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.uses-panel {
+  animation: uses-in-ltr 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+[dir='rtl'] .uses-panel {
+  animation-name: uses-in-rtl;
+}
+.uses-backdrop {
+  animation: uses-fade 0.22s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .uses-panel,
+  .uses-backdrop {
+    animation: none;
+  }
+}
