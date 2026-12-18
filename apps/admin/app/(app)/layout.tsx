@@ -48,6 +48,7 @@ const NAV: NavGroup[] = [
       { href: '/currencies', label: 'أسعار الصرف', icon: 'exchange' },
       { href: '/markets', label: 'الدول والأسواق', icon: 'pin' },
       { href: '/suppliers', label: 'المورّدون', icon: 'exchange' },
+      { href: '/suppliers/compare', label: 'مقارنة الأسعار', icon: 'chart' },
     ],
   },
   {
@@ -90,8 +91,12 @@ const NAV: NavGroup[] = [
 ];
 
 // highlight the section on its sub-pages too (e.g. /products/new)
-const isActive = (pathname: string, href: string) =>
+const matches = (pathname: string, href: string) =>
   href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`);
+const HREFS = NAV.flatMap((g) => g.items.map((it) => it.href));
+// عنصر أدق منه يطابق الصفحة (/suppliers/compare داخل /suppliers)؟ عندها يُظلَّل الأدق وحده
+const isActive = (pathname: string, href: string) =>
+  matches(pathname, href) && !HREFS.some((h) => h.length > href.length && h.startsWith(`${href}/`) && matches(pathname, h));
 
 const FOLD_KEY = 'patron.nav.folded';
 
