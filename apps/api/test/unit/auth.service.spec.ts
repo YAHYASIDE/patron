@@ -1,4 +1,4 @@
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { AuthService } from '../../src/modules/auth/auth.service';
 import { CodesService } from '../../src/modules/auth/codes.service';
 import { LoginGuardService } from '../../src/modules/auth/login-guard.service';
@@ -180,6 +180,7 @@ describe('AuthService · WhatsApp number sign-in', () => {
         create: jest.fn().mockResolvedValue({}),
       },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
+      passkey: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
       verificationToken: {
         findFirst: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockResolvedValue([]),
@@ -201,7 +202,11 @@ describe('AuthService · WhatsApp number sign-in', () => {
       encrypt: (v: string) => `enc:${v}`,
       decrypt: (v: string) => v.replace(/^enc:/, ''),
     };
-    tokens = { issue: jest.fn().mockResolvedValue(PAIR) };
+    tokens = {
+      issue: jest.fn().mockResolvedValue(PAIR),
+      revokeAllForUser: jest.fn().mockResolvedValue(undefined),
+      revokeOtherSessions: jest.fn().mockResolvedValue({ revoked: 1 }),
+    };
     const config = {
       get: (k: string) =>
         ({ 'security.maxLoginAttempts': 5, 'security.lockoutMinutes': 15, 'security.relayedOtpTtlSeconds': 1800, 'currency.base': 'USD' })[k],
@@ -210,8 +215,9 @@ describe('AuthService · WhatsApp number sign-in', () => {
   });
 
   const existing = (over: Record<string, unknown> = {}) => ({
-    id: 'u1', email: null, phone: PHONE, passwordHash: null, phoneVerifiedAt: null,
-    isActive: true, isBlocked: false, _count: { orders: 0 }, ...over,
+    id: 'u1', email: null, phone: PHONE, passwordHash: null, phoneVerifiedAt: null, emailVerifiedAt: null,
+    isActive: true, isBlocked: false, _count: { orders: 0, passkeys: 0 },
+    roles: [{ role: { name: 'customer' } }], wallets: [], ...over,
   });
 
   describe('phoneStart', () => {
@@ -248,7 +254,13 @@ describe('AuthService · WhatsApp number sign-in', () => {
     it.each([
       ['a verified number', { phoneVerifiedAt: new Date() }],
       ['an account with a password', { passwordHash: '$argon2id$x' }],
-      ['an account with orders', { _count: { orders: 2 } }],
+      ['an account with orders', { _count: { orders: 2, passkeys: 0 } }],
+      // حماية من الاستيلاء المسبق على رقم غير مسجّل
+      ['an account with a passkey', { _count: { orders: 0, passkeys: 1 } }],
+      ['an account with a positive wallet balance', { wallets: [{ id: 'w1' }] }],
+      ['a verified email', { emailVerifiedAt: new Date() }],
+      ['an agent the owner made with a number only', { roles: [{ role: { name: 'customer' } }, { role: { name: 'agent' } }] }],
+      ['a staff account', { roles: [{ role: { name: 'admin' } }] }],
     ])('requires a relayed code for %s, never a session', async (_label, over) => {
       prisma.user.findFirst.mockResolvedValue(existing(over));
 
@@ -285,6 +297,31 @@ describe('AuthService · WhatsApp number sign-in', () => {
       expect(prisma.user.update.mock.calls[0][0].data.phoneVerifiedAt).toBeInstanceOf(Date);
     });
 
+    it('the first proof of the number ends every earlier session and drops earlier passkeys, before the new session', async () => {
+      prisma.user.findFirst.mockResolvedValue(existing({ passwordHash: '$x' }));
+      prisma.verificationToken.findFirst.mockResolvedValue({
+        id: 't1', codeHash: 'sha:482913', expiresAt: new Date(Date.now() + 60_000), attempts: 0,
+      });
+      prisma.passkey.deleteMany.mockResolvedValue({ count: 1 });
+
+      await service.phoneLogin({ phone: PHONE, code: '482913' }, META);
+      expect(tokens.revokeAllForUser).toHaveBeenCalledWith('u1');
+      expect(tokens.revokeAllForUser.mock.invocationCallOrder[0]).toBeLessThan(tokens.issue.mock.invocationCallOrder[0]);
+      expect(prisma.passkey.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1', createdAt: { lte: expect.any(Date) } } });
+      expect(prisma.auditLog.create.mock.calls.map((c: any) => c[0].data.action)).toContain('auth.first_proof_reset');
+    });
+
+    it('a number already verified signs in without touching the other devices', async () => {
+      prisma.user.findFirst.mockResolvedValue(existing({ phoneVerifiedAt: new Date() }));
+      prisma.verificationToken.findFirst.mockResolvedValue({
+        id: 't1', codeHash: 'sha:482913', expiresAt: new Date(Date.now() + 60_000), attempts: 0,
+      });
+
+      await service.phoneLogin({ phone: PHONE, code: '482913' }, META);
+      expect(tokens.revokeAllForUser).not.toHaveBeenCalled();
+      expect(prisma.passkey.deleteMany).not.toHaveBeenCalled();
+    });
+
     it('counts a wrong code as a failed attempt (toward the lockout)', async () => {
       prisma.user.findFirst.mockResolvedValue(existing());
       prisma.verificationToken.findFirst.mockResolvedValue({
@@ -304,21 +341,51 @@ describe('AuthService · WhatsApp number sign-in', () => {
       expect(prisma.verificationToken.create.mock.calls[0][0].data).toMatchObject({ purpose: 'PHONE_VERIFY', codeEnc: 'enc:482913' });
     });
 
-    it('adds the number first when the account had none (an older email account)', async () => {
+    it('a number being added is NOT written to the account before it is proven; it waits on the code', async () => {
       prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null, email: 'a@b.c' }));
       prisma.user.findFirst.mockResolvedValue(null);
 
-      await service.requestPhoneCode('u1', { phone: PHONE });
-      // the dial code gives the country when the customer has not chosen one
-      expect(prisma.user.update.mock.calls[0][0].data).toEqual({ phone: PHONE, country: 'MR' });
+      expect(await service.requestPhoneCode('u1', { phone: PHONE })).toEqual({ status: 'SENT', phone: PHONE });
+      expect(prisma.user.update).not.toHaveBeenCalled();
+      expect(prisma.verificationToken.create.mock.calls[0][0].data).toMatchObject({ purpose: 'PHONE_VERIFY', destination: PHONE });
     });
 
-    it('keeps a country the customer already chose when adding the number', async () => {
-      prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null, country: 'SN' }));
+    it('the proven code writes the number and its verification together (country from the dial code)', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null, email: 'a@b.c', emailVerifiedAt: new Date() }));
       prisma.user.findFirst.mockResolvedValue(null);
+      prisma.verificationToken.findFirst.mockResolvedValue({
+        id: 't1', codeHash: 'sha:482913', expiresAt: new Date(Date.now() + 60_000), attempts: 0, destination: PHONE,
+      });
+      await service.verifyPhone('u1', { code: '482913' }, 'sess-mine');
+      const data = prisma.user.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ phone: PHONE, country: 'MR' });
+      expect(data.phoneVerifiedAt).toBeInstanceOf(Date);
+    });
 
-      await service.requestPhoneCode('u1', { phone: PHONE });
-      expect(prisma.user.update.mock.calls[0][0].data).toEqual({ phone: PHONE, country: 'SN' });
+    it('keeps a country the customer already chose when the number is proven', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null, country: 'SN', emailVerifiedAt: new Date() }));
+      prisma.user.findFirst.mockResolvedValue(null);
+      prisma.verificationToken.findFirst.mockResolvedValue({
+        id: 't1', codeHash: 'sha:482913', expiresAt: new Date(Date.now() + 60_000), attempts: 0, destination: PHONE,
+      });
+      await service.verifyPhone('u1', { code: '482913' });
+      expect(prisma.user.update.mock.calls[0][0].data.country).toBe('SN');
+    });
+
+    it('PHONE_TAKEN when another account took the number before the code was proven', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null }));
+      prisma.user.findFirst.mockResolvedValue({ id: 'someone-else' });
+      prisma.verificationToken.findFirst.mockResolvedValue({
+        id: 't1', codeHash: 'sha:482913', expiresAt: new Date(Date.now() + 60_000), attempts: 0, destination: PHONE,
+      });
+      await expect(service.verifyPhone('u1', { code: '482913' })).rejects.toMatchObject({ response: { error: 'PHONE_TAKEN' } });
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('no pending number, no verification', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue(existing({ phone: null }));
+      prisma.verificationToken.findFirst.mockResolvedValue(null);
+      await expect(service.verifyPhone('u1', { code: '482913' })).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
     });
 
     it('will not take a number that belongs to another account', async () => {
@@ -338,8 +405,22 @@ describe('AuthService · WhatsApp number sign-in', () => {
       prisma.verificationToken.findFirst.mockResolvedValue({
         id: 't1', codeHash: 'sha:482913', expiresAt: new Date(Date.now() + 60_000), attempts: 0,
       });
-      await service.verifyPhone('u1', { code: '482913' });
+      await service.verifyPhone('u1', { code: '482913' }, 'sess-mine');
       expect(prisma.user.update.mock.calls[0][0].data.phoneVerifiedAt).toBeInstanceOf(Date);
+      // أول إثبات: تبقى جلسة من أثبت وحدها وتُحذف البصمات السابقة
+      expect(tokens.revokeOtherSessions).toHaveBeenCalledWith('u1', 'sess-mine');
+      expect(tokens.revokeAllForUser).not.toHaveBeenCalled();
+      expect(prisma.passkey.deleteMany).toHaveBeenCalled();
+    });
+
+    it('verifying a number on an account whose email is already proven keeps the other devices', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue(existing({ email: 'a@b.c', emailVerifiedAt: new Date() }));
+      prisma.verificationToken.findFirst.mockResolvedValue({
+        id: 't1', codeHash: 'sha:482913', expiresAt: new Date(Date.now() + 60_000), attempts: 0,
+      });
+      await service.verifyPhone('u1', { code: '482913' }, 'sess-mine');
+      expect(tokens.revokeOtherSessions).not.toHaveBeenCalled();
+      expect(prisma.passkey.deleteMany).not.toHaveBeenCalled();
     });
   });
 
@@ -351,6 +432,30 @@ describe('AuthService · WhatsApp number sign-in', () => {
       const [row] = await service.listRelayPending();
       expect(row).toMatchObject({ id: 't1', code: '482913', user: { phone: PHONE } });
       expect(row).not.toHaveProperty('codeEnc');
+    });
+
+    it('shows the number a pending code goes to, even before it is on the account', async () => {
+      prisma.verificationToken.findMany.mockResolvedValue([
+        { id: 't2', purpose: 'PHONE_VERIFY', codeEnc: 'enc:482913', destination: '+22233000111', user: { fullName: 'Sidi', phone: null } },
+      ]);
+      const [row] = await service.listRelayPending();
+      expect(row.user.phone).toBe('+22233000111');
+    });
+
+    it('hides the codes of staff accounts from staff; only the owner sees them', async () => {
+      await service.listRelayPending({ roles: ['admin'] });
+      expect(prisma.verificationToken.findMany.mock.calls[0][0].where.user).toEqual({
+        deletedAt: null, roles: { every: { role: { name: { in: ['customer', 'agent'] } } } },
+      });
+
+      await service.listRelayPending({ roles: ['super_admin'] });
+      expect(prisma.verificationToken.findMany.mock.calls[1][0].where.user).toEqual({ deletedAt: null });
+    });
+
+    it('staff cannot mark a staff account\'s code as sent either', async () => {
+      prisma.verificationToken.updateMany.mockResolvedValue({ count: 0 });
+      await expect(service.markRelaySent('t1', 'admin-1', { roles: ['admin'] })).rejects.toBeInstanceOf(NotFoundException);
+      expect(prisma.verificationToken.updateMany.mock.calls[0][0].where.user).toMatchObject({ roles: expect.anything() });
     });
 
     it('records the send in the audit log without the code', async () => {

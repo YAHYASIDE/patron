@@ -33,7 +33,10 @@ describe('PasskeysService', () => {
     settings = { 'auth.webauthn.origins': 'https://store.example.com/', 'auth.webauthn.rpName': 'patron' };
     prisma = {
       user: {
-        findFirstOrThrow: jest.fn().mockResolvedValue({ id: 'u1', email: null, phone: '+22222123456', fullName: 'Sidi', passkeys: [{ credentialId: 'old', transports: ['internal'] }] }),
+        findFirstOrThrow: jest.fn().mockResolvedValue({
+          id: 'u1', email: null, phone: '+22222123456', fullName: 'Sidi', phoneVerifiedAt: new Date(), emailVerifiedAt: null,
+          passkeys: [{ credentialId: 'old', transports: ['internal'] }],
+        }),
         update: jest.fn(),
       },
       webAuthnChallenge: {
@@ -68,6 +71,23 @@ describe('PasskeysService', () => {
   });
 
   describe('adding a passkey', () => {
+    it('is refused before the number (or email) is verified: no lasting key on a number typed by someone else', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue({ id: 'u1', phoneVerifiedAt: null, emailVerifiedAt: null, passkeys: [] });
+      await expect(service.registrationOptions('u1')).rejects.toMatchObject({ response: { error: 'PASSKEY_VERIFY_FIRST' } });
+      await expect(
+        service.verifyRegistration('u1', { challengeId: 'ch1', response: {} }, META),
+      ).rejects.toMatchObject({ response: { error: 'PASSKEY_VERIFY_FIRST' } });
+      expect(wa.generateRegistrationOptions).not.toHaveBeenCalled();
+      expect(prisma.webAuthnChallenge.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.passkey.create).not.toHaveBeenCalled();
+    });
+
+    it('a verified email is enough', async () => {
+      prisma.user.findFirstOrThrow.mockResolvedValue({ id: 'u1', email: 'a@b.c', fullName: 'A', phoneVerifiedAt: null, emailVerifiedAt: new Date(), passkeys: [] });
+      wa.generateRegistrationOptions.mockResolvedValue({ challenge: 'reg-chal' } as any);
+      await expect(service.registrationOptions('u1')).resolves.toHaveProperty('challengeId');
+    });
+
     it('asks for the phone\'s own unlock, a discoverable key, and skips keys already added', async () => {
       wa.generateRegistrationOptions.mockResolvedValue({ challenge: 'reg-chal' } as any);
       const res = await service.registrationOptions('u1');

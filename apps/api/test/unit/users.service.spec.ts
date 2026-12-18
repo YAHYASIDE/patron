@@ -18,6 +18,7 @@ describe('UsersService', () => {
       user: { create: jest.fn(), update: jest.fn() },
       userRole: { deleteMany: jest.fn().mockResolvedValue({}), createMany: jest.fn().mockResolvedValue({}) },
       refreshToken: { updateMany: jest.fn().mockResolvedValue({}) },
+      verificationToken: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
     prisma = {
@@ -256,6 +257,53 @@ describe('UsersService', () => {
         await expect(service.adminUpdate('owner', { isActive: false } as any, ACTOR, STAFF)).rejects.toMatchObject({
           response: { error: 'OWNER_ACCOUNT' },
         });
+      });
+
+      it('the number of a staff account changes only by the owner (it receives the sign-in codes)', async () => {
+        const support = { id: 'u2', phone: '+22222000001', roles: [{ roleId: 's', role: { name: 'support' } }] };
+        prisma.user.findFirst.mockResolvedValue(support);
+        const manager = { roles: ['admin'], permissions: ['roles.manage', 'users.write'] };
+        for (const actor of [STAFF, manager]) {
+          await expect(service.adminUpdate('u2', { phone: '+22233000002' } as any, ACTOR, actor)).rejects.toMatchObject({
+            response: { error: 'STAFF_CONTACT_FORBIDDEN' },
+          });
+        }
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+
+        // الرقم نفسه ليس تغييرًا
+        tx.user.update.mockResolvedValue({ id: 'u2' });
+        await service.adminUpdate('u2', { phone: support.phone, fullName: 'S' } as any, ACTOR, STAFF);
+        await service.adminUpdate('u2', { phone: '+22233000002' } as any, ACTOR, OWNER);
+        expect(tx.user.update).toHaveBeenCalledTimes(2);
+      });
+
+      it('nor can a roles.manage member turn a customer into staff and change the number in one request', async () => {
+        prisma.user.findFirst.mockResolvedValue({ id: 'u4', phone: '+22222000004', roles: [{ roleId: 'c', role: { name: 'customer' } }] });
+        prisma.role.findMany.mockResolvedValue([{ name: 'support' }]);
+        const manager = { roles: ['admin'], permissions: ['roles.manage'] };
+        await expect(service.adminUpdate('u4', { phone: '+22233000004', roleIds: ['support-role'] } as any, ACTOR, manager))
+          .rejects.toMatchObject({ response: { error: 'STAFF_CONTACT_FORBIDDEN' } });
+      });
+
+      it('staff with users.write still change the number of a customer or an agent; codes sent to the old number die', async () => {
+        prisma.user.findFirst.mockResolvedValue({ id: 'u3', phone: null, roles: [{ roleId: 'c', role: { name: 'customer' } }, { roleId: 'a', role: { name: 'agent' } }] });
+        tx.user.update.mockResolvedValue({ id: 'u3' });
+        await service.adminUpdate('u3', { phone: '+22233000003' } as any, ACTOR, STAFF);
+        // رقم جديد لم يُثبت بعد: يسقط التوثيق
+        expect(tx.user.update.mock.calls[0][0].data).toEqual({ phone: '+22233000003', phoneVerifiedAt: null });
+        expect(tx.verificationToken.updateMany).toHaveBeenCalledWith({
+          where: { userId: 'u3', consumedAt: null, purpose: { in: ['PHONE_LOGIN', 'PHONE_VERIFY', 'PASSWORD_RESET'] } },
+          data: { consumedAt: expect.any(Date) },
+        });
+      });
+
+      it('keeps the verification when the number sent is the same, or no number is sent', async () => {
+        prisma.user.findFirst.mockResolvedValue({ id: 'u3', phone: '+22233000003', roles: [{ roleId: 'c', role: { name: 'customer' } }] });
+        tx.user.update.mockResolvedValue({ id: 'u3' });
+        await service.adminUpdate('u3', { phone: '+22233000003', fullName: 'Same' } as any, ACTOR, STAFF);
+        await service.adminUpdate('u3', { fullName: 'Other' } as any, ACTOR, STAFF);
+        expect(tx.user.update.mock.calls[0][0].data).toEqual({ phone: '+22233000003', fullName: 'Same' });
+        expect(tx.user.update.mock.calls[1][0].data).toEqual({ fullName: 'Other' });        expect(tx.verificationToken.updateMany).not.toHaveBeenCalled();
       });
 
       it('lets staff create a plain customer but not a staff account', async () => {

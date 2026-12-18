@@ -59,3 +59,24 @@ npx prisma db seed
 - **VAT** — Saudi 15% VAT isn't modelled. Is Patron the merchant of record? If yes, `Order` needs `vatAmount` + `vatRate` and invoices need sequential numbering (ZATCA e-invoicing). This is the single biggest thing that could force a schema change later.
 - **`ProductCode` stock** — `Product.stockQty` is `0` for CODE_POOL products in the seed. Should stock be derived from the code table (a count query) instead of stored? Derived is correct but slower; stored needs a trigger to stay in sync.
 - **Provider webhooks** — do FazerCards/FoxReload push async delivery callbacks? If so we need a `ProviderWebhook` table for replay protection.
+
+## مخرج طوارئ المالك: رمز إعادة تعيين كلمة المرور من طرفية الخادم
+
+إن فقد المالك الدخول (نسي كلمة المرور، وصفحة «رموز التحقق» لا يراها غيره)، يصدر رمز
+إعادة تعيين لحسابه هو (super_admin) من طرفية الخادم نفسه:
+
+```bash
+node dist/owner-reset-runner.js            # داخل الحاوية (لا npm فيها)
+npm run owner:reset-password               # من apps/api بعد npm run build
+node dist/owner-reset-runner.js owner@mail # إن كان للمتجر أكثر من مالك: بريده أو رقمه
+```
+
+- إن كانت خدمة البريد مفعّلة وللمالك بريد: يُرسل الرمز إلى بريده، ولا يُطبع شيء سرّي.
+- إن كان للمالك رقم ومزوّد رسائل آلي: يُرسل برسالة، ولا يُطبع شيء سرّي.
+- وإلا يُطبع **الرمز وحده** على stdout (الشرح على stderr). صالح 15 دقيقة (30 لرمز قناة
+  «المالك يرسل بنفسه») ولمرة واحدة.
+- ثم: صفحة «نسيت كلمة المرور» في المتجر بالرقم، أو مباشرة من الطرفية نفسها (والبريد معطّل):
+  `curl -X POST "$API/auth/reset-password" -H 'content-type: application/json' -d '{"identifier":"<بريد المالك>","code":"<الرمز>","newPassword":"<كلمة جديدة>"}'`
+  (ابدأ السطر بمسافة كي لا يُحفظ في سجل الطرفية).
+- لا يضع الأمر كلمة مرور ولا يطبعها؛ إعادة التعيين تنهي كل الجلسات وتحذف البصمات، وتُسجَّل
+  في سجل التدقيق `auth.owner_break_glass` بلا الرمز.

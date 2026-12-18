@@ -84,9 +84,10 @@ describe('Checkout (e2e)', () => {
       .send({ phone }).expect(200);
     expect(asked.body).toEqual({ status: 'SENT', phone });
 
-    // the owner reads the code from their queue and sends it over WhatsApp
+    // the owner reads the code from their queue and sends it over WhatsApp;
+    // the number reaches the account only once proven, so the code is found by where it went
     const relayed = await prisma.verificationToken.findFirstOrThrow({
-      where: { purpose: 'PHONE_VERIFY', consumedAt: null, user: { phone } },
+      where: { purpose: 'PHONE_VERIFY', consumedAt: null, destination: phone },
     });
     const code = app.get(CryptoService).decrypt(relayed.codeEnc!);
     await http().post('/auth/phone/verify').set('authorization', `Bearer ${token}`).send({ code }).expect(200);

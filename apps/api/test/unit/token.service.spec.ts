@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import { UnauthorizedException } from '@nestjs/common';
-import { TokenService } from '../../src/modules/auth/token.service';
+import { ROTATION_GRACE_MS, TokenService } from '../../src/modules/auth/token.service';
 
 const RAW_TOKEN = 'raw-refresh-token';
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -103,22 +103,108 @@ describe('TokenService', () => {
     expect(metrics.tokenReuseDetected.inc).not.toHaveBeenCalled();
   });
 
-  it('two refreshes racing on the live token both stay signed in, in the same session', async () => {
-    prisma.refreshToken.findUnique.mockResolvedValue(stored());
+  it('two refreshes racing on the live token: the later one takes over the unused successor, in the same session', async () => {
+    prisma.refreshToken.findUnique
+      .mockResolvedValueOnce(stored()) // قراءة الطلب الخاسر
+      .mockResolvedValueOnce(stored({ revokedAt: new Date(), replacedBy: 'winner' })) // بعد أن جدّده الطلب الآخر
+      .mockResolvedValueOnce({ id: 'winner', revokedAt: null, replacedBy: null, sessionId: 's1' });
     prisma.refreshToken.updateMany.mockResolvedValueOnce({ count: 0 }); // the other request won
 
     const pair = await service.rotate(RAW_TOKEN);
     expect(pair.refreshToken).toBe(RAW_TOKEN);
-    expect(prisma.refreshToken.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { sessionId: 's1', revokedAt: null } }));
+    // خلف واحد حيّ: خلف الطلب الآخر يُلغى ويُعلَّم بأنه بُدِّل بنفسه
+    expect(prisma.refreshToken.updateMany).toHaveBeenLastCalledWith({
+      where: { id: 'winner', revokedAt: null }, data: { revokedAt: expect.any(Date), replacedBy: 'winner' },
+    });
     expect(prisma.refreshToken.create.mock.calls[0][0].data.sessionId).toBe('s1');
     expect(metrics.tokenReuseDetected.inc).not.toHaveBeenCalled();
   });
 
   it('…unless that session was signed out meanwhile', async () => {
-    prisma.refreshToken.findUnique.mockResolvedValue(stored());
+    prisma.refreshToken.findUnique
+      .mockResolvedValueOnce(stored())
+      .mockResolvedValueOnce(stored({ revokedAt: new Date(), replacedBy: null }));
     prisma.refreshToken.updateMany.mockResolvedValueOnce({ count: 0 });
-    prisma.refreshToken.findFirst.mockResolvedValue(null);
     await expect(service.rotate(RAW_TOKEN)).rejects.toMatchObject({ response: { error: 'SESSION_ENDED' } });
+    expect(metrics.tokenReuseDetected.inc).not.toHaveBeenCalled();
+  });
+
+  describe('replay within the grace window (a response lost on the way)', () => {
+    const justRotated = () => stored({ revokedAt: new Date(Date.now() - 5_000), replacedBy: 'succ' });
+
+    it('the grace is 60 seconds', () => {
+      expect(ROTATION_GRACE_MS).toBe(60_000);
+    });
+
+    it('accepted once while the successor is unused: the successor is revoked and one new live token replaces it', async () => {
+      prisma.refreshToken.findUnique
+        .mockResolvedValueOnce(justRotated())
+        .mockResolvedValueOnce({ id: 'succ', revokedAt: null, replacedBy: null, sessionId: 's1' });
+
+      const pair = await service.rotate('old');
+      expect(pair.refreshToken).toBe(RAW_TOKEN);
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledTimes(1);
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { id: 'succ', revokedAt: null }, data: { revokedAt: expect.any(Date), replacedBy: 'succ' },
+      });
+      expect(prisma.refreshToken.create).toHaveBeenCalledTimes(1);
+      expect(prisma.refreshToken.create.mock.calls[0][0].data.sessionId).toBe('s1');
+      expect(metrics.tokenReuseDetected.inc).not.toHaveBeenCalled();
+    });
+
+    it('a second replay of the same old token (successor revoked by the first replay) is refused alone', async () => {
+      prisma.refreshToken.findUnique
+        .mockResolvedValueOnce(justRotated())
+        .mockResolvedValueOnce({ id: 'succ', revokedAt: new Date(), replacedBy: 'succ', sessionId: 's1' });
+
+      await expect(service.rotate('old')).rejects.toMatchObject({ response: { error: 'SESSION_ENDED' } });
+      // لا إلغاء لأي رمز: الطلب المتوازي الثالث يُرفض وحده
+      expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+      expect(metrics.tokenReuseDetected.inc).not.toHaveBeenCalled();
+    });
+
+    it('a replay after the successor was itself rotated is theft', async () => {
+      prisma.refreshToken.findUnique
+        .mockResolvedValueOnce(justRotated())
+        .mockResolvedValueOnce({ id: 'succ', revokedAt: new Date(), replacedBy: 'succ-2', sessionId: 's1' });
+      await expect(service.rotate('old')).rejects.toThrow(/reuse detected/);
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
+    it('the successor a replay killed ends its own session (and the replayer\'s token in it) when presented', async () => {
+      // الرمز الذي ألغته الإعادة يُشير إلى نفسه
+      prisma.refreshToken.findUnique
+        .mockResolvedValueOnce(stored({ id: 'succ', revokedAt: new Date(Date.now() - 15 * 60_000), replacedBy: 'succ' }));
+      await expect(service.rotate('victim-token')).rejects.toMatchObject({ response: { error: 'SESSION_ENDED' } });
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'u1', sessionId: 's1', revokedAt: null }, data: { revokedAt: expect.any(Date) },
+      });
+      expect(metrics.tokenReuseDetected.inc).not.toHaveBeenCalled();
+    });
+
+    it('a replay that loses the race at the same instant is refused alone', async () => {
+      prisma.refreshToken.findUnique
+        .mockResolvedValueOnce(justRotated())
+        .mockResolvedValueOnce({ id: 'succ', revokedAt: null, replacedBy: null, sessionId: 's1' });
+      prisma.refreshToken.updateMany.mockResolvedValueOnce({ count: 0 });
+      await expect(service.rotate('old')).rejects.toMatchObject({ response: { error: 'SESSION_ENDED' } });
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+      expect(metrics.tokenReuseDetected.inc).not.toHaveBeenCalled();
+    });
+
+    it('after the device signed out it is simply over, not an alarm', async () => {
+      prisma.refreshToken.findUnique
+        .mockResolvedValueOnce(justRotated())
+        .mockResolvedValueOnce({ id: 'succ', revokedAt: new Date(), replacedBy: null, sessionId: 's1' });
+      await expect(service.rotate('old')).rejects.toMatchObject({ response: { error: 'SESSION_ENDED' } });
+      expect(metrics.tokenReuseDetected.inc).not.toHaveBeenCalled();
+    });
+
+    it('past 60 seconds a replay is theft even with an unused successor', async () => {
+      prisma.refreshToken.findUnique.mockResolvedValueOnce(stored({ revokedAt: new Date(Date.now() - 61_000), replacedBy: 'succ' }));
+      await expect(service.rotate('old')).rejects.toThrow(/reuse detected/);
+    });
   });
 
   it('rejects an expired token', async () => {

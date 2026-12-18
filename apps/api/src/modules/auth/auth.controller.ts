@@ -56,9 +56,11 @@ export class AuthController {
   @ApiOperation({
     summary: 'Sign in with a WhatsApp number',
     description:
-      'A new number (with a full name) signs straight in, unverified. A number that is ' +
-      'verified, has a password or has orders returns CODE_REQUIRED: the owner relays a ' +
-      'code over WhatsApp, then POST /auth/phone/login.',
+      'A new number (with a full name) signs straight in, unverified. An account that is ' +
+      'verified, has a password, orders, a passkey, a positive wallet balance or any role other ' +
+      'than customer returns CODE_REQUIRED: the owner relays a code over WhatsApp, then ' +
+      'POST /auth/phone/login. The first proof of an unverified account ends its other sessions ' +
+      'and removes earlier passkeys.',
   })
   @ApiResponse({ status: 200, description: '{ status: SIGNED_IN, ...tokens } or { status: CODE_REQUIRED }.' })
   @ApiResponse({ status: 400, description: 'NAME_REQUIRED for a new number, or validation failure.' })
@@ -101,8 +103,8 @@ export class AuthController {
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(200)
   @Post('phone/verify')
-  verifyPhone(@CurrentUser('id') userId: string, @Body() dto: VerifyCodeDto) {
-    return this.auth.verifyPhone(userId, dto);
+  verifyPhone(@CurrentUser() user: AuthUser, @Body() dto: VerifyCodeDto) {
+    return this.auth.verifyPhone(user.id, dto, user.sessionId);
   }
 
   @ApiOperation({
@@ -165,8 +167,8 @@ export class AuthController {
   @ApiBearerAuth()
   @HttpCode(200)
   @Post('verify-email')
-  verifyEmail(@CurrentUser('id') userId: string, @Body() dto: VerifyCodeDto) {
-    return this.auth.verifyEmail(userId, dto);
+  verifyEmail(@CurrentUser() user: AuthUser, @Body() dto: VerifyCodeDto) {
+    return this.auth.verifyEmail(user.id, dto, user.sessionId);
   }
 
   @ApiOperation({
@@ -260,6 +262,7 @@ export class AuthController {
 /**
  * The owner's queue of codes to send by hand over WhatsApp. Reading a code lets
  * one sign in as that customer, so it takes the user-management permission.
+ * رموز حسابات الموظفين والمالك لا تظهر إلا للمالك (super_admin).
  */
 @ApiBearerAuth()
 @ApiTags('admin/verifications')
@@ -267,18 +270,18 @@ export class AuthController {
 export class VerificationsAdminController {
   constructor(private auth: AuthService) {}
 
-  @ApiOperation({ summary: 'Codes waiting to be sent, with the customer and the code' })
+  @ApiOperation({ summary: 'Codes waiting to be sent, with the customer and the code (staff accounts: owner only)' })
   @RequirePermissions('users.write')
   @Get('pending')
-  pending() {
-    return this.auth.listRelayPending();
+  pending(@CurrentUser() actor: AuthUser) {
+    return this.auth.listRelayPending(actor);
   }
 
   @ApiOperation({ summary: 'Record that the owner sent this code' })
   @RequirePermissions('users.write')
   @HttpCode(200)
   @Post(':id/sent')
-  sent(@Param('id', ParseUUIDPipe) id: string, @CurrentUser('id') actorId: string) {
-    return this.auth.markRelaySent(id, actorId);
+  sent(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() actor: AuthUser) {
+    return this.auth.markRelaySent(id, actor.id, actor);
   }
 }

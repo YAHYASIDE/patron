@@ -36,6 +36,11 @@ describe('UpdateUserDto (profile)', () => {
     expect((await errors({ city: 'a'.repeat(61) })).fields).toEqual(['city']);
   });
 
+  it('refuses a phone number: the number is added and proven through /auth/phone only', async () => {
+    expect((await errors({ phone: '+22233123456' })).fields).toEqual(['phone']);
+    expect((await errors({ email: 'x@y.z' })).fields).toEqual(['email']);
+  });
+
   it('refuses an unsupported language or currency', async () => {
     expect((await errors({ locale: 'de' })).fields).toEqual(['locale']);
     expect((await errors({ defaultCurrency: 'GBP' })).fields).toEqual(['defaultCurrency']);

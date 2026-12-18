@@ -97,12 +97,12 @@ describe('AuthController', () => {
     expect(auth.changePassword).toHaveBeenCalledWith('u1', dto);
   });
 
-  it('verifyEmail forwards the user id and code dto', async () => {
+  it('verifyEmail forwards the user id, the code dto and this device\'s session', async () => {
     const dto = { code: '123456' } as any;
 
-    await controller.verifyEmail('u1', dto);
+    await controller.verifyEmail({ id: 'u1', email: 'a@b.c', roles: [], permissions: [], sessionId: 's1' }, dto);
 
-    expect(auth.verifyEmail).toHaveBeenCalledWith('u1', dto);
+    expect(auth.verifyEmail).toHaveBeenCalledWith('u1', dto, 's1');
   });
 
   it('forgotPassword delegates the dto (no request metadata)', async () => {

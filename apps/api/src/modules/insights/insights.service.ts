@@ -5,6 +5,10 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { COUNTED_ITEM, NET_JOINS, NET_REVENUE, PAID_ORDER } from '../reports/sales-sql';
 import { FxService } from '../fx/fx.service';
 import { OverviewQueryDto } from './insights.dto';
+import { relayVisibleUserWhere } from '../auth/account-roles';
+
+/** من يطلب الأرقام: عدّاد الرموز يحسب ما يراه هو فقط. */
+type Viewer = { roles?: string[] } | undefined;
 
 const DAY_MS = 86_400_000;
 
@@ -29,13 +33,13 @@ export class InsightsService {
     private fx: FxService,
   ) {}
 
-  async overview(query: OverviewQueryDto) {
+  async overview(query: OverviewQueryDto, viewer?: Viewer) {
     const today = new Date(new Date().setUTCHours(0, 0, 0, 0));
     const yesterday = new Date(today.getTime() - DAY_MS);
 
     const [days, waiting, lowStock, marginAlerts, staleFx] = await Promise.all([
       this.salesByDay(yesterday, today),
-      this.waiting(),
+      this.waiting(viewer),
       this.lowStock(query.lowStock),
       this.marginAlerts(query.margin),
       this.fx.findStale(),
@@ -45,13 +49,13 @@ export class InsightsService {
   }
 
   /** Polled every 20 s by the open dashboard: a handful of indexed counts and one row. */
-  async pulse() {
+  async pulse(viewer?: Viewer) {
     const [latest, waiting] = await Promise.all([
       this.prisma.order.findFirst({
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select: { id: true, orderNumber: true, createdAt: true },
       }),
-      this.waiting(),
+      this.waiting(viewer),
     ]);
     return {
       latestOrderId: latest?.id ?? null,
@@ -129,13 +133,14 @@ export class InsightsService {
   }
 
   /** What is waiting for the owner: transfers to check, codes to relay, open tickets. */
-  private async waiting() {
+  private async waiting(viewer: Viewer) {
     const [pendingTransfers, pendingVerifications, openTickets] = await Promise.all([
       // the customer reported the transfer; the owner has not approved or rejected it yet
       this.prisma.payment.count({ where: { gateway: 'MANUAL', status: PaymentStatus.AUTHORIZED } }),
-      // the same rows as GET /admin/verifications/pending (the dashboard counts them all)
+      // the same rows as GET /admin/verifications/pending for this viewer
+      // (رموز حسابات الموظفين تُحسب للمالك فقط)
       this.prisma.verificationToken.count({
-        where: { codeEnc: { not: null }, consumedAt: null, expiresAt: { gt: new Date() }, user: { deletedAt: null } },
+        where: { codeEnc: { not: null }, consumedAt: null, expiresAt: { gt: new Date() }, user: relayVisibleUserWhere(viewer) },
       }),
       this.prisma.supportTicket.count({ where: { status: 'OPEN' } }),
     ]);
