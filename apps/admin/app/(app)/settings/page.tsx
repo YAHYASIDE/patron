@@ -6,6 +6,7 @@ import { api, ApiError } from '@/lib/api';
 import { useFetch } from '@/lib/hooks';
 import { date } from '@/lib/format';
 import BackupCenter from '@/components/BackupCenter';
+import DbSizeCard from '@/components/DbSizeCard';
 import Notice from '@/components/Notice';
 
 type Me = {
@@ -27,7 +28,7 @@ export default function SettingsPage() {
     <div className="flex max-w-2xl flex-col gap-5">
       <div>
         <h1 className="text-2xl font-extrabold">الإعدادات</h1>
-        <p className="mt-1 text-sm text-muted">طرق استلام الدفع، ردود واتساب، النسخ الاحتياطي، وحسابك.</p>
+        <p className="mt-1 text-sm text-muted">طرق استلام الدفع، ردود واتساب، النسخ الاحتياطي، مساحة قاعدة البيانات، وحسابك.</p>
       </div>
 
       <ShopWhatsapp />
@@ -37,6 +38,8 @@ export default function SettingsPage() {
       <QuickReplies />
 
       <BackupCenter />
+
+      <DbSizeCard />
 
       {error && (
         <div className="rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-sm text-bad">{error}</div>
