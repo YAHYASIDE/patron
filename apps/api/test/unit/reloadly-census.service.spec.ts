@@ -65,7 +65,7 @@ describe('ReloadlyCensusService', () => {
     const result: any = await service.run();
     const calls = fetchMock.mock.calls.map(([u, o]) => [new URL(u as string).host, (o as { method: string }).method]);
     expect(calls.filter(([h]) => h !== 'auth.reloadly.com').every(([, m]) => m === 'GET')).toBe(true);
-    const audiences = fetchMock.mock.calls.filter(([u]) => String(u).includes('auth.reloadly.com')).map(([, o]) => JSON.parse(o.body).audience);
+    const audiences = fetchMock.mock.calls.filter(([u]) => new URL(String(u)).host === 'auth.reloadly.com').map(([, o]) => JSON.parse(o.body).audience);
     expect(audiences.sort()).toEqual(['https://giftcards-sandbox.reloadly.com', 'https://topups-sandbox.reloadly.com']);
 
     expect(result.sandbox).toBe(true);
@@ -94,7 +94,7 @@ describe('ReloadlyCensusService', () => {
   it('a gift-card page that keeps failing is reported, the rest is still saved', async () => {
     const base = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation((url: string, init: unknown) =>
-      String(url).includes('giftcards-sandbox') ? Promise.resolve(resp({ errorCode: 'FORBIDDEN' }, 403)) : base(url, init));
+      new URL(String(url)).host === 'giftcards-sandbox.reloadly.com' ? Promise.resolve(resp({ errorCode: 'FORBIDDEN' }, 403)) : base(url, init));
     const result: any = await service.run();
     expect(result.errors).toEqual([expect.stringMatching(/^giftcards page 1/)]);
     expect(result.mauritania.Mattel).toBeTruthy();
