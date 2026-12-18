@@ -19,7 +19,10 @@ import { afterDiscount } from './gamesdrop-activation';
 export const PRICE_EPS = 0.005;
 /** أقل ربح يُرفع إليه السعر حين لا يُعرف الربح السابق أو كان تحت الحد. */
 export const FLOOR_MARGIN_PERCENT = 10;
-/** قفزة أكبر من هذا الضعف تُرفع كغيرها، لكن التنبيه يصير عاجلًا: قد يكون العرض نفسه تغيّر. */
+/**
+ * قفزة أكبر من هذا الضعف (عن آخر تكلفة أو عن سعر البيع) لا تُرفع آليًا: غالبًا تغيّر العرض نفسه (فئة أخرى)،
+ * ورفعها كان سيضاعف سعر الزبون. يتوقف بيع المنتج (metadata.priceJumpStop) ويُنبَّه المالك تنبيهًا عاجلًا.
+ */
 export const BIG_JUMP = 3;
 
 export type FixedPrice = { id: string; currencyCode: string; sellPrice: number };
@@ -57,7 +60,11 @@ export type FollowAction =
   | 'stop' // مجمّد والتكلفة بلغت سعر البيع: يتوقف البيع
   | 'resume' // مجمّد وكان متوقفًا والتكلفة نزلت تحت سعر البيع: يعود البيع
   | 'thin' // مجمّد وربحه بين صفر والحد الأدنى: تحذير فقط ويستمر البيع
-  | 'locked_rose'; // مجمّد وارتفعت التكلفة والربح ما زال كافيًا: تنبيه فقط
+  | 'locked_rose' // مجمّد وارتفعت التكلفة والربح ما زال كافيًا: تنبيه فقط
+  | 'jump_stop'; // غير مجمّد وقفز السعر أكثر من BIG_JUMP ضعفًا: يتوقف البيع وينتظر المالك
+
+/** سبب الرفع: غلاء المورّد، أو سعر الصرف (التكلفة لم تتغيّر لكن سعر البيع بعملة ما صار تحتها)، أو منتج أعادته القاعدة الجديدة، أو تكلفة سابقة مجهولة. */
+export type RaiseReason = 'cost' | 'fx' | 'old_rule' | 'unknown_cost';
 
 export type FollowDecision = {
   action: FollowAction;
@@ -79,8 +86,10 @@ export type FollowDecision = {
   newProviderCost: number | null;
   /** المنتج يعود للبيع (رُفع عنه إيقاف قديم أو إيقاف التجميد). */
   reactivate: boolean;
-  /** المنتج يتوقف عن البيع (التجميد وحده). */
+  /** المنتج يتوقف عن البيع (التجميد، أو قفزة السعر الكبيرة). */
   deactivate: boolean;
+  /** عند raise: لماذا رُفع السعر. */
+  reason: RaiseReason | null;
 };
 
 const round2 = (v: number) => Math.round(v * 100) / 100;
@@ -117,9 +126,31 @@ export function scalePrices(
 ) {
   const sellPrice = Math.max(p.sellPrice, ceilCents(p.sellPrice * factor));
   const fixed: Array<{ id: string; currencyCode: string; from: number; to: number }> = [];
+  // كل سعر ثابت، ومنه الثابت بالدولار: المتجر يفضّله عند البيع، فتركه يبقيه تحت التكلفة
   for (const f of p.fixed) {
-    if (f.currencyCode === 'USD') continue;
     const to = Math.max(f.sellPrice, round6(ceilTo(f.sellPrice * factor, stepFor(f.currencyCode, steps))));
+    if (to > f.sellPrice) fixed.push({ id: f.id, currencyCode: f.currencyCode, from: f.sellPrice, to });
+  }
+  return { sellPrice, fixed };
+}
+
+/**
+ * يرفع كل سعر بيع إلى أن يبلغ بعد الخصم `targetUsd` بسعر الصرف الحالي، ولا يمسّ ما فوقه ولا يخفض سعرًا.
+ * يُستعمل حين لم يرتفع سعر المورّد (سعر الصرف، أو منتج أعادته القاعدة الجديدة): لا داعي لرفع ما يربح أصلًا.
+ */
+export function floorPrices(
+  p: Pick<FollowProduct, 'sellPrice' | 'discountPercent' | 'fixed'>,
+  targetUsd: number,
+  rates: ReadonlyMap<string, number>,
+  steps: ReadonlyMap<string, number>,
+) {
+  const keep = 1 - (p.discountPercent && p.discountPercent > 0 ? p.discountPercent : 0) / 100;
+  const sellPrice = Math.max(p.sellPrice, ceilCents(targetUsd / keep));
+  const fixed: Array<{ id: string; currencyCode: string; from: number; to: number }> = [];
+  for (const f of p.fixed) {
+    const rate = rates.get(f.currencyCode);
+    if (!rate || rate <= 0) continue;
+    const to = Math.max(f.sellPrice, round6(ceilTo((targetUsd * rate) / keep, stepFor(f.currencyCode, steps))));
     if (to > f.sellPrice) fixed.push({ id: f.id, currencyCode: f.currencyCode, from: f.sellPrice, to });
   }
   return { sellPrice, fixed };
@@ -142,6 +173,7 @@ export function followDecision(p: FollowProduct, cost: number, ctx: FollowContex
   const base = {
     cost, rose, dropped, sellUsdBefore, sellUsdAfter: sellUsdBefore, marginPercent: percent(sellUsdBefore, cost),
     sellPrice: p.sellPrice, fixed: [] as FollowDecision['fixed'], factor: 1, reactivate: false, deactivate: false,
+    reason: null as RaiseReason | null,
   };
   /** أقصى تكلفة للشراء التلقائي: تُرفع ولا تُخفض، ودائمًا تحت سعر البيع (maxCost). */
   const limit = (sellUsd: number) => {
@@ -162,20 +194,27 @@ export function followDecision(p: FollowProduct, cost: number, ctx: FollowContex
     return { ...base, action: 'ok', newProviderCost };
   }
 
-  // غير مجمّد. منتج أوقفته قاعدة قديمة (autoFrozen، أو إيقاف التجميد ثم فكّه المالك) يعود الآن.
+  // غير مجمّد. قفزة كبيرة جدًا: لا يُرفع السعر آليًا، يتوقف البيع حتى يقرّر المالك
+  const jumped = (p.lastCost !== null && p.lastCost > 0 && cost > p.lastCost * BIG_JUMP) || (sellUsdBefore > 0 && cost > sellUsdBefore * BIG_JUMP);
+  if (jumped) return { ...base, action: 'jump_stop', newProviderCost: null, deactivate: true };
+
+  // منتج أوقفته قاعدة قديمة (autoFrozen، أو إيقاف التجميد ثم فكّه المالك) يعود الآن.
   const reactivate = p.oldFreeze || p.lockedStop;
   const lossNow = cost >= sellUsdBefore;
   const unknownAndThin = p.lastCost === null && base.marginPercent < ctx.minMarginPercent;
   if ((rose || reactivate || lossNow || unknownAndThin) && sellUsdBefore > 0) {
     const prevMargin = p.lastCost !== null && p.lastCost > 0 ? percent(sellUsdBefore, p.lastCost) : null;
     const m = targetMargin(prevMargin, ctx.minMarginPercent);
-    const factor = (cost * (1 + m / 100)) / sellUsdBefore;
+    const targetUsd = cost * (1 + m / 100);
+    const factor = targetUsd / sellUsdBefore;
     if (factor > 1 + 1e-9) {
-      const scaled = scalePrices(p, factor, ctx.steps);
-      const sellUsdAfter = lowestSellUsd({ ...p, sellPrice: scaled.sellPrice, fixed: applyFixed(p.fixed, scaled.fixed) }, ctx.rates);
+      // غلاء المورّد: كل الأسعار بالنسبة نفسها. غير ذلك: يُرفع ما تحت الحد وحده
+      const reason: RaiseReason = rose ? 'cost' : reactivate ? 'old_rule' : p.lastCost === null ? 'unknown_cost' : 'fx';
+      const next = rose ? scalePrices(p, factor, ctx.steps) : floorPrices(p, targetUsd, ctx.rates, ctx.steps);
+      const sellUsdAfter = lowestSellUsd({ ...p, sellPrice: next.sellPrice, fixed: applyFixed(p.fixed, next.fixed) }, ctx.rates);
       return {
-        ...base, action: 'raise', sellPrice: scaled.sellPrice, fixed: scaled.fixed, factor: Math.round(factor * 1e6) / 1e6,
-        sellUsdAfter, marginPercent: percent(sellUsdAfter, cost), newProviderCost: limit(sellUsdAfter), reactivate,
+        ...base, action: 'raise', sellPrice: next.sellPrice, fixed: next.fixed, factor: Math.round(factor * 1e6) / 1e6,
+        sellUsdAfter, marginPercent: percent(sellUsdAfter, cost), newProviderCost: limit(sellUsdAfter), reactivate, reason,
       };
     }
   }

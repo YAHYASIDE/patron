@@ -139,6 +139,57 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-12' } })).isActive).toBe(false);
   });
 
+  it('a rise is applied once (price and cost written together), fixed USD prices follow, deleted products are untouched, a 4× jump stops', async () => {
+    const { svc } = service();
+    await svc.run('boot');
+    const again = async () => {
+      await prisma.systemSetting.update({ where: { key: 'supplier.bulk_catalog' }, data: { value: { at: '2026-01-01T00:00:00Z' } } });
+      return svc.run('schedule');
+    };
+    const elden = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } });
+    // سعر ثابت بالدولار أقل من الأساسي: المتجر يفضّله عند البيع
+    await prisma.productPrice.create({ data: { productId: elden.id, currencyCode: 'USD', sellPrice: 42 } });
+    // المالك حذف مفتاح Portal 2
+    await prisma.product.update({ where: { sku: 'KEY-STEAM-12' }, data: { deletedAt: new Date(), isActive: false } });
+
+    rows = [key('11', 'Elden Ring Steam CD Key', { price: 50, region: 'EU' }), key('12', 'Portal 2 Steam CD Key', { price: 3 }), rows[2], rows[3]];
+    expect(await again()).toMatchObject({ raised: 1 });
+    const once = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' }, include: { prices: true } });
+    expect(Number(once.sellPrice)).toBe(55);
+    expect(Number(once.costPrice)).toBe(50);
+    expect(Number(once.prices[0].sellPrice)).toBe(52.5); // 42 × 1.25
+    // التشغيل التالي بالسعر نفسه لا يرفع مرة ثانية
+    expect(await again()).toMatchObject({ raised: 0 });
+    expect(Number((await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } })).sellPrice)).toBe(55);
+    // المحذوف لم يُلمس
+    const portal = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-12' } });
+    expect(Number(portal.costPrice)).toBe(2);
+
+    // قفزة أكثر من 3 أضعاف (50 ← 170): لا رفع، يتوقف وينتظر المالك، ولا يعود وحده
+    // (سعر Xbox يرتفع معه حتى لا يراه فحص الجودة سعرًا شاذًا فيخفيه)
+    rows = [key('11', 'Elden Ring Steam CD Key', { price: 170, region: 'EU' }), rows[1], { ...rows[2], price: 60 }, rows[3]];
+    expect(await again()).toMatchObject({ raised: 1, jumped: 1 }); // رُفع Xbox وحده
+    const jumped = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } });
+    expect(jumped).toMatchObject({ isActive: false, metadata: expect.objectContaining({ priceJumpStop: expect.objectContaining({ cost: 170, lastCost: 50 }) }) });
+    expect(Number(jumped.sellPrice)).toBe(55);
+    expect(await again()).toMatchObject({ resumed: 0 });
+    expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } })).isActive).toBe(false);
+
+    // قرار رفع قُرئ قبل أن يجمّد المالك السعر أو يعدّله: الكتابة تتخطّاه، ولا تُكتب التكلفة وحدها
+    const xbox = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-XBOX-13' } });
+    const raiseOf = (from: number) => ({
+      pause: [], stop: [], resume: [], costs: [], limits: [], dropped: 0, thin: 0,
+      raise: [{ productId: xbox.id, sellPrice: 99, fixed: [], from, cost: 90, lastCost: 60 }],
+    });
+    const apply = (c: unknown) => (svc as unknown as { applyPriceCheck: (p: string, c: unknown) => Promise<number> }).applyPriceCheck(providerId, c);
+    expect(await apply(raiseOf(Number(xbox.sellPrice) - 1))).toBe(0); // السعر تغيّر بعد القراءة
+    await prisma.product.update({ where: { id: xbox.id }, data: { metadata: { ...(xbox.metadata as object), priceLocked: { at: 'now', by: null } } } });
+    expect(await apply(raiseOf(Number(xbox.sellPrice)))).toBe(0); // جُمِّد بعد القراءة
+    const after = await prisma.product.findUniqueOrThrow({ where: { id: xbox.id } });
+    expect(Number(after.sellPrice)).toBe(Number(xbox.sellPrice));
+    expect(Number(after.costPrice)).toBe(Number(xbox.costPrice));
+  });
+
   it('an attempt that never finished (the process died, e.g. out of memory) is not retried for 6 hours: no crash loop', async () => {
     const { svc, census } = service();
     // محاولة بدأت قبل ساعة ولم تُحذف علامتها: العملية ماتت في الوسط

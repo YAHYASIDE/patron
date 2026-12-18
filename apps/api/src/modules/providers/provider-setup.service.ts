@@ -25,15 +25,17 @@ const DEFAULTS: Record<string, { name: string; baseUrl: string }> = {
 
 /** Why a supplier did not answer, as a short code the dashboard explains. */
 /**
- * بيانات المنتج دون علامات الإيقاف الآلي (autoFrozen من القاعدة القديمة، lockedStop من تجميد سعر البيع)؛
+ * بيانات المنتج دون علامات الإيقاف الآلي (autoFrozen من القاعدة القديمة، lockedStop من تجميد سعر البيع،
+ * priceJumpStop من قفزة السعر الكبيرة)؛
  * undefined إن لم تكن فيها. التجميد نفسه (priceLocked) يبقى.
  */
 export function withoutAutoFrozen(metadata: Prisma.JsonValue | null | undefined): Prisma.InputJsonValue | undefined {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined;
-  if (!('autoFrozen' in metadata) && !('lockedStop' in metadata)) return undefined;
+  if (!('autoFrozen' in metadata) && !('lockedStop' in metadata) && !('priceJumpStop' in metadata)) return undefined;
   const rest = { ...(metadata as Record<string, Prisma.JsonValue>) };
   delete rest.autoFrozen;
   delete rest.lockedStop;
+  delete rest.priceJumpStop;
   return rest as Prisma.InputJsonValue;
 }
 
@@ -484,6 +486,7 @@ export class ProviderSetupService {
       for (const item of ready) {
         await this.staff?.resolve(`supplier.product_frozen:${item.productId}`);
         await this.staff?.resolve(`supplier.locked_stop:${item.productId}`);
+        await this.staff?.resolve(`supplier.price_jump:${item.productId}`);
       }
     }
     return {

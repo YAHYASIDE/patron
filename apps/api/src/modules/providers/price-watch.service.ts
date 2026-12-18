@@ -17,7 +17,7 @@ import { currencyStepsOf } from './price-context';
 export const PRICE_WATCH_LAST_KEY = 'supplier.price_watch.last_run';
 
 
-type ChangeAction = 'raised' | 'restored' | 'dropped' | 'stopped' | 'resumed' | 'thin' | 'locked_rose' | 'limit_raised';
+type ChangeAction = 'raised' | 'restored' | 'dropped' | 'stopped' | 'resumed' | 'thin' | 'locked_rose' | 'jump_stopped' | 'limit_raised';
 
 type Change = {
   sku: string;
@@ -120,7 +120,7 @@ export class PriceWatchService {
     const changes: Change[] = [];
     const counts = {
       checked: 0, ok: 0, rose: 0, raised: 0, dropped: 0, restored: 0, stopped: 0, resumed: 0, thin: 0,
-      limitRaised: 0, unavailable: 0, errors: 0,
+      jumped: 0, limitRaised: 0, unavailable: 0, stale: 0, errors: 0,
     };
 
     const providers = await this.prisma.provider.findMany({ where: { isActive: true }, select: { id: true, code: true } });
@@ -169,7 +169,12 @@ export class PriceWatchService {
           return;
         }
         try {
-          await this.apply(link.id, p, product, d, actorId);
+          // تغيّر المنتج أثناء الفحص (عدّله المالك أو جمّده أو حذفه): لا يُكتب فوقه، يُفحص في المرة التالية
+          if ((await this.apply(link.id, p, product, d, actorId)) === 'stale') {
+            counts.stale++;
+            this.log.log(`price watch ${p.sku}: changed during the run, skipped`);
+            return;
+          }
         } catch (e) {
           counts.errors++;
           this.log.warn(`price watch ${p.sku}: ${(e as Error).message}`);
@@ -188,6 +193,7 @@ export class PriceWatchService {
         else if (d.action === 'resume') { counts.resumed++; change('resumed'); }
         else if (d.action === 'thin') { counts.thin++; change('thin'); }
         else if (d.action === 'locked_rose') change('locked_rose');
+        else if (d.action === 'jump_stop') { counts.jumped++; change('jump_stopped'); }
         else counts.ok++;
         if (d.newProviderCost !== null) { counts.limitRaised++; change('limit_raised'); }
         await this.notifyOne(p, product, d, ctx, restored);
@@ -223,47 +229,64 @@ export class PriceWatchService {
     return summary;
   }
 
-  /** يكتب قرار منتج واحد في معاملة واحدة: الأسعار والتكلفة والظهور وحدّ الشراء وسجل التدقيق. */
-  private async apply(linkId: string, p: WatchedProduct, product: FollowProduct, d: FollowDecision, actorId: string | null) {
-    const data: Prisma.ProductUpdateInput = {};
-    if (product.lastCost === null || Math.abs(d.cost - product.lastCost) > PRICE_EPS) data.costPrice = d.cost;
-    if (d.action === 'raise') data.sellPrice = d.sellPrice;
-    const meta = metaObject(p.metadata);
-    if (d.reactivate) {
-      // يُرفع إيقاف التجميد وعلامة القاعدة القديمة ويعود البيع؛ التجميد نفسه (priceLocked) يبقى إن وُجد
-      const rest = { ...meta };
-      delete rest.lockedStop;
-      delete rest.autoFrozen;
-      data.isActive = true;
-      data.metadata = rest as Prisma.InputJsonValue;
-    }
-    if (d.deactivate) {
-      data.isActive = false;
-      data.metadata = {
-        ...meta, lockedStop: { at: new Date().toISOString(), cost: d.cost, sellUsd: d.sellUsdBefore },
-      } as Prisma.InputJsonValue;
-    }
-    const audit = d.action === 'raise' || d.reactivate || d.deactivate;
-    if (!Object.keys(data).length && d.newProviderCost === null) return;
-    await this.prisma.$transaction(async (tx) => {
+  /**
+   * يكتب قرار منتج واحد في معاملة واحدة: الأسعار والتكلفة والظهور وحدّ الشراء وسجل التدقيق.
+   * القرار بُني على صورة قُرئت في بداية الفحص (قبل دقائق): يُعاد قفل الصف (FOR UPDATE) وقراءته، فإن تغيّر
+   * سعره أو أسعاره الثابتة أو تكلفته أو ظهوره أو تجميده أو حُذف، لا يُكتب شيء ('stale'). والبيانات (metadata)
+   * تُبنى من الصف الحالي لا من الصورة القديمة.
+   */
+  private async apply(
+    linkId: string, p: WatchedProduct, product: FollowProduct, d: FollowDecision, actorId: string | null,
+  ): Promise<'applied' | 'stale' | 'noop'> {
+    const costChanged = product.lastCost === null || Math.abs(d.cost - product.lastCost) > PRICE_EPS;
+    const touches = costChanged || d.action === 'raise' || d.reactivate || d.deactivate || d.newProviderCost !== null;
+    if (!touches) return 'noop';
+    return this.prisma.$transaction(async (tx) => {
+      const [fresh] = await tx.$queryRaw<FreshRow[]>`
+        SELECT "sellPrice", "costPrice", metadata, "isActive", "deletedAt" FROM products WHERE id = ${p.id}::uuid FOR UPDATE`;
+      const freshPrices = fresh
+        ? await tx.productPrice.findMany({ where: { productId: p.id, isActive: true }, select: { id: true, currencyCode: true, sellPrice: true } })
+        : [];
+      if (!fresh || !unchanged(p, product, fresh, freshPrices)) return 'stale' as const;
+
+      const data: Prisma.ProductUpdateInput = {};
+      if (costChanged) data.costPrice = d.cost;
+      if (d.action === 'raise') data.sellPrice = d.sellPrice;
+      const meta = metaObject(fresh.metadata);
+      if (d.reactivate) {
+        // يُرفع إيقاف التجميد وعلامة القاعدة القديمة ويعود البيع؛ التجميد نفسه (priceLocked) يبقى إن وُجد
+        delete meta.lockedStop;
+        delete meta.autoFrozen;
+        data.isActive = true;
+        data.metadata = meta as Prisma.InputJsonValue;
+      }
+      if (d.deactivate) {
+        const at = new Date().toISOString();
+        if (d.action === 'jump_stop') meta.priceJumpStop = { at, cost: d.cost, lastCost: product.lastCost, sellUsd: d.sellUsdBefore };
+        else meta.lockedStop = { at, cost: d.cost, sellUsd: d.sellUsdBefore };
+        data.isActive = false;
+        data.metadata = meta as Prisma.InputJsonValue;
+      }
       if (Object.keys(data).length) await tx.product.update({ where: { id: p.id }, data });
       for (const f of d.action === 'raise' ? d.fixed : []) await tx.productPrice.update({ where: { id: f.id }, data: { sellPrice: f.to } });
       if (d.newProviderCost !== null) await tx.productProvider.update({ where: { id: linkId }, data: { providerCost: d.newProviderCost } });
-      if (audit) {
+      if (d.action === 'raise' || d.reactivate || d.deactivate) {
         await tx.auditLog.create({
           data: {
             userId: actorId,
-            action: d.deactivate ? 'product.locked_stop' : d.action === 'raise' ? 'product.price_followed' : 'product.price_resumed',
+            action: d.action === 'jump_stop' ? 'product.price_jump_stop'
+              : d.deactivate ? 'product.locked_stop' : d.action === 'raise' ? 'product.price_followed' : 'product.price_resumed',
             entityType: 'Product', entityId: p.id,
             before: { sellPrice: product.sellPrice, costPrice: product.lastCost, fixed: product.fixed, isActive: p.isActive } as Prisma.InputJsonValue,
             after: {
-              sku: p.sku, linkId, cost: d.cost, sellPrice: d.sellPrice, fixed: d.fixed, factor: d.factor,
+              sku: p.sku, linkId, cost: d.cost, sellPrice: d.sellPrice, fixed: d.fixed, factor: d.factor, reason: d.reason,
               sellUsdBefore: d.sellUsdBefore, sellUsdAfter: d.sellUsdAfter, marginPercent: d.marginPercent,
               providerCost: d.newProviderCost, isActive: data.isActive ?? p.isActive,
             } as Prisma.InputJsonValue,
           },
         });
       }
+      return 'applied' as const;
     });
   }
 
@@ -275,18 +298,34 @@ export class PriceWatchService {
     } as Prisma.InputJsonValue;
     if (d.action === 'raise' && !restored) {
       const mru = mruBeforeAfter(product, d, ctx.rates);
-      const big = d.factor > BIG_JUMP;
+      const why =
+        d.reason === 'fx'
+          ? `انخفض سعر بيع ${p.nameAr} بالدولار بسبب سعر الصرف (سعر المورّد لم يتغيّر: ${usd(d.cost)})`
+          : d.reason === 'unknown_cost'
+            ? `سعر المورّد لـ ${p.nameAr} (${usd(d.cost)}) لا يترك ربحًا كافيًا`
+            : `ارتفع سعر المورّد لـ ${p.nameAr}`;
       await this.staff.notify({
         ...common, data,
         type: 'supplier.price_raised',
-        priority: big ? 'URGENT' : 'NORMAL',
+        priority: 'NORMAL',
         title: `رُفع سعر بيع ${p.nameAr}`,
         body:
-          `ارتفع سعر المورّد لـ ${p.nameAr} فرُفع سعر البيع من ${usd(product.sellPrice)} إلى ${usd(d.sellPrice)}` +
+          `${why} فرُفع سعر البيع من ${usd(product.sellPrice)} إلى ${usd(d.sellPrice)}` +
           (mru ? ` (الأوقية: ${mru.from} ← ${mru.to})` : '') +
-          '. عدّله من صفحة المنتج إن أردت.' +
-          (big ? ` تنبيه: السعر قفز أكثر من ${BIG_JUMP} أضعاف، تأكد أن العرض عند المورّد لم يتغيّر.` : ''),
+          '. عدّله من صفحة المنتج إن أردت.',
         dedupeKey: `supplier.price_raised:${p.id}:${day()}`,
+      });
+    } else if (d.action === 'jump_stop') {
+      await this.staff.notify({
+        ...common, data,
+        type: 'supplier.price_jump',
+        priority: 'URGENT',
+        title: `توقف بيع ${p.nameAr}: سعر المورّد قفز أكثر من ${BIG_JUMP} أضعاف`,
+        body:
+          `صار سعر المورّد ${usd(d.cost)}` + (product.lastCost !== null ? ` بدل ${usd(product.lastCost)}` : '') +
+          ` وسعر بيعك ${usd(d.sellUsdBefore)}. قفزة كهذه تعني غالبًا أن العرض نفسه تغيّر، فلم يُرفع السعر آليًا وأُوقف البيع. ` +
+          'راجع العرض عند المورّد ثم عدّل السعر وأظهر المنتج من صفحته.',
+        dedupeKey: `supplier.price_jump:${p.id}`,
       });
     } else if (d.action === 'stop' && d.deactivate) {
       await this.staff.notify({
@@ -370,6 +409,23 @@ export class PriceWatchService {
       });
     }
   }
+}
+
+type FreshRow = { sellPrice: Prisma.Decimal; costPrice: Prisma.Decimal | null; metadata: Prisma.JsonValue; isActive: boolean; deletedAt: Date | null };
+
+/** الصف الحالي كما قُرئ في بداية الفحص؟ (السعر والأسعار الثابتة والتكلفة والظهور والتجميد وعلامات الإيقاف) */
+function unchanged(
+  p: WatchedProduct, product: FollowProduct, fresh: FreshRow,
+  prices: Array<{ id: string; currencyCode: string; sellPrice: Prisma.Decimal }>,
+): boolean {
+  if (fresh.deletedAt || fresh.isActive !== p.isActive) return false;
+  if (Number(fresh.sellPrice) !== product.sellPrice) return false;
+  if ((fresh.costPrice === null ? null : Number(fresh.costPrice)) !== product.lastCost) return false;
+  if (!!priceLockOf(fresh.metadata) !== product.locked) return false;
+  if (hasMetaKey(fresh.metadata, 'lockedStop') !== product.lockedStop || hasMetaKey(fresh.metadata, 'autoFrozen') !== product.oldFreeze) return false;
+  if (prices.length !== product.fixed.length) return false;
+  const before = new Map(product.fixed.map((f) => [f.id, f.sellPrice]));
+  return prices.every((f) => before.get(f.id) === Number(f.sellPrice));
 }
 
 function metaObject(metadata: Prisma.JsonValue): Record<string, Prisma.JsonValue> {

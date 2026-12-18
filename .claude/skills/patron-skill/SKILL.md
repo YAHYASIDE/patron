@@ -141,8 +141,22 @@ second purchase. Test offer 999 proves the token without real stock.
     max(previous, 10%, minMargin). Round UP: USD/EUR to the cent, MRU to a whole
     ouguiya (`stepFor`). `costPrice` updated, `providerCost` raised with
     `maxCost()` (never lowered). Audit `product.price_followed`; notice
-    `supplier.price_raised:<id>:<day>` (URGENT only if the jump is > 3×).
-    A product is **never hidden for a price rise**; prices are never lowered.
+    `supplier.price_raised:<id>:<day>`. Fixed USD `ProductPrice` rows are raised
+    too (the store prefers them at sale time). When the cost did not rise
+    (exchange rate, old-rule product, unknown cost) only prices under the floor
+    are lifted (`floorPrices`, `reason` fx|old_rule|unknown_cost, said in the
+    notice). Repeated runs at the same cost never compound (tested).
+    A product is **never hidden for a price rise**, except a jump of more than 3×
+    (vs last cost or sell price): not raised, `isActive=false` +
+    `metadata.priceJumpStop`, URGENT `supplier.price_jump:<id>`; waits for the owner.
+  - Writes re-read the row `FOR UPDATE` inside the transaction and skip it
+    (`stale`) if price, fixed prices, cost, visibility, lock or deletion changed
+    since the read; metadata is merged from the fresh row. Bulk raises write
+    `sellPrice` + `costPrice` in ONE UPDATE guarded by the old price,
+    `deletedAt IS NULL` and not `priceLocked`; fixed prices only `isActive`.
+  - The owner toggling `isActive` by hand clears autoFrozen/lockedStop/keyPaused/
+    priceJumpStop (`ownerMetadata`), so no job reverses the owner's choice.
+    `setPriceLock` merges with jsonb in SQL (no read-modify-write).
   - cost dropped → one summary notice per run (`supplier.price_dropped:<day>`).
   - «تجميد سعر البيع»: `metadata.priceLocked = {at, by}`, set with
     `PATCH /admin/catalog/products/:id/price-lock {locked}` (catalog.write +

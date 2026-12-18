@@ -1,5 +1,5 @@
 import {
-  followDecision, lowestSellUsd, mruBeforeAfter, scalePrices, stepFor, targetMargin, type FollowContext, type FollowProduct,
+  applyFixed, followDecision, lowestSellUsd, mruBeforeAfter, scalePrices, stepFor, targetMargin, type FollowContext, type FollowProduct,
 } from '../../src/modules/providers/price-follow';
 
 /** قاعدة المالك (18 ديسمبر 2026): ارتفاع سعر المورّد يرفع سعر البيع، والتجميد يوقف البيع عند بلوغ التكلفة سعرَ البيع. */
@@ -50,7 +50,7 @@ describe('متابعة سعر المورّد: القرار', () => {
   });
 
   it('a product never hides for a price rise when the price is not locked', () => {
-    for (const cost of [10.6, 11, 30, 100]) {
+    for (const cost of [10.6, 11, 30]) {
       const d = followDecision(product(), cost, ctx);
       expect(d.action).toBe('raise');
       expect(d.deactivate).toBe(false);
@@ -91,6 +91,51 @@ describe('متابعة سعر المورّد: القرار', () => {
     expect(followDecision(product({ oldFreeze: true, sellPrice: 12 }), 10, ctx)).toMatchObject({ action: 'ok', reactivate: true, sellPrice: 12 });
     // مجمّد: القاعدة القديمة لا تعيده
     expect(followDecision(product({ oldFreeze: true, locked: true }), 10, ctx)).toMatchObject({ reactivate: false });
+  });
+
+  it('a fixed USD price is raised like the others (the store prefers it at sale time)', () => {
+    const d = followDecision(product({ fixed: [{ id: 'usd', currencyCode: 'USD', sellPrice: 10.5 }] }), 12, ctx);
+    // 10.5 × (12 × 1.05 / 10.5) = 12.6: الربح السابق 5% محفوظ في أقل سعر
+    expect(d.fixed).toEqual([{ id: 'usd', currencyCode: 'USD', from: 10.5, to: 12.6 }]);
+    expect(d.sellUsdAfter).toBe(12.6);
+    expect(d.sellUsdAfter).toBeGreaterThan(12);
+  });
+
+  it('repeated runs at the same cost do not compound: the second and third runs change nothing', () => {
+    let p = product({ fixed: [{ id: 'usd', currencyCode: 'USD', sellPrice: 10.5 }, { id: 'mru', currencyCode: 'MRU', sellPrice: 437 }] });
+    const prices: number[][] = [];
+    for (let run = 0; run < 3; run++) {
+      const d = followDecision(p, 12, ctx);
+      p = { ...p, sellPrice: d.sellPrice, fixed: applyFixed(p.fixed, d.fixed), lastCost: d.cost, providerCost: d.newProviderCost ?? p.providerCost };
+      prices.push([p.sellPrice, ...p.fixed.map((f) => f.sellPrice)]);
+      if (run > 0) expect(d.action).toBe('ok');
+    }
+    expect(prices[1]).toEqual(prices[0]);
+    expect(prices[2]).toEqual(prices[0]);
+    // وكذلك رفع سعر الصرف: مرة واحدة
+    let q = product({ fixed: [{ id: 'mru', currencyCode: 'MRU', sellPrice: 400 }] });
+    const fx = { ...ctx, rates: new Map([['USD', 1], ['MRU', 41]]) };
+    const first = followDecision(q, 10, fx);
+    q = { ...q, sellPrice: first.sellPrice, fixed: applyFixed(q.fixed, first.fixed), lastCost: 10 };
+    expect(followDecision(q, 10, fx).action).toBe('ok');
+  });
+
+  it('an exchange-rate drop raises only the prices under the floor, and says so', () => {
+    // التكلفة لم تتغيّر (10)، لكن 400 أوقية بسعر 41 = 9.76$ تحت التكلفة
+    const fx = { ...ctx, rates: new Map([['USD', 1], ['MRU', 41]]) };
+    const d = followDecision(product({ fixed: [{ id: 'mru', currencyCode: 'MRU', sellPrice: 400 }] }), 10, fx);
+    expect(d).toMatchObject({ action: 'raise', reason: 'fx', sellPrice: 11 });
+    // 10 × 1.1 × 41 = 451: الدولار (11) يبقى كما هو لأنه يربح أصلًا
+    expect(d.fixed).toEqual([{ id: 'mru', currencyCode: 'MRU', from: 400, to: 451 }]);
+    expect(followDecision(product(), 12, ctx).reason).toBe('cost');
+  });
+
+  it('a jump of more than 3× is not raised: the product stops and waits for the owner', () => {
+    expect(followDecision(product(), 31, ctx)).toMatchObject({ action: 'jump_stop', deactivate: true, sellPrice: 11, fixed: [], newProviderCost: null });
+    // دون تكلفة سابقة: المقارنة بسعر البيع
+    expect(followDecision(product({ lastCost: null }), 40, ctx).action).toBe('jump_stop');
+    // المجمّد يتوقف بقاعدته هو
+    expect(followDecision(product({ locked: true }), 40, ctx).action).toBe('stop');
   });
 
   it('the ouguiya before/after for the owner\'s message: the fixed price, else today\'s rate', () => {

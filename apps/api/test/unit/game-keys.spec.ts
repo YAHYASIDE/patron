@@ -72,6 +72,7 @@ describe('game keys', () => {
       [
         key('1', 'A', { price: 10 }), key('2', 'B', { price: 20 }), key('3', 'C', { inStock: false }), key('5', 'E', { price: 5 }),
         key('6', 'F', { price: 5 }), key('7', 'G', { price: 11 }), key('8', 'H', { price: 9 }), key('9', 'I', { price: 12 }),
+        key('10', 'J', { price: 40 }),
       ],
       [
         l('1', true, false), // السعر نفسه
@@ -83,14 +84,18 @@ describe('game keys', () => {
         l('7', true, false, { locked: true }), // مجمّد وبلغت التكلفة سعر البيع
         l('8', true, false), // انخفض
         l('9', false, true, { locked: true, lockedStop: true }), // مجمّد وموقوف وما زالت التكلفة فوق سعر البيع
+        l('10', true, false), // قفز 4 أضعاف: لا يُرفع، يتوقف وينتظر المالك
       ],
       ctx,
     );
     expect(res.pause).toEqual(['p3', 'p4']);
     expect(res.resume).toEqual(['p5']);
-    expect(res.stop).toEqual([{ productId: 'p7', cost: 11, sellUsd: 11 }]);
+    expect(res.stop).toEqual([
+      { productId: 'p7', cost: 11, sellUsd: 11, kind: 'locked', lastCost: 10 },
+      { productId: 'p10', cost: 40, sellUsd: 11, kind: 'jump', lastCost: 10 },
+    ]);
     expect(res.raise).toEqual([{ productId: 'p2', sellPrice: 22, fixed: [], from: 11, cost: 20, lastCost: 10 }]);
-    expect(res.costs.map((c) => c.productId)).toEqual(['p2', 'p7', 'p8', 'p9']);
+    expect(res.costs.map((c) => c.productId)).toEqual(['p2', 'p7', 'p8', 'p9', 'p10']);
     expect(res.limits).toEqual([{ productId: 'p2', providerCost: 20.6 }]);
     expect(res.dropped).toBe(1);
   });

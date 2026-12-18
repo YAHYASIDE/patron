@@ -231,8 +231,11 @@ export type KeyLink = {
 export type KeysPriceCheck = {
   /** نفد أو اختفى عند المورّد: يتوقف (keyPaused)، ويعود وحده حين يرجع. */
   pause: string[];
-  /** سعره مجمّد وبلغت التكلفة سعر البيع: يتوقف (lockedStop). */
-  stop: Array<{ productId: string; cost: number; sellUsd: number }>;
+  /**
+   * يتوقف بقرار السعر: سعره مجمّد وبلغت التكلفة سعر البيع (kind locked ← metadata.lockedStop)، أو قفز سعر
+   * المورّد أكثر من BIG_JUMP ضعفًا فلا يُرفع آليًا (kind jump ← metadata.priceJumpStop، ينتظر المالك).
+   */
+  stop: Array<{ productId: string; cost: number; sellUsd: number; kind: 'locked' | 'jump'; lastCost: number | null }>;
   /** يعود للبيع: رجع للمورّد، أو نزلت التكلفة تحت السعر المجمّد، أو أخفته القاعدة القديمة بسبب السعر. */
   resume: string[];
   /** غير مجمّد وارتفع سعر المورّد: يُرفع سعر البيع بالنسبة نفسها. */
@@ -266,8 +269,11 @@ export function keysPriceCheck(rows: CensusOffer[], links: KeyLink[], ctx: Follo
     if (!l.isActive && !l.pausedByUs) continue;
     // منتج أوقفه فحص سابق (نفاد أو القاعدة القديمة) يعامل غير المجمّد منه كإيقاف قديم: يعود بسعر يحفظ الربح
     const d = followDecision({ ...l.price, oldFreeze: l.price.oldFreeze || (!l.isActive && !l.price.locked) }, o.price, ctx);
-    if (d.action === 'stop') {
-      if (l.isActive || !l.price.lockedStop) out.stop.push({ productId: l.productId, cost: d.cost, sellUsd: d.sellUsdBefore });
+    if (d.action === 'stop' || d.action === 'jump_stop') {
+      const kind = d.action === 'stop' ? 'locked' as const : 'jump' as const;
+      if (l.isActive || kind === 'jump' || !l.price.lockedStop) {
+        out.stop.push({ productId: l.productId, cost: d.cost, sellUsd: d.sellUsdBefore, kind, lastCost: l.price.lastCost });
+      }
     } else if (!l.isActive) out.resume.push(l.productId);
     if (d.action === 'raise') {
       out.raise.push({ productId: l.productId, sellPrice: d.sellPrice, fixed: d.fixed, from: l.price.sellPrice, cost: d.cost, lastCost: l.price.lastCost });

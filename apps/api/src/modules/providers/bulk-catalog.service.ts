@@ -163,7 +163,7 @@ export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestr
     const prunedSet = new Set(pruned);
     const ctx = await this.priceContext(keyLinks);
     const check = keysPriceCheck(unique, keyLinks.filter((l) => !prunedSet.has(l.productId)), ctx);
-    await this.applyPriceCheck(provider.id, check);
+    const raisedDone = await this.applyPriceCheck(provider.id, check);
     const names = new Map(keyLinks.map((l) => [l.productId, l.name]));
 
     // 2) دفعات جديدة؛ ما أُضيف مرة لا يعود ولو حُذف
@@ -197,7 +197,8 @@ export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestr
       keys: { created: keysCreated, total: keys.total, remaining: keys.remaining },
       intl: { created: intlCreated, total: intl.total, remaining: intl.remaining },
       paused: check.pause.length, resumed: check.resume.length, pruned: pruned.length, checked: keyLinks.length,
-      raised: check.raise.length, dropped: check.dropped, stopped: check.stop.length, thin: check.thin, limitRaised: check.limits.length,
+      raised: raisedDone, dropped: check.dropped, stopped: check.stop.filter((r) => r.kind === 'locked').length,
+      jumped: check.stop.filter((r) => r.kind === 'jump').length, thin: check.thin, limitRaised: check.limits.length,
       raisedExamples: check.raise.slice(0, 20).map((r) => ({ productId: r.productId, from: r.from, to: r.sellPrice, cost: r.cost, lastCost: r.lastCost })),
     };
     await this.prisma.systemSetting.upsert({
@@ -209,12 +210,14 @@ export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestr
       data: { userId: null, action: 'providers.bulk_catalog', entityType: 'Provider', entityId: provider.id, after: summary as Prisma.InputJsonValue },
     });
     const created = keysCreated + intlCreated;
-    const priced = check.raise.length + check.dropped + check.stop.length + check.resume.length;
+    const lockedStops = check.stop.filter((r) => r.kind === 'locked');
+    const jumps = check.stop.filter((r) => r.kind === 'jump');
+    const priced = raisedDone + check.dropped + check.stop.length + check.resume.length;
     if (created || check.pause.length || pruned.length || priced) {
       // رسالة واحدة لكل تشغيل مهما كثرت المنتجات، مع أمثلة قليلة
       const remaining = keys.remaining + intl.remaining;
       const examples = check.raise.slice(0, 3).map((r) => `${names.get(r.productId) ?? r.productId} (${usd(r.from)} ← ${usd(r.sellPrice)})`).join('، ');
-      const stoppedNames = check.stop.slice(0, 3).map((r) => names.get(r.productId) ?? r.productId).join('، ');
+      const nameList = (rows: typeof check.stop) => rows.slice(0, 3).map((r) => names.get(r.productId) ?? r.productId).join('، ');
       await this.staff.notify({
         type: 'supplier.bulk_catalog',
         // توقّف منتج سعره مجمّد لأن التكلفة بلغت سعر البيع: عاجل
@@ -225,9 +228,10 @@ export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestr
         body:
           (created ? `مفاتيح الألعاب: ${keysCreated}، بطاقات الدول الأخرى: ${intlCreated}. ظاهرة وتُشترى تلقائيًا بعد الدفع، بسعر المورّد + 10%. ` : '') +
           (remaining ? `بقي ${remaining} تُضاف في الأيام التالية. ` : '') +
-          (check.raise.length ? `ارتفع سعر المورّد لـ ${check.raise.length} منتجًا فرُفع سعر بيعها ليبقى الربح كما كان، منها: ${examples}. عدّلها من صفحة المنتج إن أردت. ` : '') +
+          (raisedDone ? `رُفع سعر بيع ${raisedDone} منتجًا لأن سعر المورّد ارتفع (أو نزل سعر البيع بالدولار بسبب سعر الصرف)، ليبقى الربح كما كان، منها: ${examples}. عدّلها من صفحة المنتج إن أردت. ` : '') +
           (check.dropped ? `انخفض سعر المورّد لـ ${check.dropped} منتجًا ولم تُخفَّض أسعار بيعها (ربحك فيها زاد). ` : '') +
-          (check.stop.length ? `توقف بيع ${check.stop.length} منتجًا سعرها مجمّد لأن سعر الشراء بلغ سعر البيع: ${stoppedNames}. ` : '') +
+          (lockedStops.length ? `توقف بيع ${lockedStops.length} منتجًا سعرها مجمّد لأن سعر الشراء بلغ سعر البيع: ${nameList(lockedStops)}. ` : '') +
+          (jumps.length ? `توقف بيع ${jumps.length} منتجًا قفز سعر مورّدها أكثر من 3 أضعاف (قد يكون العرض تغيّر)، فلم تُرفع أسعارها وتنتظرك: ${nameList(jumps)}. ` : '') +
           (check.thin ? `${check.thin} منتجًا سعرها مجمّد وربحها تحت الحد الأدنى، والبيع مستمر. ` : '') +
           (check.resume.length ? `عاد ${check.resume.length} منتجًا للبيع (رجع عند المورّد أو أُعيد بالقاعدة الجديدة). ` : '') +
           (check.pause.length ? `أُوقف ${check.pause.length} منتجًا نفد أو اختفى عند المورّد، ويعود وحده إن رجع. ` : '') +
@@ -253,25 +257,33 @@ export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestr
   }
 
   /**
-   * يكتب نتيجة فحص الأسعار بالجملة (500 في كل استعلام): الإيقاف والعودة، الأسعار المرفوعة (الدولار وكل
-   * عملة ثابتة في معاملة واحدة لكل دفعة)، آخر سعر مورّد، وأقصى تكلفة للشراء التلقائي.
+   * يكتب نتيجة فحص الأسعار بالجملة (500 في كل استعلام): الإيقاف والعودة، الأسعار المرفوعة، آخر سعر مورّد،
+   * وأقصى تكلفة للشراء التلقائي. كل استعلام يتخطّى المحذوف. الرفع يكتب سعر البيع والتكلفة الجديدة معًا في
+   * استعلام واحد (ومعهما الأسعار الثابتة وحدّ الشراء في المعاملة نفسها)، فانقطاعٌ في الوسط لا يجعل التشغيل
+   * التالي يرى «غلاءً» جديدًا فيضرب السعر مرة ثانية. ولا يُرفع ما جُمّد سعره أو غيّر المالك سعره أثناء التشغيل.
+   * يعيد عدد ما رُفع فعلًا.
    */
-  private async applyPriceCheck(providerId: string, check: KeysPriceCheck) {
+  private async applyPriceCheck(providerId: string, check: KeysPriceCheck): Promise<number> {
     for (let i = 0; i < check.pause.length; i += CHUNK) {
       const ids = check.pause.slice(i, i + CHUNK);
       await this.prisma.$executeRaw`
         UPDATE products SET "isActive" = false, metadata = COALESCE(metadata, '{}'::jsonb) || '{"keyPaused": true}'::jsonb, "updatedAt" = now()
-        WHERE id = ANY(${ids}::uuid[])`;
+        WHERE id = ANY(${ids}::uuid[]) AND "deletedAt" IS NULL`;
     }
     const at = new Date().toISOString();
     for (let i = 0; i < check.stop.length; i += CHUNK) {
       const chunk = check.stop.slice(i, i + CHUNK);
-      const info = chunk.map((r) => JSON.stringify({ at, cost: r.cost, sellUsd: r.sellUsd }));
+      const keys = chunk.map((r) => (r.kind === 'jump' ? 'priceJumpStop' : 'lockedStop'));
+      const info = chunk.map((r) => JSON.stringify(
+        r.kind === 'jump' ? { at, cost: r.cost, lastCost: r.lastCost, sellUsd: r.sellUsd } : { at, cost: r.cost, sellUsd: r.sellUsd },
+      ));
+      // قفزة السعر الكبيرة تُسجَّل تكلفتها الجديدة: حين يعيد المالك المنتج لا يراها الفحص قفزة مرة أخرى
+      const costs = chunk.map((r) => (r.kind === 'jump' ? r.cost : null));
       await this.prisma.$executeRaw`
-        UPDATE products p SET "isActive" = false,
-          metadata = (COALESCE(p.metadata, '{}'::jsonb) - 'keyPaused') || jsonb_build_object('lockedStop', v.info::jsonb), "updatedAt" = now()
-        FROM unnest(${chunk.map((r) => r.productId)}::uuid[], ${info}::text[]) AS v(id, info)
-        WHERE p.id = v.id`;
+        UPDATE products p SET "isActive" = false, "costPrice" = COALESCE(v.cost, p."costPrice"),
+          metadata = (COALESCE(p.metadata, '{}'::jsonb) - 'keyPaused') || jsonb_build_object(v.key, v.info::jsonb), "updatedAt" = now()
+        FROM unnest(${chunk.map((r) => r.productId)}::uuid[], ${keys}::text[], ${info}::text[], ${costs}::numeric[]) AS v(id, key, info, cost)
+        WHERE p.id = v.id AND p."deletedAt" IS NULL`;
     }
     for (let i = 0; i < check.resume.length; i += CHUNK) {
       const ids = check.resume.slice(i, i + CHUNK);
@@ -279,34 +291,59 @@ export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestr
         UPDATE products SET "isActive" = true, metadata = metadata - 'keyPaused' - 'lockedStop' - 'autoFrozen', "updatedAt" = now()
         WHERE id = ANY(${ids}::uuid[]) AND "deletedAt" IS NULL`;
     }
+    const limitOf = new Map(check.limits.map((l) => [l.productId, l.providerCost]));
+    let raised = 0;
     for (let i = 0; i < check.raise.length; i += CHUNK) {
       const chunk = check.raise.slice(i, i + CHUNK);
-      const fixed = chunk.flatMap((r) => r.fixed);
-      await this.prisma.$transaction([
-        this.prisma.$executeRaw`
-          UPDATE products p SET "sellPrice" = v.sell, "updatedAt" = now()
-          FROM unnest(${chunk.map((r) => r.productId)}::uuid[], ${chunk.map((r) => r.sellPrice)}::numeric[]) AS v(id, sell)
-          WHERE p.id = v.id`,
-        this.prisma.$executeRaw`
-          UPDATE product_prices pp SET "sellPrice" = v.sell, "updatedAt" = now()
-          FROM unnest(${fixed.map((f) => f.id)}::uuid[], ${fixed.map((f) => f.to)}::numeric[]) AS v(id, sell)
-          WHERE pp.id = v.id`,
-      ]);
+      raised += await this.prisma.$transaction(async (tx) => {
+        // السعر والتكلفة معًا، وفقط إن بقي السعر كما قُرئ ولم يُجمَّد ولم يُحذف
+        const done = await tx.$queryRaw<Array<{ id: string }>>`
+          UPDATE products p SET "sellPrice" = v.sell, "costPrice" = v.cost, "updatedAt" = now()
+          FROM unnest(
+            ${chunk.map((r) => r.productId)}::uuid[], ${chunk.map((r) => r.sellPrice)}::numeric[],
+            ${chunk.map((r) => r.cost)}::numeric[], ${chunk.map((r) => r.from)}::numeric[]
+          ) AS v(id, sell, cost, old)
+          WHERE p.id = v.id AND p."sellPrice" = v.old AND p."deletedAt" IS NULL
+            AND NOT (COALESCE(p.metadata, '{}'::jsonb) ? 'priceLocked')
+          RETURNING p.id`;
+        const ok = new Set(done.map((r) => r.id));
+        const fixed = chunk.filter((r) => ok.has(r.productId)).flatMap((r) => r.fixed);
+        if (fixed.length) {
+          await tx.$executeRaw`
+            UPDATE product_prices pp SET "sellPrice" = v.sell, "updatedAt" = now()
+            FROM unnest(${fixed.map((f) => f.id)}::uuid[], ${fixed.map((f) => f.to)}::numeric[], ${fixed.map((f) => f.from)}::numeric[]) AS v(id, sell, old)
+            WHERE pp.id = v.id AND pp."isActive" = true AND pp."sellPrice" = v.old`;
+        }
+        const limits = chunk.filter((r) => ok.has(r.productId) && limitOf.has(r.productId));
+        if (limits.length) {
+          await tx.$executeRaw`
+            UPDATE product_providers pp SET "providerCost" = v.cost, "updatedAt" = now()
+            FROM unnest(${limits.map((r) => r.productId)}::uuid[], ${limits.map((r) => limitOf.get(r.productId)!)}::numeric[]) AS v(id, cost)
+            WHERE pp."productId" = v.id AND pp."providerId" = ${providerId}::uuid`;
+        }
+        return ok.size;
+      }, { timeout: 120_000 });
     }
-    for (let i = 0; i < check.costs.length; i += CHUNK) {
-      const chunk = check.costs.slice(i, i + CHUNK);
+    // التكلفة وحدّ الشراء لما لم يُرفع سعره (ما رُفع كُتب معه أعلاه، وما تخطّاه الرفع يُعاد في التشغيل التالي)
+    const raising = new Set(check.raise.map((r) => r.productId));
+    const jumped = new Set(check.stop.filter((s) => s.kind === 'jump').map((s) => s.productId));
+    const costs = check.costs.filter((c) => !raising.has(c.productId) && !jumped.has(c.productId));
+    for (let i = 0; i < costs.length; i += CHUNK) {
+      const chunk = costs.slice(i, i + CHUNK);
       await this.prisma.$executeRaw`
         UPDATE products p SET "costPrice" = v.cost, "updatedAt" = now()
         FROM unnest(${chunk.map((r) => r.productId)}::uuid[], ${chunk.map((r) => r.cost)}::numeric[]) AS v(id, cost)
-        WHERE p.id = v.id`;
+        WHERE p.id = v.id AND p."deletedAt" IS NULL`;
     }
-    for (let i = 0; i < check.limits.length; i += CHUNK) {
-      const chunk = check.limits.slice(i, i + CHUNK);
+    const limits = check.limits.filter((l) => !raising.has(l.productId));
+    for (let i = 0; i < limits.length; i += CHUNK) {
+      const chunk = limits.slice(i, i + CHUNK);
       await this.prisma.$executeRaw`
         UPDATE product_providers pp SET "providerCost" = v.cost, "updatedAt" = now()
         FROM unnest(${chunk.map((r) => r.productId)}::uuid[], ${chunk.map((r) => r.providerCost)}::numeric[]) AS v(id, cost)
         WHERE pp."productId" = v.id AND pp."providerId" = ${providerId}::uuid`;
     }
+    return raised;
   }
 
   /**

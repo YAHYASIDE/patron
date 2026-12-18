@@ -48,7 +48,7 @@ describe('PriceWatchService', () => {
   let staff: any;
   let service: PriceWatchService;
   const adapter = Object.create(GamesDropAdapter.prototype);
-  const link = (id: string, cost: string, sell: string, providerCost: string, metadata: object = { guide: 1 }, isActive = true, prices: object[] = []) => ({
+  const link = (id: string, cost: string, sell: string, providerCost: string, metadata: object = { guide: 1 }, isActive = true, prices: object[] = []): any => ({
     id: `link-${id}`, providerSku: id, providerCost: new Prisma.Decimal(providerCost),
     product: {
       id: `p-${id}`, sku: `SKU-${id}`, nameAr: `منتج ${id}`, sellPrice: new Prisma.Decimal(sell), costPrice: new Prisma.Decimal(cost),
@@ -57,25 +57,42 @@ describe('PriceWatchService', () => {
   });
   const locked = { priceLocked: { at: '2026-12-18T00:00:00Z', by: 'owner' } };
 
+  /** يغيّر الاختبار الصف «الحالي» ليحاكي تعديل المالك أثناء الفحص. */
+  let edits: Record<string, any>;
+  let rows: any[];
+  const current = (id: string) => {
+    const l = rows.find((r) => r.product.id === id);
+    return l ? { ...l.product, ...(edits[id] ?? {}) } : null;
+  };
+
   beforeEach(() => {
+    edits = {};
+    rows = [
+      link('1', '10', '11', '10.3'), // السعر نفسه
+      link('2', '10', '11', '10.3', { guide: 1 }, true, [{ id: 'mru-2', currencyCode: 'MRU', sellPrice: new Prisma.Decimal(440) }]), // ارتفع 20%
+      link('3', '10', '11', '10.3', locked), // مجمّد وبلغت التكلفة سعر البيع
+      link('4', '10', '11', '10.3'), // انخفض
+      link('5', '10', '11', '10.3'), // نفد
+      link('6', '10.6', '11', '10.3', { autoFrozen: { at: 'x' } }, false), // أخفته القاعدة القديمة
+      link('7', '11.5', '11', '10.3', { ...locked, lockedStop: { at: 'x' } }, false), // مجمّد وموقوف ونزلت التكلفة
+      link('8', '10', '11', '10.3'), // قفز سعره 4 أضعاف
+    ];
     prisma = {
       systemSetting: { findUnique: jest.fn().mockResolvedValue(null), upsert: jest.fn() },
       provider: { findMany: jest.fn().mockResolvedValue([{ id: 'prov-1', code: 'gamesdrop' }]) },
       currency: { findMany: jest.fn().mockResolvedValue([{ code: 'MRU', roundingStep: new Prisma.Decimal(1), decimals: 2 }]) },
-      productProvider: {
-        findMany: jest.fn().mockResolvedValue([
-          link('1', '10', '11', '10.3'), // السعر نفسه
-          link('2', '10', '11', '10.3', { guide: 1 }, true, [{ id: 'mru-2', currencyCode: 'MRU', sellPrice: new Prisma.Decimal(440) }]), // ارتفع 20%
-          link('3', '10', '11', '10.3', locked), // مجمّد وبلغت التكلفة سعر البيع
-          link('4', '10', '11', '10.3'), // انخفض
-          link('5', '10', '11', '10.3'), // نفد
-          link('6', '10.6', '11', '10.3', { autoFrozen: { at: 'x' } }, false), // أخفته القاعدة القديمة
-          link('7', '11.5', '11', '10.3', { ...locked, lockedStop: { at: 'x' } }, false), // مجمّد وموقوف ونزلت التكلفة
-        ]),
-        update: jest.fn(),
-      },
+      productProvider: { findMany: jest.fn(() => Promise.resolve(rows)), update: jest.fn() },
       product: { update: jest.fn() },
-      productPrice: { update: jest.fn() },
+      productPrice: {
+        update: jest.fn(),
+        // الأسعار الثابتة الحالية داخل المعاملة: كما قُرئت ما لم يغيّرها الاختبار
+        findMany: jest.fn(({ where }: any) => Promise.resolve(current(where.productId).prices)),
+      },
+      // الصف الحالي داخل المعاملة (SELECT … FOR UPDATE)
+      $queryRaw: jest.fn((_s: unknown, id: string) => {
+        const row = current(id);
+        return Promise.resolve(row ? [{ sellPrice: row.sellPrice, costPrice: row.costPrice, metadata: row.metadata, isActive: row.isActive, deletedAt: row.deletedAt ?? null }] : []);
+      }),
       auditLog: { create: jest.fn() },
       $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
     };
@@ -88,6 +105,7 @@ describe('PriceWatchService', () => {
       '5': { ok: false, reason: 'out_of_stock' },
       '6': { ok: true, price: 10.6, currency: 'USD' },
       '7': { ok: true, price: 10, currency: 'USD' },
+      '8': { ok: true, price: 40, currency: 'USD' },
     };
     setup = {
       usdRates: jest.fn().mockResolvedValue(new Map([['USD', 1], ['MRU', 40]])),
@@ -108,7 +126,7 @@ describe('PriceWatchService', () => {
       { metadata: { path: ['autoFrozen'], not: Prisma.AnyNull } },
       { metadata: { path: ['lockedStop'], not: Prisma.AnyNull } },
     ]);
-    expect(res).toMatchObject({ checked: 7, raised: 2, restored: 1, dropped: 1, stopped: 1, resumed: 1, unavailable: 1, errors: 0 });
+    expect(res).toMatchObject({ checked: 8, raised: 2, restored: 1, dropped: 1, stopped: 1, resumed: 1, jumped: 1, unavailable: 1, stale: 0, errors: 0 });
   });
 
   it('a rise raises the dollar price and the ouguiya price by the same factor, and tells the owner', async () => {
@@ -123,9 +141,47 @@ describe('PriceWatchService', () => {
     }));
   });
 
-  it('never hides a product because its price rose, unless the owner locked its price', async () => {
+  it('never hides a product because its price rose, unless the owner locked its price or the jump is too big', async () => {
     await service.run('schedule');
-    for (const [arg] of prisma.product.update.mock.calls) if (arg.where.id !== 'p-3') expect(arg.data.isActive).not.toBe(false);
+    for (const [arg] of prisma.product.update.mock.calls) if (!['p-3', 'p-8'].includes(arg.where.id)) expect(arg.data.isActive).not.toBe(false);
+  });
+
+  it('a jump of more than 3× is not raised: the product stops with an urgent alert and waits for the owner', async () => {
+    await service.run('schedule');
+    const u = productUpdate('p-8');
+    expect(u.data).toMatchObject({ costPrice: 40, isActive: false, metadata: { guide: 1, priceJumpStop: expect.objectContaining({ cost: 40, lastCost: 10 }) } });
+    expect(u.data.sellPrice).toBeUndefined();
+    expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.price_jump', priority: 'URGENT', dedupeKey: 'supplier.price_jump:p-8' }));
+  });
+
+  it('a product changed during the run is not overwritten: price edit, lock, deletion or fixed price change', async () => {
+    edits['p-2'] = { sellPrice: new Prisma.Decimal(9) }; // المالك خفّض السعر بنفسه
+    edits['p-6'] = { metadata: { autoFrozen: { at: 'x' }, priceLocked: { at: 'now', by: 'owner' } } }; // جمّده
+    edits['p-4'] = { deletedAt: new Date() }; // حذفه
+    edits['p-7'] = { prices: [{ id: 'x', currencyCode: 'MRU', sellPrice: new Prisma.Decimal(500) }] }; // أضاف سعرًا ثابتًا
+    const res = await service.run('schedule');
+    expect(res).toMatchObject({ stale: 4 });
+    for (const id of ['p-2', 'p-4', 'p-6', 'p-7']) expect(productUpdate(id)).toBeUndefined();
+    expect(prisma.productPrice.update).not.toHaveBeenCalled();
+    expect(staff.notify).not.toHaveBeenCalledWith(expect.objectContaining({ entityId: 'p-2' }));
+  });
+
+  it('metadata is merged from the row as it is now, not from the snapshot', async () => {
+    // علامة جديدة كتبها نظام آخر بعد القراءة الأولى تبقى
+    edits['p-3'] = { metadata: { ...locked, note: 'added later' } };
+    await service.run('schedule');
+    expect(productUpdate('p-3').data.metadata).toMatchObject({ ...locked, note: 'added later', lockedStop: expect.any(Object) });
+  });
+
+  it('an exchange-rate drop says so in the notice', async () => {
+    rows = [link('9', '10', '11', '10.3', { guide: 1 }, true, [{ id: 'mru-9', currencyCode: 'MRU', sellPrice: new Prisma.Decimal(400) }])];
+    setup.usdRates.mockResolvedValue(new Map([['USD', 1], ['MRU', 41]]));
+    setup.quoteWithRetry.mockResolvedValue({ offer: { ok: true, price: 10, currency: 'USD' }, detail: null });
+    await service.run('schedule');
+    expect(prisma.productPrice.update).toHaveBeenCalledWith({ where: { id: 'mru-9' }, data: { sellPrice: 451 } });
+    expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'supplier.price_raised', body: expect.stringContaining('بسبب سعر الصرف'),
+    }));
   });
 
   it('locked: the cost reached the selling price, so it stops selling with an urgent alert, price untouched', async () => {
@@ -171,6 +227,6 @@ describe('PriceWatchService', () => {
     prisma.systemSetting.findUnique.mockResolvedValue({ value: { enabled: false, minMarginPercent: 5 } });
     expect(await service.run('schedule')).toEqual({ skipped: 'disabled' });
     expect(setup.quoteWithRetry).not.toHaveBeenCalled();
-    expect(await service.run('manual', 'owner')).toMatchObject({ checked: 7 });
+    expect(await service.run('manual', 'owner')).toMatchObject({ checked: 8 });
   });
 });
