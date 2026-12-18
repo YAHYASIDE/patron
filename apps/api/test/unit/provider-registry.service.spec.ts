@@ -9,13 +9,17 @@ describe('ProviderRegistry', () => {
   let fazer: any;
   let fox: any;
   let gamesdrop: any;
+  let reloadly: any;
 
   beforeEach(() => {
     fazer = { code: 'fazercards' };
     fox = { code: 'foxreload' };
     gamesdrop = { code: 'gamesdrop' };
-    // onModuleInit resolves adapters in the order [FazerCards, FoxReload, GamesDrop].
-    moduleRef = { get: jest.fn().mockReturnValueOnce(fazer).mockReturnValueOnce(fox).mockReturnValueOnce(gamesdrop) };
+    reloadly = { code: 'reloadly' };
+    // onModuleInit resolves adapters in the order [FazerCards, FoxReload, GamesDrop, Reloadly].
+    moduleRef = {
+      get: jest.fn().mockReturnValueOnce(fazer).mockReturnValueOnce(fox).mockReturnValueOnce(gamesdrop).mockReturnValueOnce(reloadly),
+    };
     prisma = {
       provider: { findUniqueOrThrow: jest.fn() },
       productProvider: { findMany: jest.fn().mockResolvedValue([]) },
@@ -30,7 +34,8 @@ describe('ProviderRegistry', () => {
       expect(registry.getAdapter('fazercards')).toBe(fazer);
       expect(registry.getAdapter('foxreload')).toBe(fox);
       expect(registry.getAdapter('gamesdrop')).toBe(gamesdrop);
-      expect(registry.listCodes().sort()).toEqual(['fazercards', 'foxreload', 'gamesdrop']);
+      expect(registry.getAdapter('reloadly')).toBe(reloadly);
+      expect(registry.listCodes().sort()).toEqual(['fazercards', 'foxreload', 'gamesdrop', 'reloadly']);
     });
 
     it('throws NotFound for an unknown provider code', () => {

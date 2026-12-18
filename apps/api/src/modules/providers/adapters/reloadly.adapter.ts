@@ -1,0 +1,400 @@
+import { Injectable } from '@nestjs/common';
+import { BaseHttpAdapter, ProviderHttpError } from './base-http.adapter';
+import {
+  DeliveredResult, FulfilOutcome, FulfilRequest, ProviderAdapter, ProviderCredentials, UNCONFIRMED_REF_PREFIX,
+} from './provider-adapter.interface';
+
+/** خادم الشحن الحقيقي وخادم التجربة عند Reloadly؛ الرمز يُطلب لأحدهما بعينه (audience). */
+export const RELOADLY_TOPUPS_URL = 'https://topups.reloadly.com';
+export const RELOADLY_SANDBOX_URL = 'https://topups-sandbox.reloadly.com';
+const AUTH_URL = 'https://auth.reloadly.com';
+const ACCEPT = 'application/com.reloadly.topups-v1+json';
+
+/** يُجدَّد الرمز قبل انتهائه بهذه المدة، فلا يصل طلب شراء برمز منتهٍ. */
+const TOKEN_MARGIN_MS = 60_000;
+
+/** مفاتيح حقل رقم الهاتف في مدخلات المنتج، الأول الموجود هو المعتمد. */
+const PHONE_KEYS = ['phone', 'mobile', 'msisdn', 'phone_number'];
+
+/**
+ * مفتاح الاتصال الدولي وطول الرقم المحلي لبلدان نعرفها: يُنزع المفتاح من رقم كُتب بدون «+»
+ * فقط حين يطابق الطول تمامًا (مثل 22222334455 في موريتانيا)، حتى لا يُقصّ رقم محلي يبدأ بالأرقام نفسها.
+ */
+const NATIONAL: Record<string, { cc: string; len: number }> = {
+  MR: { cc: '222', len: 8 },
+  ML: { cc: '223', len: 8 },
+  SN: { cc: '221', len: 9 },
+  NE: { cc: '227', len: 8 },
+  DZ: { cc: '213', len: 9 },
+  MA: { cc: '212', len: 9 },
+};
+
+interface Operator {
+  operatorId?: number;
+  id?: number;
+  name?: string;
+  country?: { isoName?: string };
+  fx?: { rate?: number; currencyCode?: string };
+  supportsLocalAmounts?: boolean;
+  denominationType?: string;
+  localFixedAmounts?: number[];
+  localMinAmount?: number | null;
+  localMaxAmount?: number | null;
+  senderCurrencyCode?: string;
+}
+
+interface Topup {
+  transactionId?: number | string;
+  status?: string;
+  customIdentifier?: string;
+  operatorTransactionId?: string | null;
+  requestedAmount?: number;
+  deliveredAmount?: number;
+  deliveredAmountCurrencyCode?: string;
+  balanceInfo?: { cost?: number; currencyCode?: string } | null;
+  pinDetail?: { serial?: string | null; code?: string | null; value?: string | null; info1?: string | null } | null;
+}
+
+interface TokenEntry {
+  token: string;
+  expiresAt: number;
+}
+
+/**
+ * Reloadly Airtime (https://developers.reloadly.com/airtime): شحن رصيد الهاتف مباشرة إلى رقم الزبون.
+ *
+ * المصادقة OAuth2 (client credentials): المفتاح العام في `apiKey` والسري في `apiSecret`، يُطلب بهما
+ * رمز مؤقت يُحفظ في الذاكرة حتى قبيل انتهائه، ويُجدَّد مرة واحدة عند رد 401.
+ *
+ * `providerSku` = `${operatorId}:${localAmount}`: قيمة الشحن بعملة المشغّل المحلية (مثل 100 أوقية).
+ *
+ * قواعد المال:
+ * - قبل الشراء يُقرأ سعر صرف المشغّل الآن، والتكلفة = القيمة المحلية ÷ السعر (بعملة حسابنا)،
+ *   ولا شراء فوق ما دفعه الزبون (`below_sale_price`) ولا فوق التكلفة المتفق عليها (`price_above_cost`)؛
+ * - مفتاح عدم التكرار يُرسل `customIdentifier`، فلا يقبل Reloadly طلبًا ثانيًا به؛
+ * - مهلة أو 5xx عند الشراء = «غير مؤكد»، يُحسم بالبحث بالمفتاح نفسه ولا يُشترى مرة ثانية؛
+ * - الرمز والمفتاح السري ورقم الهاتف والـPIN لا تدخل في سجلّ provider_calls.
+ *
+ * الإعداد (providers.extraConfig): `sandbox: true` لخادم التجربة.
+ */
+@Injectable()
+export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter {
+  readonly code = 'reloadly';
+  readonly quotesLivePrice = true;
+
+  private readonly tokens = new Map<string, TokenEntry>();
+
+  /** خادم الشحن الذي يُطلب له الرمز: يحدده وضع التجربة فقط، فلا يُرسل الرمز إلى عنوان آخر. */
+  private base(creds: ProviderCredentials) {
+    return creds.config?.sandbox === true ? RELOADLY_SANDBOX_URL : RELOADLY_TOPUPS_URL;
+  }
+
+  /**
+   * رمز الوصول من الذاكرة أو من Reloadly. فشل هذا الطلب لا يشتري شيئًا أبدًا، فيُرمى خطأً
+   * «لم يُنفَّذ» حتى لا يُفهم مهلةً بعد طلب شراء. جسم الرد لا يُحفظ (قد يحمل تفاصيل الحساب).
+   */
+  private async token(creds: ProviderCredentials, fresh = false): Promise<string> {
+    const audience = this.base(creds);
+    const key = `${audience}|${creds.apiKey}`;
+    const cached = this.tokens.get(key);
+    if (!fresh && cached && cached.expiresAt > Date.now()) return cached.token;
+    if (!creds.apiSecret) throw new ProviderHttpError('Reloadly auth failed: client secret is missing', 401, null, false);
+    try {
+      const res = await this.request<{ access_token?: string; expires_in?: number }>(
+        { ...creds, baseUrl: AUTH_URL },
+        '/oauth/token',
+        {
+          body: { client_id: creds.apiKey, client_secret: creds.apiSecret, grant_type: 'client_credentials', audience },
+          headers: { accept: 'application/json' },
+        },
+      );
+      if (!res?.access_token) throw new ProviderHttpError('Reloadly token response without access_token', 200, null, false);
+      const ttlMs = Math.max(0, Number(res.expires_in ?? 0) * 1000 - TOKEN_MARGIN_MS);
+      this.tokens.set(key, { token: res.access_token, expiresAt: Date.now() + ttlMs });
+      return res.access_token;
+    } catch (err) {
+      this.tokens.delete(key);
+      const e = err as ProviderHttpError;
+      const code = reloadlyCode(e?.body);
+      throw new ProviderHttpError(
+        `Reloadly auth failed: ${e?.message ?? 'unknown'}`,
+        e?.status ?? null,
+        code ? { errorCode: code } : null,
+        e?.retryable ?? true,
+        false,
+      );
+    }
+  }
+
+  /** طلب إلى خادم الشحن بالرمز؛ عند 401 يُجدَّد الرمز ويُعاد الطلب مرة واحدة (401 يعني أنه لم يُنفَّذ). */
+  private async call<T>(creds: ProviderCredentials, path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+    const target = { ...creds, baseUrl: this.base(creds) };
+    const send = (token: string) =>
+      this.request<T>(target, path, { method: init.method ?? 'GET', body: init.body, headers: { authorization: `Bearer ${token}`, accept: ACCEPT } });
+    try {
+      return await send(await this.token(creds));
+    } catch (err) {
+      if (!(err instanceof ProviderHttpError) || err.status !== 401 || /auth failed/.test(err.message)) throw err;
+      return send(await this.token(creds, true));
+    }
+  }
+
+  async fulfil(req: FulfilRequest, creds: ProviderCredentials): Promise<FulfilOutcome> {
+    const sku = parseSku(req.providerSku);
+    if (!sku) return fail('bad_sku', `Reloadly SKU must be "<operatorId>:<localAmount>", got "${req.providerSku}"`, false);
+    // شحن الرصيد قطعة واحدة لكل بند: الكمية الأكبر تُسلَّم يدويًا
+    if (req.quantity !== 1) return fail('quantity_unsupported', 'Reloadly airtime is one top-up per item', false);
+    const phoneInput = pick(req.inputs, PHONE_KEYS);
+    if (!phoneInput) return fail('missing_phone', 'This top-up needs the customer phone number', false);
+
+    // قراءة فقط: المشغّل وسعر صرفه الآن، ثم بلد الرقم ومفتاحه
+    let op: Operator;
+    try {
+      op = await this.call<Operator>(creds, `/operators/${sku.operatorId}`);
+    } catch (err) {
+      return this.toTransportFailure(err);
+    }
+    const iso = op?.country?.isoName;
+    if (!iso || !/^[A-Z]{2}$/.test(iso)) return fail('bad_operator', 'Reloadly operator has no country', false);
+    if (op.supportsLocalAmounts === false) return fail('local_amount_unsupported', 'This operator does not accept local amounts', false);
+    if (!amountAllowed(op, sku.amount)) return fail('bad_amount', `Amount ${sku.amount} is not offered by this operator`, false);
+
+    const rate = Number(op.fx?.rate);
+    if (!Number.isFinite(rate) || rate <= 0) return fail('bad_quote', 'Reloadly returned no usable exchange rate', true);
+    const cost = round4(sku.amount / rate);
+    const tooDear = priceCheck(cost, req);
+    if (tooDear) return tooDear;
+
+    let number: string | null;
+    try {
+      number = await this.nationalNumber(creds, phoneInput, iso);
+    } catch (err) {
+      return this.toTransportFailure(err);
+    }
+    if (!number) return fail('invalid_phone', 'The phone number does not match the operator country', false);
+
+    // الرمز قبل الشراء: فشله لم يشترِ شيئًا، فلا يصير «غير مؤكد»
+    try {
+      await this.token(creds);
+    } catch (err) {
+      return this.toTransportFailure(err);
+    }
+
+    let topup: Topup;
+    try {
+      topup = await this.call<Topup>(creds, '/topups', {
+        method: 'POST',
+        body: {
+          operatorId: sku.operatorId,
+          amount: sku.amount,
+          useLocalAmount: true,
+          customIdentifier: req.idempotencyKey,
+          recipientPhone: { countryCode: iso, number },
+        },
+      });
+    } catch (err) {
+      const e = err as ProviderHttpError;
+      if (e?.status && e.status < 500 && e.status !== 429) {
+        // المفتاح نفسه أُرسل من قبل: الشراء الأول موجود، فيُسأل عنه ولا يُشترى ثانيةً
+        if (isDuplicate(e.body)) return this.afterDuplicate(req.idempotencyKey, creds);
+        const code = reloadlyCode(e.body);
+        // رصيد الحساب لا يكفي: لم يُشترَ شيء، وقد يسلّمه مورّد آخر
+        const retryable = code === 'INSUFFICIENT_BALANCE';
+        return fail((code ?? `http_${e.status}`).toLowerCase(), e.message, retryable, { order_id: null, errorCode: code ?? null });
+      }
+      // مهلة أو 5xx بعد الإرسال: ربما شُحن الرقم، فلا شراء ثانٍ ويُبحث بالمفتاح لاحقًا (429 رفضٌ لم يُنفَّذ)
+      return this.toSubmitFailure(err, req.idempotencyKey);
+    }
+    return this.toOutcome(topup, req.idempotencyKey, cost);
+  }
+
+  /** رد «المعرّف مكرر»: نتيجة الطلب الأول، و«غير مؤكد» إن لم يظهر بعد في التقارير. */
+  private async afterDuplicate(key: string, creds: ProviderCredentials): Promise<FulfilOutcome> {
+    const found = await this.lookupByKey(key, creds);
+    if (found.status === 'FAILED') {
+      const ref = `${UNCONFIRMED_REF_PREFIX}${key}`;
+      return { status: 'PENDING', providerRef: ref, raw: { order_id: ref, note: 'duplicate customIdentifier, not in reports yet' } };
+    }
+    return found;
+  }
+
+  async checkStatus(providerRef: string, creds: ProviderCredentials): Promise<FulfilOutcome> {
+    if (providerRef.startsWith(UNCONFIRMED_REF_PREFIX)) {
+      return this.lookupByKey(providerRef.slice(UNCONFIRMED_REF_PREFIX.length), creds);
+    }
+    if (!/^\d+$/.test(providerRef)) return this.lookupFailed(providerRef, new Error('not a Reloadly transaction id'));
+    try {
+      const res = await this.call<{ status?: string; transaction?: Topup }>(creds, `/topups/${providerRef}/status`);
+      const tx: Topup = { ...(res?.transaction ?? {}), transactionId: res?.transaction?.transactionId ?? providerRef };
+      tx.status = res?.status ?? res?.transaction?.status;
+      return this.toOutcome(tx, null);
+    } catch (err) {
+      return this.lookupFailed(providerRef, err);
+    }
+  }
+
+  /**
+   * السؤال بمفتاحنا (customIdentifier) في تقرير العمليات، بلا أي شراء. وُجدت عملية: تُحسم بحالتها.
+   * لا شيء والتقرير فارغ صراحةً: «غير موجود» قابل لإعادة المحاولة كما في GamesDrop، فيبقيه المحرّك
+   * «غير مؤكد» حتى يحسمه الموظف (قد يتأخر ظهور العملية في التقرير). رد غير واضح: «قيد الانتظار».
+   */
+  async lookupByKey(idempotencyKey: string, creds: ProviderCredentials): Promise<FulfilOutcome> {
+    const ref = `${UNCONFIRMED_REF_PREFIX}${idempotencyKey}`;
+    let res: { content?: Topup[]; totalElements?: number };
+    try {
+      res = await this.call(creds, `/topups/reports/transactions?customIdentifier=${encodeURIComponent(idempotencyKey)}&page=1&size=1`);
+    } catch (err) {
+      return this.lookupFailed(ref, err);
+    }
+    const rows = Array.isArray(res?.content) ? res.content : null;
+    const row = rows?.find((r) => r?.transactionId != null && (r.customIdentifier === undefined || r.customIdentifier === idempotencyKey));
+    if (row) {
+      const id = String(row.transactionId);
+      const status = await this.checkStatus(id, creds);
+      // التقرير يُثبت وجود العملية: إن لم تُعرف حالتها بعد تُتابع برقمها
+      return status;
+    }
+    if (rows && rows.length === 0 && res.totalElements === 0) {
+      return fail('order_not_found', 'Reloadly has no top-up with this customIdentifier', true, { order_id: ref });
+    }
+    return this.lookupFailed(ref, new Error('unclear Reloadly report response'));
+  }
+
+  async getBalance(creds: ProviderCredentials) {
+    const res = await this.call<{ balance?: number; currencyCode?: string }>(creds, '/accounts/balance');
+    if (!res || !Number.isFinite(Number(res.balance))) {
+      throw new ProviderHttpError('ReloadlyAdapter balance response without a balance', 200, null, false);
+    }
+    return { balance: Number(res.balance), currency: typeof res.currencyCode === 'string' ? res.currencyCode : 'USD' };
+  }
+
+  async healthCheck(creds: ProviderCredentials) {
+    try {
+      await this.getBalance(creds);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * الرقم المحلي للمستلم: يُنزع مفتاح البلد من رقم كُتب بـ«+» أو «00» (ويجب أن يطابق بلد المشغّل)،
+   * أو من رقم بلا «+» يطابق طوله المعروف تمامًا. null إن لم يكن رقمًا صالحًا لهذا البلد.
+   */
+  private async nationalNumber(creds: ProviderCredentials, input: string, iso: string): Promise<string | null> {
+    const trimmed = input.trim();
+    const international = /^(\+|00)/.test(trimmed);
+    let digits = trimmed.replace(/\D/g, '');
+    if (trimmed.startsWith('00')) digits = digits.slice(2);
+    const known = NATIONAL[iso];
+    if (international) {
+      const cc = known?.cc ?? (await this.callingCode(creds, iso));
+      if (!cc || !digits.startsWith(cc)) return null;
+      digits = digits.slice(cc.length);
+    } else if (known && digits.length === known.cc.length + known.len && digits.startsWith(known.cc)) {
+      digits = digits.slice(known.cc.length);
+    }
+    if (known && digits.length !== known.len) return null;
+    return /^\d{4,15}$/.test(digits) ? digits : null;
+  }
+
+  /** مفتاح الاتصال لبلد لا نعرفه مسبقًا، من Reloadly (قراءة فقط). */
+  private async callingCode(creds: ProviderCredentials, iso: string): Promise<string | null> {
+    const res = await this.call<{ callingCodes?: string[] }>(creds, `/countries/${iso}`);
+    const first = Array.isArray(res?.callingCodes) ? res.callingCodes.find((c) => typeof c === 'string') : undefined;
+    const cc = first?.replace(/\D/g, '');
+    return cc || null;
+  }
+
+  /**
+   * حالة عملية Reloadly بلغة المحرّك. الـPIN والرقم التسلسلي يذهبان إلى نتائج الطلب المشفّرة فقط،
+   * و`raw` (المحفوظ في provider_calls) يحمل المرجع والحالة والتكلفة دون أي بيانات شخصية.
+   */
+  private toOutcome(tx: Topup, idempotencyKey: string | null, estimatedCost?: number): FulfilOutcome {
+    const id = tx?.transactionId != null ? String(tx.transactionId) : null;
+    const ref = id ?? (idempotencyKey ? `${UNCONFIRMED_REF_PREFIX}${idempotencyKey}` : 'unknown');
+    const charged = Number(tx?.balanceInfo?.cost);
+    const unitPrice = Number.isFinite(charged) && charged > 0 ? charged : estimatedCost;
+    const raw = {
+      order_id: ref,
+      status: tx?.status ?? null,
+      ...(tx?.operatorTransactionId && { operatorTransactionId: String(tx.operatorTransactionId) }),
+      ...(tx?.deliveredAmount !== undefined && { deliveredAmount: tx.deliveredAmount, deliveredCurrency: tx.deliveredAmountCurrencyCode ?? null }),
+      ...(unitPrice !== undefined && { unitPrice }),
+    };
+    switch ((tx?.status ?? '').toUpperCase()) {
+      case 'SUCCESSFUL': {
+        if (!id) return { status: 'PENDING', providerRef: ref, raw };
+        const receipt = `رقم العملية لدى Reloadly: ${id}${tx.operatorTransactionId ? ` — مرجع المشغّل: ${tx.operatorTransactionId}` : ''}`;
+        const results: DeliveredResult[] = [{ resultType: 'receipt', value: receipt }];
+        const pin = tx.pinDetail?.code ?? tx.pinDetail?.value;
+        if (pin) results.push({ resultType: 'code', value: String(pin) });
+        if (tx.pinDetail?.serial) results.push({ resultType: 'serial', value: String(tx.pinDetail.serial) });
+        return { status: 'DELIVERED', providerRef: id, results, raw };
+      }
+      case 'FAILED':
+      case 'REFUNDED':
+        return fail(`supplier_${(tx.status ?? 'failed').toLowerCase()}`, `Reloadly top-up ${tx.status}`, false, raw);
+      default:
+        // PROCESSING / PENDING أو حالة لا نعرفها: يُتابع بالسؤال الدوري، لا يُعاد الشراء
+        return { status: 'PENDING', providerRef: ref, raw };
+    }
+  }
+}
+
+function fail(errorCode: string, errorMessage: string, retryable: boolean, raw: unknown = null): FulfilOutcome {
+  return { status: 'FAILED', errorCode, errorMessage, retryable, raw };
+}
+
+/** الحدّان كما في GamesDrop: ما دفعه الزبون بلا هامش، والتكلفة المتفق عليها بهامش تقريب صغير. */
+function priceCheck(cost: number, req: FulfilRequest): FulfilOutcome | null {
+  const { maxUnitCost, saleCeiling } = req;
+  if (saleCeiling !== undefined && cost > saleCeiling) {
+    return fail('below_sale_price', `Supplier price ${cost} is above what the customer paid (${saleCeiling} per unit)`, true, { unitPrice: cost });
+  }
+  if (maxUnitCost !== undefined && maxUnitCost > 0 && cost > maxUnitCost * 1.005) {
+    return fail('price_above_cost', `Supplier price ${cost} is above the agreed cost ${maxUnitCost}`, false, { unitPrice: cost });
+  }
+  return null;
+}
+
+function parseSku(sku: string): { operatorId: number; amount: number } | null {
+  const m = /^(\d+):(\d+(?:\.\d+)?)$/.exec(sku.trim());
+  if (!m) return null;
+  const operatorId = Number(m[1]);
+  const amount = Number(m[2]);
+  return operatorId > 0 && amount > 0 ? { operatorId, amount } : null;
+}
+
+/** القيمة ضمن ما يقبله المشغّل محليًا: فئات ثابتة، أو مدى أدنى/أعلى. ما لا يذكره Reloadly لا يُرفض هنا. */
+function amountAllowed(op: Operator, amount: number) {
+  if ((op.denominationType ?? '').toUpperCase() === 'FIXED' && Array.isArray(op.localFixedAmounts) && op.localFixedAmounts.length) {
+    return op.localFixedAmounts.some((a) => Math.abs(Number(a) - amount) < 1e-9);
+  }
+  if (typeof op.localMinAmount === 'number' && amount < op.localMinAmount) return false;
+  if (typeof op.localMaxAmount === 'number' && amount > op.localMaxAmount) return false;
+  return true;
+}
+
+function pick(inputs: Record<string, string>, keys: string[]) {
+  for (const k of keys) {
+    const v = inputs[k]?.trim();
+    if (v) return v;
+  }
+  return undefined;
+}
+
+const round4 = (n: number) => Math.ceil(n * 10_000) / 10_000;
+
+/** رمز خطأ Reloadly (`errorCode`) بحروف كبيرة، دون أي نص آخر من الرد. */
+function reloadlyCode(body: unknown): string | undefined {
+  const c = (body as { errorCode?: unknown } | null)?.errorCode;
+  return typeof c === 'string' && /^[A-Za-z][A-Za-z0-9_]{1,60}$/.test(c) ? c.toUpperCase() : undefined;
+}
+
+/** رفض Reloadly لأن customIdentifier استُعمل من قبل (الصيغة غير موثّقة بدقة، فيُطابق الرمز أو النص). */
+function isDuplicate(body: unknown): boolean {
+  const code = reloadlyCode(body) ?? '';
+  const message = String((body as { message?: unknown } | null)?.message ?? '');
+  return /DUPLICATE/.test(code) || (/custom\s*identifier/i.test(message) && /duplicat|already|exist|unique|used/i.test(message));
+}

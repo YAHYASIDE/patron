@@ -129,6 +129,54 @@ describe('ProviderSetupService', () => {
     expect(prisma.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'providers.connect' }) });
   });
 
+  describe('ربط Reloadly (معرّف + مفتاح سري)', () => {
+    const secret = `sec-${randomUUID()}`;
+
+    it('يحفظ المعرّف والسري مشفّرين مع وضع التجربة، ولا يعيد أيًّا منهما', async () => {
+      prisma.provider.findUnique.mockResolvedValueOnce(null);
+      const res = await service.connect({ code: 'reloadly', apiKey: ` ${token} `, apiSecret: ` ${secret} `, sandbox: true, dailyLimit: 20 }, 'owner');
+
+      expect(crypto.encrypt).toHaveBeenCalledWith(token);
+      expect(crypto.encrypt).toHaveBeenCalledWith(secret);
+      expect(prisma.provider.create.mock.calls[0][0].data).toMatchObject({
+        code: 'reloadly', name: 'Reloadly', baseUrl: 'https://topups.reloadly.com',
+        apiKeyEnc: `enc(${token.length})`, apiSecretEnc: `enc(${secret.length})`,
+        extraConfig: { sandbox: true, dailyLimit: 20 },
+      });
+      expect(JSON.stringify(res)).not.toContain(token);
+      expect(JSON.stringify(res)).not.toContain(secret);
+      expect(res).not.toHaveProperty('apiSecretEnc');
+    });
+
+    it('إلغاء وضع التجربة عند إعادة الربط يعيد الخادم الحقيقي', async () => {
+      prisma.provider.findUnique.mockResolvedValueOnce({ id: 'prov-r', code: 'reloadly', extraConfig: { sandbox: true } });
+      await service.connect({ code: 'reloadly', apiKey: token, apiSecret: secret }, 'owner');
+      expect(prisma.provider.update.mock.calls[0][0].data.extraConfig).toMatchObject({ sandbox: false });
+    });
+
+    it('بلا مفتاح سري: 400 واضح ولا حفظ', async () => {
+      const err = await service.connect({ code: 'reloadly', apiKey: token }, 'owner').catch((e) => e);
+      expect(err.getStatus()).toBe(400);
+      expect(err.getResponse()).toMatchObject({ error: 'API_SECRET_REQUIRED' });
+      expect(prisma.provider.create).not.toHaveBeenCalled();
+      expect(prisma.provider.update).not.toHaveBeenCalled();
+    });
+
+    it('GamesDrop لا يحفظ سريًا ولا علامة تجربة', async () => {
+      prisma.provider.findUnique.mockResolvedValueOnce(null);
+      await service.connect({ code: 'gamesdrop', apiKey: token, apiSecret: secret, sandbox: true }, 'owner');
+      const data = prisma.provider.create.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('apiSecretEnc');
+      expect(data.extraConfig).not.toHaveProperty('sandbox');
+    });
+
+    it('رفض Reloadly للمفاتيح يظهر بسببه ورمزه', async () => {
+      adapter.getBalance.mockRejectedValue(new ProviderHttpError('Reloadly auth failed', 401, { errorCode: 'INVALID_CREDENTIALS' }, false));
+      const res = await service.status('prov-1');
+      expect(res.problem).toEqual({ reason: 'invalid_token', code: 'INVALID_CREDENTIALS' });
+    });
+  });
+
   it('a token GamesDrop refuses shows as not connected', async () => {
     adapter.getBalance.mockRejectedValue(new Error('401'));
     const res = await service.status('prov-1');

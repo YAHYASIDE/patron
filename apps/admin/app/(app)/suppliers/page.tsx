@@ -11,7 +11,7 @@ import {
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'حدث خطأ. حاول مجددا.');
 
 /**
- * «المورّدون»: connect a supplier account (GamesDrop), see its balance and
+ * «المورّدون»: connect a supplier account (GamesDrop, Reloadly), see its balance and
  * today's spend, link each product to the supplier's offer with the most it
  * may cost, and switch automatic delivery on per product. Linking never buys
  * anything; automatic delivery is off until the owner switches it on.
@@ -52,9 +52,10 @@ export default function SuppliersPage() {
       {error && <Notice text={error} />}
       {loading && !status && <Skeleton rows={2} h="h-32" />}
       {!loading && !status && !error && <ConnectCard onDone={setStatus} />}
+      {status && <StatusCard s={status} onChange={setStatus} />}
+      <ReloadlySection />
       {status && (
         <>
-          <StatusCard s={status} onChange={setStatus} />
           <ActivateAvailable providerId={status.id} active={status.isActive} dailyLimit={status.dailyLimit} />
           <PriceWatch />
           <CatalogImport active={status.isActive} />
@@ -754,6 +755,192 @@ function Fact({ k, v, warn = false }: { k: string; v: string; warn?: boolean }) 
         {v}
       </dd>
     </div>
+  );
+}
+
+// ─── Reloadly (شحن رصيد الهاتف) ───
+
+/**
+ * «Reloadly»: ربط حساب شحن رصيد الهاتف بمعرّف العميل ومفتاحه السري، ثم حالة الاتصال والرصيد.
+ * الربط لا يشتري شيئًا؛ ربط المنتجات بمشغّلي Reloadly يأتي لاحقًا.
+ */
+function ReloadlySection() {
+  const [status, setStatus] = useState<SupplierStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const row = (await suppliers.list()).find((r) => r.code === 'reloadly');
+      setStatus(row ? await suppliers.status(row.id) : null);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (loading && !status) return <Skeleton rows={1} h="h-24" />;
+  if (error) return <Notice text={error} />;
+  return status ? <ReloadlyStatus s={status} onChange={setStatus} /> : <ReloadlyConnect onDone={setStatus} />;
+}
+
+function ReloadlyConnect({ onDone, reconnect = false, sandboxNow = false }: { onDone: (s: SupplierStatus) => void; reconnect?: boolean; sandboxNow?: boolean }) {
+  const [clientId, setClientId] = useState('');
+  const [secret, setSecret] = useState('');
+  const [sandbox, setSandbox] = useState(sandboxNow);
+  const [limit, setLimit] = useState('20');
+  const [alert, setAlert] = useState('10');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const ready = clientId.trim().length >= 8 && secret.trim().length >= 8;
+
+  async function save() {
+    setBusy(true);
+    setErr(null);
+    try {
+      const s = await suppliers.connect({
+        code: 'reloadly',
+        apiKey: clientId.trim(),
+        apiSecret: secret.trim(),
+        sandbox,
+        ...(!reconnect && limit.trim() && { dailyLimit: Number(limit) }),
+        ...(!reconnect && alert.trim() && { lowBalanceAlert: Number(alert) }),
+      });
+      setClientId('');
+      setSecret('');
+      onDone(s);
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const field = 'min-h-11 rounded-xl border border-line bg-transparent px-3';
+  return (
+    <section className="surface flex flex-col gap-4 p-5">
+      <div>
+        <h2 className="text-lg font-extrabold">{reconnect ? 'تغيير مفاتيح Reloadly' : 'ربط حساب Reloadly (شحن رصيد الهاتف)'}</h2>
+        <p className="mt-1 text-sm text-muted">انسخهما من لوحة Reloadly: Developers ← API Settings، ولا ترسلهما في أي محادثة.</p>
+        <p className="mt-1 text-sm text-muted">يُحفظان مشفّرين ولا يظهران مرة أخرى. الربط لا يشتري شيئًا.</p>
+      </div>
+      <label className="flex flex-col gap-1 text-sm font-semibold">
+        معرّف العميل (Client ID)
+        <input type="password" autoComplete="off" dir="ltr" value={clientId} onChange={(e) => setClientId(e.target.value)} className={field} />
+      </label>
+      <label className="flex flex-col gap-1 text-sm font-semibold">
+        المفتاح السري (Client Secret)
+        <input type="password" autoComplete="off" dir="ltr" value={secret} onChange={(e) => setSecret(e.target.value)} className={field} />
+      </label>
+      <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
+        <input type="checkbox" className="h-5 w-5" checked={sandbox} onChange={(e) => setSandbox(e.target.checked)} />
+        وضع التجربة (Sandbox)
+        <span className="text-xs font-normal text-muted">بمفاتيح التجربة: لا شحن حقيقي ولا مال حقيقي.</span>
+      </label>
+      {!reconnect && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <NumberField label="حد الصرف اليومي (بعملة حسابك عند Reloadly)" value={limit} onChange={setLimit} hint="بعده يتوقف الشراء التلقائي حتى الغد." />
+          <NumberField label="نبّهني إذا قلّ الرصيد عن" value={alert} onChange={setAlert} hint="يصلك تنبيه في الجرس." />
+        </div>
+      )}
+      {err && <Notice text={err} />}
+      <button
+        disabled={busy || !ready}
+        onClick={save}
+        className="min-h-11 rounded-xl bg-teal px-5 font-bold text-white transition hover:bg-teal-deep disabled:opacity-50 sm:self-start"
+      >
+        {busy ? 'جار الربط…' : 'ربط الحساب'}
+      </button>
+    </section>
+  );
+}
+
+/** سبب عدم اتصال Reloadly بكلمات يتصرّف بها المالك (رمز المورّد بين قوسين). */
+function reloadlyProblemText(p: SupplierStatus['problem'], sandbox: boolean): string {
+  const code = p?.code ? ` (${p.code})` : '';
+  switch (p?.reason) {
+    case 'invalid_token':
+      return `Reloadly رفض المعرّف أو المفتاح السري${code}. انسخهما من جديد من Developers ← API Settings ثم «تغيير المفاتيح».${sandbox ? ' تأكد أنهما مفاتيح التجربة (Test) ما دام وضع التجربة مفعّلًا.' : ' تأكد أنهما مفاتيح الحساب الحقيقي (Live) لا مفاتيح التجربة.'}`;
+    case 'forbidden':
+      return `Reloadly رفض طلب خادم المتجر${code}. قد يكون حسابك لم يُفعَّل بعد؛ راجع حالة التحقق من حسابك عندهم.`;
+    case 'timeout':
+      return 'Reloadly لم يرد في الوقت المحدد. أعد المحاولة بعد دقائق.';
+    case 'unreachable':
+      return 'خادم المتجر لم يستطع الوصول إلى Reloadly. أعد المحاولة بعد دقائق، وإن تكرر فأخبر من يدير المتجر تقنيًا.';
+    case 'supplier_error':
+      return `Reloadly عنده عطل الآن${code}. أعد المحاولة لاحقًا.`;
+    default:
+      return `Reloadly لم يقبل المفاتيح أو لا يرد الآن${code}. تأكد منها ثم أعد الربط.`;
+  }
+}
+
+function ReloadlyStatus({ s, onChange }: { s: SupplierStatus; onChange: (s: SupplierStatus) => void }) {
+  const [rekey, setRekey] = useState(false);
+  const [toggling, setToggling] = useState(false);
+  const cur = s.balance?.currency ?? '';
+  const low = s.balance && s.lowBalanceAlert !== null && s.balance.balance < s.lowBalanceAlert;
+
+  async function toggle() {
+    setToggling(true);
+    try {
+      onChange(await suppliers.limits(s.id, { isActive: !s.isActive }));
+    } finally {
+      setToggling(false);
+    }
+  }
+
+  return (
+    <section className="surface flex flex-col gap-4 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-lg font-extrabold">Reloadly</h2>
+          {s.connected ? <Chip label="متصل" cls="bg-ok/12 text-ok" /> : <Chip label="غير متصل" cls="bg-bad/10 text-bad" />}
+          {s.sandbox && <Chip label="وضع التجربة" cls="bg-warn/12 text-warn" />}
+          {!s.isActive && <Chip label="موقوف" cls="bg-ink-400/15 text-muted" />}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={toggle} disabled={toggling} className="min-h-10 rounded-xl border border-line px-4 text-sm font-bold">
+            {s.isActive ? 'إيقاف المورّد' : 'تشغيل المورّد'}
+          </button>
+          <button onClick={() => setRekey(true)} className="min-h-10 rounded-xl border border-line px-4 text-sm font-bold">
+            تغيير المفاتيح
+          </button>
+        </div>
+      </div>
+
+      {!s.connected && <Notice text={reloadlyProblemText(s.problem, !!s.sandbox)} />}
+
+      <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+        <Fact k="الرصيد" v={s.balance ? money(s.balance.balance, cur) : '—'} warn={!!low} />
+        <Fact k="صُرف اليوم" v={money(s.spentToday, cur)} />
+        <Fact k="حد الصرف اليومي" v={s.dailyLimit === null ? 'بلا حد' : money(s.dailyLimit, cur)} />
+        <Fact k="منتجات مربوطة" v={String(s.linkedProducts)} />
+      </dl>
+      {low && <p className="rounded-lg bg-warn/10 px-3 py-2 text-sm font-semibold text-warn">الرصيد منخفض: اشحن حسابك عند Reloadly.</p>}
+      {s.sandbox && (
+        <p className="text-sm text-muted">وضع التجربة مفعّل: الرصيد تجريبي ولا يُشحن أي رقم حقيقي. ألغِه من «تغيير المفاتيح» بمفاتيح الحساب الحقيقي.</p>
+      )}
+
+      {rekey && (
+        <Sheet title="تغيير مفاتيح Reloadly" onClose={() => setRekey(false)}>
+          <ReloadlyConnect
+            reconnect
+            sandboxNow={!!s.sandbox}
+            onDone={(n) => {
+              setRekey(false);
+              onChange(n);
+            }}
+          />
+        </Sheet>
+      )}
+    </section>
   );
 }
 

@@ -19,8 +19,13 @@ export type SupplierStatus = {
   dailyLimit: number | null;
   spentToday: number;
   countryCode: string;
+  /** وضع التجربة عند المورّد (Reloadly sandbox). */
+  sandbox?: boolean;
   linkedProducts: number;
 };
+
+/** المورّدون الذين يُربطون من اللوحة. */
+export type SupplierCode = 'gamesdrop' | 'reloadly';
 
 export type CatalogOffer = {
   sku: string;
@@ -106,7 +111,16 @@ export type CatalogImportState = {
 
 export const suppliers = {
   list: () => api.get<ProviderRow[]>('/admin/providers'),
-  connect: (body: { code: 'gamesdrop'; apiKey: string; countryCode?: string; dailyLimit?: number; lowBalanceAlert?: number }) =>
+  connect: (body: {
+    code: SupplierCode;
+    apiKey: string;
+    /** Reloadly: المفتاح السري (Client Secret)، مطلوب له. */
+    apiSecret?: string;
+    sandbox?: boolean;
+    countryCode?: string;
+    dailyLimit?: number;
+    lowBalanceAlert?: number;
+  }) =>
     api.post<SupplierStatus>('/admin/providers/connect', body),
   status: (id: string) => api.get<SupplierStatus>(`/admin/providers/${id}/status`),
   limits: (id: string, body: { dailyLimit?: number; lowBalanceAlert?: number; isActive?: boolean }) =>

@@ -5,6 +5,7 @@ import { ProvidersService } from './providers.service';
 import { FazerCardsAdapter } from './adapters/fazercards.adapter';
 import { FoxReloadAdapter } from './adapters/foxreload.adapter';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
+import { ReloadlyAdapter } from './adapters/reloadly.adapter';
 import { ProvidersController } from './providers.controller';
 import { PriceWatchService } from './price-watch.service';
 import { CatalogCensusService } from './catalog-census.service';
@@ -16,7 +17,7 @@ import { OrdersModule } from '../orders/orders.module';
 @Module({
   imports: [OrdersModule], // إعادة احتساب حالة الطلب بعد «إعادة المحاولة» اليدوية
   controllers: [ProvidersController],
-  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter],
+  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter],
   exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, BulkCatalogService],
 })
 export class ProvidersModule {}
