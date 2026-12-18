@@ -120,6 +120,22 @@ describe('ProductsService', () => {
       expect(res.meta.total).toBe(1);
     });
 
+    it('never tells a visitor how many units the owner holds: stock is capped at the order limit', async () => {
+      prisma.product.findMany.mockResolvedValue([
+        product({ id: 'big', stockQty: 250, maxPerOrder: 10, lowStockAlert: 20, selfDelivery: true }),
+        product({ id: 'few', stockQty: 3, maxPerOrder: 10, lowStockAlert: 5, selfDelivery: true }),
+        product({ id: 'open', stockQty: null, maxPerOrder: 10, lowStockAlert: null, selfDelivery: true }),
+      ]);
+      const res = await service.findAllPublic(query());
+      const [big, few, open] = res.data as any[];
+      // the store only needs "how many may I pick": never above the per-order limit
+      expect(big.stockQty).toBe(10);
+      expect(few.stockQty).toBe(3);
+      expect(open.stockQty).toBeNull();
+      // the owner's restock alert level is internal
+      for (const row of res.data as any[]) expect('lowStockAlert' in row).toBe(false);
+    });
+
     it('derives CODE_POOL stock from unused inventory counts', async () => {
       prisma.product.findMany.mockResolvedValue([
         product({ id: 'a', delivery: DeliveryMode.CODE_POOL }),
@@ -184,6 +200,13 @@ describe('ProductsService', () => {
       expect(res.costPrice).toBeUndefined();
       expect(res.sellPrice).toEqual(D('10'));
       expect(pricing.priceProduct).toHaveBeenCalledWith('p1', 'USD');
+    });
+
+    it('caps the stock count at the order limit and hides the restock alert level', async () => {
+      prisma.product.findFirst.mockResolvedValue(product({ stockQty: 400, maxPerOrder: 5, lowStockAlert: 30, selfDelivery: true }));
+      const res: any = await service.findOnePublic('SKU1');
+      expect(res.stockQty).toBe(5);
+      expect('lowStockAlert' in res).toBe(false);
     });
 
     it('matches a UUID against id or sku', async () => {
