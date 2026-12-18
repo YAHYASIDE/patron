@@ -1,4 +1,3 @@
-import { createHash } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { BaseHttpAdapter, ProviderHttpError } from './base-http.adapter';
 import {
@@ -124,7 +123,7 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
   readonly code = 'fazercards';
   readonly quotesLivePrice = true;
 
-  private readonly categoryCache = new Map<string, { at: number; rows: FazerCategory[] }>();
+  private readonly categoryCache = new Map<FazerKind, { at: number; apiKey: string; rows: FazerCategory[] }>();
 
   private api(creds: ProviderCredentials): ProviderCredentials {
     return { ...creds, baseUrl: FAZERCARDS_API_URL };
@@ -166,9 +165,9 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
 
   /** كل فئات نوع واحد (ترقيم بالمؤشر، 500 في الصفحة)، بذاكرة 10 دقائق. */
   async listCategories(creds: ProviderCredentials, kind: FazerKind, fresh = false): Promise<FazerCategory[]> {
-    const cacheKey = `${kind}:${createHash('sha256').update(creds.apiKey).digest('hex').slice(0, 16)}`;
-    const hit = this.categoryCache.get(cacheKey);
-    if (!fresh && hit && Date.now() - hit.at < CATEGORY_TTL_MS) return hit.rows;
+    // ذاكرة في العملية فقط؛ تُهمل إن تغيّر المفتاح (مقارنة مباشرة، بلا اشتقاق شيء من المفتاح)
+    const hit = this.categoryCache.get(kind);
+    if (!fresh && hit && hit.apiKey === creds.apiKey && Date.now() - hit.at < CATEGORY_TTL_MS) return hit.rows;
     const rows: FazerCategory[] = [];
     let cursor: string | null = null;
     for (let page = 0; page < CATEGORY_MAX_PAGES; page++) {
@@ -189,7 +188,7 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
       cursor = res?.meta?.has_more === true && typeof next === 'string' && next ? next : null;
       if (!cursor) break;
     }
-    this.categoryCache.set(cacheKey, { at: Date.now(), rows });
+    this.categoryCache.set(kind, { at: Date.now(), apiKey: creds.apiKey, rows });
     return rows;
   }
 
