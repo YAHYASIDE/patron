@@ -528,6 +528,20 @@ describe('QuotesService', () => {
       expect(live.quoteMany).toHaveBeenCalledTimes(1);
     });
 
+    it('التسليم المؤجَّل: السطر الذي لا يكفي له رصيد أي مورّد يُجمَّد «مؤجَّلًا» في العرض', async () => {
+      prisma.product.findFirst.mockResolvedValue(makeProduct({ delivery: DeliveryMode.AUTO_PROVIDER }));
+      supply.assertFeasible.mockResolvedValue({ deferred: [true] });
+      await service.create('u1', dto());
+      const items = tx.checkoutQuote.create.mock.calls[0][0].data.items.create;
+      expect(items[0].deferred).toBe(true);
+    });
+
+    it('بلا تأجيل: deferred = false', async () => {
+      prisma.product.findFirst.mockResolvedValue(makeProduct({ delivery: DeliveryMode.AUTO_PROVIDER }));
+      await service.create('u1', dto());
+      expect(tx.checkoutQuote.create.mock.calls[0][0].data.items.create[0].deferred).toBe(false);
+    });
+
     it('a refusal (no supplier sells it at this price) stops the quote: nothing is stored', async () => {
       supply.assertFeasible.mockRejectedValue(new BadRequestException({ error: 'NO_SUPPLIER_AT_PRICE', productId: 'p1' }));
       await expect(service.create('u1', dto())).rejects.toMatchObject({ response: { error: 'NO_SUPPLIER_AT_PRICE', productId: 'p1' } });

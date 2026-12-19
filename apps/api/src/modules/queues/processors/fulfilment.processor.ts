@@ -1,5 +1,5 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
 
 import { PrismaService } from '../../../common/prisma/prisma.service';
@@ -8,6 +8,7 @@ import { OrdersService } from '../../orders/orders.service';
 import { JOBS, QUEUES } from '../queue.constants';
 import { TracingService } from '../../../common/tracing/tracing.service';
 import { RequestContextStore } from '../../../common/context/request-context';
+import { DeferredDeliveryService } from '../../deferred/deferred-delivery.service';
 
 /**
  * Every handler here is idempotent. BullMQ guarantees at-least-once delivery,
@@ -26,6 +27,8 @@ export class FulfilmentProcessor extends WorkerHost {
     private engine: ProviderEngine,
     private orders: OrdersService,
     private tracing: TracingService,
+    // التسليم المؤجَّل؛ غيابه في الاختبارات = لا دورة
+    @Optional() private deferred?: DeferredDeliveryService,
   ) {
     super();
   }
@@ -49,6 +52,8 @@ export class FulfilmentProcessor extends WorkerHost {
                 return this.pollItem(job.data.orderItemId);
               case JOBS.POLL_PENDING:
                 return this.pollPending();
+              case JOBS.DEFERRED_SWEEP:
+                return this.deferred ? this.deferred.sweep() : { skipped: 'unavailable' };
               default:
                 throw new Error(`Unknown job "${job.name}"`);
             }

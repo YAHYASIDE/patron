@@ -1,6 +1,6 @@
 'use client';
 
-import { use, useEffect, useState } from 'react';
+import { use, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { isAuthed, shop, me, ApiError } from '@/lib/api';
@@ -20,6 +20,7 @@ import { day } from '@/components/my/when';
 import { reorder } from '@/lib/reorder';
 import { useCurrency } from '@/lib/currency';
 import { useT, useLang } from '@/lib/i18n';
+import { DEFERRED_REFUNDED, PREPARING, PREPARING_LATE, PREPARING_LEFT, isPreparing, minutesLeft } from '@/lib/deferred';
 
 export default function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -36,6 +37,22 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   const currency = useCurrency();
   const [again, setAgain] = useState<{ busy: boolean; note: string | null }>({ busy: false, note: null });
   const [problem, setProblem] = useState(false);
+
+  // تسليم مؤجَّل قيد التجهيز: الدقائق الباقية تُحدَّث كل 30 ثانية، والطلب نفسه كل دقيقة (يظهر الكود حين يُسلَّم)
+  const [now, setNow] = useState(() => Date.now());
+  const preparing = !!order && order.status !== 'PENDING_PAYMENT' && order.items.some(isPreparing);
+  // دالة إعادة التحميل تتجدد مع كل عرض: تُقرأ من مرجع فلا يُعاد ضبط المؤقّت
+  const reloadRef = useRef(res.reload);
+  reloadRef.current = res.reload;
+  useEffect(() => {
+    if (!preparing) return;
+    let ticks = 0;
+    const tick = setInterval(() => {
+      setNow(Date.now());
+      if (++ticks % 2 === 0) reloadRef.current();
+    }, 30_000);
+    return () => clearInterval(tick);
+  }, [preparing]);
 
   // items already reviewed; null until known (and while the reviews service is unreachable, no form shows)
   const [reviewed, setReviewed] = useState<Set<string> | null>(null);
@@ -172,7 +189,8 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                   </div>
                 </div>
                 <span className={`flex-none rounded-full px-2.5 py-1 text-xs font-bold ${chip(it.status).c}`}>
-                  {t(chip(it.status).t)}
+                  {/* تسليم مؤجَّل لم يُرسل بعد: «قيد التجهيز» */}
+                  {order.status !== 'PENDING_PAYMENT' && isPreparing(it) ? t(PREPARING) : t(chip(it.status).t)}
                 </span>
               </div>
 
@@ -192,11 +210,18 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
                     ? t('لم نستطع تسليمه تلقائيًا. سنسلّمه يدويًا أو نعيد لك المبلغ كاملًا، ولا داعي للدفع مرة أخرى.')
                     : it.status === 'REFUNDED'
                       ? t('أعدنا لك ثمن هذا البند.')
+                      : it.status === 'CANCELLED' && (it.deferred || it.awaitingBalanceAt) && order.status !== 'CANCELLED'
+                        ? t(DEFERRED_REFUNDED)
                       : it.status === 'CANCELLED' || order.status === 'CANCELLED'
                         ? t('أُلغي هذا البند، ولم يُخصم ثمنه.')
                         : order.status === 'PENDING_PAYMENT'
                           ? t('يُسلَّم هنا بعد تأكيد الدفع.')
-                          : t('نجهّز طلبك الآن، ويظهر هنا بمجرّد تسليمه مع إشعار لك.')}
+                          : isPreparing(it) && it.deferredDeadline
+                            ? (() => {
+                                const left = minutesLeft(it.deferredDeadline, now);
+                                return left ? t(PREPARING_LEFT, { n: left }) : t(PREPARING_LATE);
+                              })()
+                            : t('نجهّز طلبك الآن، ويظهر هنا بمجرّد تسليمه مع إشعار لك.')}
                 </p>
               )}
 

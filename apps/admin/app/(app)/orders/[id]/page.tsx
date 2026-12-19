@@ -55,6 +55,10 @@ type Item = {
   heldResults?: HeldResult[];
   /** الشراء محصور عند مورّد بعد «غير موجود» (72 ساعة)؛ يحرّره الموظف بعد تأكيد المورّد (غائب في واجهة أقدم). */
   supplierPin?: { provider: string | null } | null;
+  /** التسليم المؤجَّل: بيع بلا مورّد رصيده يكفي، أو أوقفه المحرّك بانتظار الرصيد حتى الموعد. */
+  deferred?: boolean;
+  awaitingBalanceAt?: string | null;
+  deferredDeadline?: string | null;
 };
 type SupplierOrder = {
   open: boolean;
@@ -908,8 +912,22 @@ function ItemCard({
             {item.product?.sku} · ×{item.quantity}
           </p>
         </div>
-        <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${ic.cls}`}>{ic.label}</span>
+        <span className="flex flex-wrap justify-end gap-1.5">
+          {(item.deferred || item.awaitingBalanceAt) && (
+            <span className="rounded-full bg-warn/12 px-2.5 py-1 text-xs font-bold text-warn">تسليم مؤجَّل</span>
+          )}
+          <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${ic.cls}`}>{ic.label}</span>
+        </span>
       </div>
+
+      {/* بانتظار رصيد المورّد: لم يُرسل إلى أي مورّد، ويُسلَّم وحده بعد الشحن أو يُسترجع ثمنه إلى المحفظة عند الموعد */}
+      {orderPaid && item.status === 'PENDING' && item.awaitingBalanceAt && (
+        <p className="mt-3 rounded-xl border border-warn/40 bg-warn/10 px-3.5 py-3 text-sm">
+          بانتظار رصيد المورّد: لم يُرسل إلى أي مورّد بعد. اشحن رصيد المورّد فيُسلَّم وحده خلال دقيقة
+          {item.deferredDeadline ? `، وإلا يعود ثمنه إلى محفظة الزبون تلقائيًا ${dateTime(item.deferredDeadline)}` : ''}. التفاصيل
+          والمبلغ الناقص في «المورّدون» ← «بانتظار الرصيد».
+        </p>
+      )}
 
       {item.inputs.length > 0 && (
         <dl className="surface-2 mt-3 flex flex-col gap-1.5 rounded-xl px-3.5 py-3 text-sm">
