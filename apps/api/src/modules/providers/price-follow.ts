@@ -221,6 +221,25 @@ export function followDecision(p: FollowProduct, cost: number, ctx: FollowContex
   return { ...base, action: dropped ? 'drop' : 'ok', newProviderCost: limit(sellUsdBefore), reactivate };
 }
 
+/**
+ * منتج له أكثر من مورّد مفعّل: المحرّك يشتري من الأرخص لحظة الطلب، فالتكلفة التي يتبعها سعر البيع
+ * (الرفع والتجميد والإيقاف والتنبيهات) هي أرخص سعر معروف بين الروابط، لا سعر الرابط المفحوص وحده.
+ * أما حدّ شراء الرابط المفحوص (providerCost) فيتبع سعره هو، ليبقى الشراء منه ممكنًا احتياطًا.
+ * `ownCost` سعر الرابط المفحوص الآن، و`otherCost` أرخص سعر حالي مؤكَّد لرابط آخر (null = لا يوجد).
+ * بلا رابط أرخص فالقرار هو followDecision نفسه حرفيًا.
+ */
+export function followCheapest(p: FollowProduct, ownCost: number, otherCost: number | null, ctx: FollowContext): FollowDecision {
+  if (otherCost === null || !(otherCost > 0) || otherCost >= ownCost - PRICE_EPS) return followDecision(p, ownCost, ctx);
+  const d = followDecision(p, otherCost, ctx);
+  // الإيقاف والقفزة لا يرفعان الحدّ (كالقاعدة)، ولا يُرفع لسعر يبلغ سعر البيع: الشراء منه خسارة
+  let newProviderCost: number | null = null;
+  if (d.action !== 'stop' && d.action !== 'jump_stop' && ownCost < d.sellUsdAfter) {
+    const next = maxCost(ownCost, d.sellUsdAfter);
+    newProviderCost = next > p.providerCost + PRICE_EPS ? next : null;
+  }
+  return { ...d, newProviderCost };
+}
+
 /** الأسعار الثابتة بعد تطبيق التغييرات. */
 export function applyFixed(fixed: FixedPrice[], changes: FollowDecision['fixed']): FixedPrice[] {
   const to = new Map(changes.map((c) => [c.id, c.to]));
