@@ -6,14 +6,22 @@ import assert from 'node:assert/strict';
 const d = await import('../lib/deferred.ts');
 const { default: dict } = await import('../lib/i18n/dict/deferred.ts');
 
-test('نصوص الشارة والتنبيه كما طلبها المالك', () => {
-  assert.equal(d.DEFERRED_BADGE, 'يُسلَّم خلال ساعة');
+test('نصوص الشارة والتنبيه كما طلبها المالك، والمهلة تتبع الإعداد', () => {
   assert.equal(d.INSTANT_BADGE, 'تسليم فوري');
+  assert.deepEqual(d.badgeText(60), { ar: 'يُسلَّم خلال ساعة' });
+  assert.deepEqual(d.badgeText(undefined), { ar: 'يُسلَّم خلال ساعة' });
+  assert.deepEqual(d.badgeText(45), { ar: 'يُسلَّم خلال {n} دقيقة', vars: { n: 45 } });
+  assert.deepEqual(d.badgeText(120), { ar: 'يُسلَّم خلال {n} ساعة', vars: { n: 2 } });
+  assert.deepEqual(d.badgeText(90), { ar: 'يُسلَّم خلال {n} دقيقة', vars: { n: 90 } });
   assert.equal(
-    d.DEFERRED_NOTICE,
-    'هذا المنتج يُجهَّز خصيصًا لك ويصلك عادة خلال ساعة. إن تأخّر، يعود مبلغك كاملًا إلى محفظتك تلقائيًا.',
+    d.noticeText(60).ar,
+    'هذا المنتج يُجهَّز خصيصًا لك ويصلك عادة خلال ساعة. إن تأخّر، يعود ما دفعته له كاملًا إلى محفظتك تلقائيًا.',
   );
   assert.equal(d.PREPARING, 'قيد التجهيز');
+  // «عادة» لا «على الأكثر»، و«ما دفعته» (صحيح مع القسائم والاسترجاع الجزئي)
+  assert.match(d.PREPARING_LEFT, /عادة/);
+  assert.doesNotMatch(d.PREPARING_LEFT, /على الأكثر/);
+  assert.match(d.DEFERRED_REFUNDED, /ما دفعته لهذا المنتج/);
 });
 
 test('كل نص جديد مترجم إلى الفرنسية والإنجليزية بالمتغيّرات نفسها', () => {

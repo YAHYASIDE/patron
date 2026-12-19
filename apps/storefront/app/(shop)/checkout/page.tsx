@@ -9,8 +9,8 @@ import { useCart } from '@/lib/hooks';
 import { money } from '@/lib/format';
 import type { Order, Quote } from '@/lib/types';
 import { gatewayLabel, useUsableMethods } from '@/lib/payments';
-import { DEFERRED_BADGE, DEFERRED_CAP_FIX, DEFERRED_PAY_NOTE } from '@/lib/deferred';
-import DeferredNotice from '@/components/DeferredNotice';
+import { DEFERRED_CAP_FIX, DEFERRED_PAY_NOTE } from '@/lib/deferred';
+import DeferredNotice, { useDeferredBadge, useDeferredMinutes } from '@/components/DeferredNotice';
 import { ClockIcon } from '@/components/discovery-icons';
 import { getCurrency, repriceCart, setCurrency } from '@/lib/currency';
 import { servedCurrencies } from '@/lib/regions';
@@ -93,6 +93,9 @@ export default function CheckoutPage() {
   // منتج «يُسلَّم خلال ساعة» (تسليم مؤجَّل): المحفظة أو التحويل فقط، فيعود المال إلى المحفظة إن تأخّر
   const hasDeferred = !!quote?.items.some((i) => i.deferred);
   const usable = useUsableMethods(quote ? Number(quote.total) : null, quote?.currency ?? null, isWholesale, hasDeferred);
+  // «يُسلَّم خلال …» بالمهلة التي ضبطها المالك
+  const deferredMinutes = useDeferredMinutes(hasDeferred);
+  const deferredBadge = useDeferredBadge();
   const methods = usable ?? [];
   const [gateway, setGateway] = useState<string>('');
   const [coupon, setCoupon] = useState('');
@@ -433,7 +436,7 @@ export default function CheckoutPage() {
                       <div className="text-xs text-muted">{t('الكمية: {n}', { n: it.quantity })}</div>
                       {it.deferred && (
                         <div className="mt-0.5 inline-flex items-center gap-1 text-xs font-bold text-muted">
-                          <ClockIcon size={12} /> {t(DEFERRED_BADGE)}
+                          <ClockIcon size={12} /> {deferredBadge(deferredMinutes)}
                         </div>
                       )}
                       {(it.inputs?.length ?? 0) > 0 && (
@@ -469,7 +472,7 @@ export default function CheckoutPage() {
           {/* تسليم مؤجَّل: متى يصل، وما يحدث إن تأخّر، ولماذا لا بطاقة */}
           {quote && hasDeferred && (
             <div className="mt-4 flex flex-col gap-2">
-              <DeferredNotice />
+              <DeferredNotice minutes={deferredMinutes} />
               {!isWholesale && <DeferredNotice text={DEFERRED_PAY_NOTE} />}
             </div>
           )}

@@ -20,8 +20,8 @@ import BrandTile from './BrandTile';
 import Guide, { guideOf } from './Guide';
 import { BoltIcon, CheckIcon, ChevronIcon, ShieldIcon } from './icons';
 import { ClockIcon } from './discovery-icons';
-import DeferredNotice from './DeferredNotice';
-import { DEFERRED_BADGE, INSTANT_BADGE } from '@/lib/deferred';
+import DeferredNotice, { useDeferredBadge } from './DeferredNotice';
+import { INSTANT_BADGE } from '@/lib/deferred';
 import FavoriteButton from './FavoriteButton';
 import ShareButton from './ShareButton';
 import { PriceWatchButton, StockWatchList } from './WatchButtons';
@@ -134,6 +134,7 @@ export default function BrandView({
   const manual = product.delivery === 'MANUAL';
   // «⏱ يُسلَّم خلال ساعة»: لا مورّد رصيده يكفي الآن (التسليم المؤجَّل)
   const deferred = product.deferredDelivery === true;
+  const deferredBadge = useDeferredBadge();
   // the brand's guide lives on its products; the selected one, else the first that has one
   const guide = guideOf(product.metadata) ?? brand.products.map((p) => guideOf(p.metadata)).find(Boolean) ?? null;
   // سعر الجملة لجلسة مندوب فقط (فارغ لغيره): المندوب يدفع سعر الجملة، والمعروض يطابق ما يُحسب في عرض السعر
@@ -282,7 +283,7 @@ export default function BrandView({
             <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-bold text-teal">
               <span className="inline-flex items-center gap-1">
                 {deferred ? <ClockIcon size={13} /> : <BoltIcon size={13} />}{' '}
-                {manual ? t('يُجهَّز بعد تأكيد الدفع') : deferred ? t(DEFERRED_BADGE) : t(INSTANT_BADGE)}
+                {manual ? t('يُجهَّز بعد تأكيد الدفع') : deferred ? deferredBadge(product.deferredMinutes) : t(INSTANT_BADGE)}
               </span>
               {eta && (
                 <span className="inline-flex items-center gap-1 text-muted">
@@ -491,7 +492,7 @@ export default function BrandView({
                     {out && <span className="text-[11px] font-bold text-bad">{t('غير متوفّر')}</span>}
                     {!out && p.deferredDelivery && (
                       <span className="inline-flex items-center gap-1 text-[11px] font-bold text-muted">
-                        <ClockIcon size={11} /> {t(DEFERRED_BADGE)}
+                        <ClockIcon size={11} /> {deferredBadge(p.deferredMinutes)}
                       </span>
                     )}
                     {on && (
@@ -506,7 +507,7 @@ export default function BrandView({
             {/* اختار منتجًا مؤجَّلًا: يعرف قبل الإضافة متى يصله وما يحدث إن تأخّر */}
             {deferred && !unavailable && (
               <div className="mt-3">
-                <DeferredNotice />
+                <DeferredNotice minutes={product.deferredMinutes} />
               </div>
             )}
             <StockWatchList products={brand.products} labelOf={(p) => denominationLabel(p, brand)} />
@@ -560,7 +561,7 @@ export default function BrandView({
             {/* أضاف منتجًا مؤجَّلًا: التنبيه نفسه قرب زر الشراء (على الهاتف يكون الشريط في أسفل الشاشة) */}
             {added && deferred && (
               <div className="mt-4" aria-live="polite">
-                <DeferredNotice />
+                <DeferredNotice minutes={product.deferredMinutes} />
               </div>
             )}
 

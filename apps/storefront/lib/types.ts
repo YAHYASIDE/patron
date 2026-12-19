@@ -101,6 +101,8 @@ export type Product = {
   inStock?: boolean;
   /** «⏱ يُسلَّم خلال ساعة»: لا مورّد رصيده يكفي الآن، يُجهَّز بعد الدفع (محفظة أو تحويل فقط). */
   deferredDelivery?: boolean;
+  /** مهلة «يُسلَّم خلال …» بالدقائق كما ضبطها المالك (مع المؤجَّل وحده). */
+  deferredMinutes?: number;
 };
 
 export type TokenPair = { accessToken: string; refreshToken: string; expiresIn: number };
