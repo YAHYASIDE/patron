@@ -543,9 +543,13 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
     return n;
   }
 
-  /** منتجات مشغّلين لم يعودوا في قائمة Reloadly: تتوقف بعلامة airtimeGone (ما أخفاه المالك يبقى كما هو). */
+  /**
+   * منتجات مشغّلين لم يعودوا في قائمة Reloadly: تتوقف بعلامة airtimeGone (ما أخفاه المالك يبقى كما هو).
+   * رقم المشغّل يُقارن نصًّا، بلا تحويل إلى int: Postgres قد يقيّم الشرط على روابط Reloadly في أقسام أخرى
+   * قبل شرط القسم، ورموز بطاقات الهدايا (`gc:<productId>:<القيمة>`) تُفشل التحويل فتسقط المزامنة كلها.
+   */
   private async markVanished(providerId: string, seen: Set<number>) {
-    const ids = [...seen];
+    const ids = [...seen].map(String);
     return this.prisma.$executeRaw`
       UPDATE products p SET "isActive" = false,
         metadata = COALESCE(p.metadata, '{}'::jsonb) || jsonb_build_object('airtimeGone', jsonb_build_object('reason', 'operator_gone', 'at', now())),
@@ -554,7 +558,7 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
       WHERE pp."productId" = p.id AND pp."providerId" = ${providerId}::uuid AND c.id = p."categoryId" AND c.slug = ${AIRTIME_CATEGORY.slug}
         AND p."deletedAt" IS NULL AND NOT (COALESCE(p.metadata, '{}'::jsonb) ? 'airtimeGone')
         AND (p."isActive" = true OR COALESCE(p.metadata, '{}'::jsonb) ?| ${STOP_SQL})
-        AND split_part(pp."providerSku", ':', 1)::int <> ALL(${ids}::int[])`;
+        AND pp."providerSku" ~ '^[0-9]+:' AND split_part(pp."providerSku", ':', 1) <> ALL(${ids}::text[])`;
   }
 
   /**
