@@ -31,16 +31,37 @@ export function secretsOf(inputs: Array<{ value: string; isSensitive: boolean }>
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * حقول لا تُمحى أبدًا، في أي عمق: المعرّفات التي يُسأل بها المورّد ويُحسم بها الطلب (المرجع، مفتاح عدم التكرار
- * ولاحقة وقت الإرسال الأول ~t فيه، رقم العملية)، والنتائج المسلَّمة (الأكواد، وتُشفَّر عند الحفظ)، ورموز الحالة
- * التي يقرؤها المنطق. رمز PIN من 3 أرقام قد يقع صدفةً داخل رقم طلب أو وقت أو مفتاح ست عشري أو كود: محوه هناك
- * كان يُتلف المرجع (FazerCards: إرسال ثانٍ بمفتاح آخر) أو الكود نفسه، و'LIVE' كانت تُتلف DELIVERED.
+ * ما لا يُمحى يُحدَّد بمساره لا باسمه (المحو بالاسم في أي عمق كان يُبقي title وreference في أجسام الأخطاء):
+ * - المستوى الأعلى للنتيجة: providerRef وstatus وerrorCode وretryable (يقرؤها المنطق؛ errorCode بعد safeToken)؛
+ * - results[*].value حين يكون النوع كودًا أو تسلسليًا (الأكواد، وتُشفَّر عند الحفظ): رمز PIN قد يقع صدفةً داخل
+ *   كود فيتلفه المحو. الإيصال والرسالة نص حر يُمحى؛
+ * - المستوى الأعلى لـ raw: المعرّفات التي يُقرأ منها المرجع (refOf) أو يُسأل بها المورّد، ومنها المفتاح ولاحقة
+ *   وقت الإرسال الأول ~t (محوها كان يُرسل الطلب بمفتاح آخر عند FazerCards: شراء ثانٍ).
+ * كل ما عدا ذلك من نصوص يُمحى، في أي عمق.
  */
-const KEEP_KEYS = new Set([
-  'providerRef', 'results', 'status', 'errorCode', 'retryable',
-  'order_id', 'orderId', 'txn_id', 'txnId', 'transactionId', 'transaction_id', 'reference', 'ref', 'id',
-  'idempotencyKey', 'idempotency_key', 'customIdentifier', 'custom_identifier', 'key', 'title', 'kind',
+const KEEP_TOP = new Set(['providerRef', 'status', 'errorCode', 'retryable']);
+const CODE_RESULT_TYPES = new Set(['code', 'serial', 'pin']);
+const KEEP_RAW_TOP = new Set([
+  'order_id', 'txn_id', 'transactionId', 'transaction_id', 'idempotencyKey', 'idempotency_key', 'customIdentifier', 'custom_identifier',
 ]);
+
+/** رمز من المورّد (errorCode، raw.status) يُقبل كما هو فقط إن كان رمزًا لا نصًا حرًا. */
+const TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/;
+export function safeToken(v: unknown, fallback: string): string {
+  return typeof v === 'string' && TOKEN.test(v) ? v : fallback;
+}
+
+/** errorCode وraw.status بعد فحص الرمز (supplier_error / unknown إن كانا نصًا حرًا). لا يغيّر الأصل. */
+function withSafeCodes<T>(value: T): T {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const o = value as Record<string, unknown>;
+  const raw = o.raw && typeof o.raw === 'object' && !Array.isArray(o.raw) ? (o.raw as Record<string, unknown>) : null;
+  return {
+    ...o,
+    ...(typeof o.errorCode === 'string' && { errorCode: safeToken(o.errorCode, 'supplier_error') }),
+    ...(raw && typeof raw.status === 'string' && { raw: { ...raw, status: safeToken(raw.status, 'unknown') } }),
+  } as T;
+}
 
 /** حقول raw التي يقرؤها المنطق (المرجع، الحالة، السعر، الإشارات)، وحدها تبقى حين لا يُحفظ نص المورّد الحر. */
 const LOGIC_RAW_KEYS = [
@@ -53,12 +74,17 @@ const LOGIC_RAW_KEYS = [
  * تبقى المعرّفات والنتائج ورموز الحالة وحقول المنطق (LOGIC_RAW_KEYS)، ويصير errorMessage نصًا ثابتًا برمزه.
  */
 export function withoutSupplierText<T extends { status: string; raw?: unknown; errorCode?: string; errorMessage?: string }>(outcome: T): T {
-  const raw = outcome.raw && typeof outcome.raw === 'object' && !Array.isArray(outcome.raw) ? (outcome.raw as Record<string, unknown>) : null;
-  const kept = raw ? Object.fromEntries(LOGIC_RAW_KEYS.filter((k) => raw[k] !== undefined).map((k) => [k, raw[k]])) : outcome.raw;
+  const safe = withSafeCodes(outcome);
+  const raw = safe.raw && typeof safe.raw === 'object' && !Array.isArray(safe.raw) ? (safe.raw as Record<string, unknown>) : null;
+  const kept = raw
+    ? Object.fromEntries(LOGIC_RAW_KEYS.filter((k) => raw[k] !== undefined)
+      .map((k) => [k, k === 'kind' && typeof raw[k] === 'string' ? safeToken(raw[k], 'unknown') : raw[k]]))
+    : safe.raw;
   return {
-    ...outcome,
+    ...safe,
     raw: kept,
-    ...(outcome.errorMessage !== undefined && { errorMessage: `نص المورّد محجوب: بيانات الدخول مُحيت (${outcome.errorCode ?? 'error'})` }),
+    // الرمز وحده بعد فحصه، لا نص المورّد
+    ...(safe.errorMessage !== undefined && { errorMessage: `نص المورّد محجوب: بيانات الدخول مُحيت (${safe.errorCode ?? 'error'})` }),
   };
 }
 
@@ -68,9 +94,8 @@ function forms(secret: string): string[] {
 }
 
 /**
- * يمحو كل ظهور للقيم السرية (بلا اعتبار لحالة الأحرف، وبصيغها المرمّزة) في النصوص الحرة داخل قيمة (كائن،
- * مصفوفة، نص): errorMessage، وnote وmessage وerror وbody في raw، ونص الاستثناء. لا يلمس حقول KEEP_KEYS.
- * لا يغيّر الأصل.
+ * يمحو كل ظهور للقيم السرية (بلا اعتبار لحالة الأحرف، وبصيغها المرمّزة) في كل نص داخل نتيجة المورّد، إلا
+ * المسارات المحمية أعلاه، ويقصر errorCode وraw.status على رموز (safeToken). لا يغيّر الأصل.
  */
 export function scrubSecrets<T>(value: T, secrets: string[]): T {
   const all = [...new Set(secrets.flatMap(forms))].filter((v) => v.length >= 3);
@@ -79,10 +104,24 @@ export function scrubSecrets<T>(value: T, secrets: string[]): T {
   const walk = (v: unknown): unknown => {
     if (typeof v === 'string') return v.replace(re, '***');
     if (Array.isArray(v)) return v.map(walk);
-    if (v && typeof v === 'object') {
-      return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, KEEP_KEYS.has(k) ? x : walk(x)]));
-    }
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, walk(x)]));
     return v;
   };
-  return walk(value) as T;
+  const result = (r: unknown) => {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return walk(r);
+    // النوع يبقى كما هو (به يُعرض ويُحفظ)، والقيمة تُمحى إلا إن كانت كودًا أو تسلسليًا
+    const { value: v, resultType, ...rest } = r as Record<string, unknown>;
+    const keep = CODE_RESULT_TYPES.has(String(resultType));
+    return { ...(walk(rest) as object), resultType, ...(v !== undefined && { value: keep ? v : walk(v) }) };
+  };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return walk(value) as T;
+  const out = Object.fromEntries(Object.entries(withSafeCodes(value) as Record<string, unknown>).map(([k, x]) => {
+    if (KEEP_TOP.has(k)) return [k, x];
+    if (k === 'results' && Array.isArray(x)) return [k, x.map(result)];
+    if (k === 'raw' && x && typeof x === 'object' && !Array.isArray(x)) {
+      return [k, Object.fromEntries(Object.entries(x as Record<string, unknown>).map(([rk, rx]) => [rk, KEEP_RAW_TOP.has(rk) ? rx : walk(rx)]))];
+    }
+    return [k, walk(x)];
+  }));
+  return out as T;
 }

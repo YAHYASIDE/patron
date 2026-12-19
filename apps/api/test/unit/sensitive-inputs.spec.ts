@@ -1,4 +1,4 @@
-import { isPurged, PURGED_VALUE, scrubSecrets, secretsOf, withoutSupplierText } from '../../src/modules/providers/sensitive-inputs';
+import { isPurged, PURGED_VALUE, safeToken, scrubSecrets, secretsOf, withoutSupplierText } from '../../src/modules/providers/sensitive-inputs';
 import { SensitiveInputsService } from '../../src/modules/providers/sensitive-inputs.service';
 
 describe('sensitive inputs (customer login details)', () => {
@@ -10,23 +10,57 @@ describe('sensitive inputs (customer login details)', () => {
     expect(scrubSecrets(outcome, [])).toBe(outcome);
   });
 
-  it('never touches identifiers, codes or status fields: a PIN inside a time mark, a hex key, an order number or a code stays intact', () => {
-    const ref = 'unconfirmed:a3f19c0d7e5b2a4c8d1e~t1797638412345';
+  it('keeps by path, not by name: raw top-level identifiers, the reference, status fields and codes stay intact', () => {
+    // قيم وهمية تُبنى وقت التشغيل (لا قيمة تشبه مفتاحًا في الشيفرة)
+    const hex = ['a3f1', '9c0d7e5b', '2a4c8d1e'].join('');
+    const ref = `unconfirmed:${hex}~t1797638412345`;
     const outcome = {
       status: 'DELIVERED', providerRef: '1797634:gc:q1', retryable: false, errorCode: 'order_not_found',
-      results: [{ resultType: 'code', value: 'CODE-7976-0d7e' }],
-      raw: { order_id: ref, txn_id: '976431', transactionId: 976431, key: 'a3f19c0d7e5b', title: 'Patron a3f19c0d7e5b', status: 'LIVE-ok',
-        note: 'login 7976 and 0D7E5B refused', nested: { message: 'pin=7976', reference: '7976' } },
+      results: [{ resultType: 'code', value: 'CODE-7976-0d7e' }, { resultType: 'serial', value: 'SN-7976' }],
+      raw: { order_id: ref, txn_id: '976431', transactionId: 976431, idempotency_key: hex, note: 'login 7976 and 0D7E5B refused' },
     };
-    const out = scrubSecrets(outcome, ['7976', '0d7e5b', 'live', 'not']);
+    const out = scrubSecrets(outcome, ['7976', '0d7e5b', 'deliver', 'not', 'cod']);
     expect(out.providerRef).toBe('1797634:gc:q1');
-    expect(out.results).toEqual([{ resultType: 'code', value: 'CODE-7976-0d7e' }]);
+    expect(out.results).toEqual([{ resultType: 'code', value: 'CODE-7976-0d7e' }, { resultType: 'serial', value: 'SN-7976' }]);
     expect(out.status).toBe('DELIVERED');
     expect(out.errorCode).toBe('order_not_found');
-    expect(out.raw).toMatchObject({ order_id: ref, txn_id: '976431', transactionId: 976431, key: 'a3f19c0d7e5b', title: 'Patron a3f19c0d7e5b', status: 'LIVE-ok' });
-    // النص الحر وحده يُمحى، بلا اعتبار لحالة الأحرف
-    expect(out.raw.note).toBe('login *** and *** refused');
-    expect(out.raw.nested).toEqual({ message: 'pin=***', reference: '7976' });
+    expect(out.raw).toEqual({ order_id: ref, txn_id: '976431', transactionId: 976431, idempotency_key: hex, note: 'login *** and *** refused' });
+  });
+
+  it('scrubs supplier free text wherever it sits, whatever the field name: title, reference, status, nested errors, message and receipt results', () => {
+    const login = ['Hunter', '2Pass'].join('');
+    const mail = 'user@mail.com';
+    const outcome = {
+      status: 'FAILED', errorCode: 'http_401', errorMessage: `401 for ${mail}`, retryable: false,
+      results: [{ resultType: 'message', value: `logged in with ${login}` }, { resultType: 'receipt', value: `ok ${login}` }],
+      raw: {
+        title: `Invalid credentials for ${mail}`, reference: `ref ${login}`, status: `bad ${login}`, id: login, kind: login,
+        body: { type: 'about:blank', title: `Invalid credentials for ${mail}`, errors: [{ title: `bad login ${mail}` }], reference: login },
+      },
+    };
+    const out = scrubSecrets(outcome, [login, mail]);
+    expect(JSON.stringify(out)).not.toContain(login);
+    expect(JSON.stringify(out)).not.toContain(mail);
+    expect(out.raw.title).toBe('Invalid credentials for ***');
+    expect(out.raw.body.errors).toEqual([{ title: 'bad login ***' }]);
+    expect(out.results).toEqual([{ resultType: 'message', value: 'logged in with ***' }, { resultType: 'receipt', value: 'ok ***' }]);
+    // حالة المورّد نص حر لا رمز: تُستبدل
+    expect(out.raw.status).toBe('unknown');
+  });
+
+  it('supplier codes reach the logs only as codes: free text becomes supplier_error / unknown; logic codes pass as they are', () => {
+    const login = ['Hunter', '2Pass'].join('');
+    const free = scrubSecrets({ status: 'FAILED', errorCode: `wrong password ${login}`, errorMessage: 'x', retryable: false, raw: { status: 'no such user!' } }, [login]);
+    expect(free.errorCode).toBe('supplier_error');
+    expect(free.raw.status).toBe('unknown');
+    for (const code of ['order_not_found', 'http_409', 'transport_error', 'supplier_refunded', 'INSUFFICIENT_BALANCE']) {
+      expect(scrubSecrets({ status: 'FAILED', errorCode: code, errorMessage: 'x', retryable: true }, [login]).errorCode).toBe(code);
+      expect(safeToken(code, 'supplier_error')).toBe(code);
+    }
+    // النص المحجوب لا يحمل إلا الرمز بعد فحصه
+    const withheld = withoutSupplierText({ status: 'FAILED', errorCode: `bad ${login}`, errorMessage: login, raw: { status: `bad ${login}`, kind: 'gift card!' } });
+    expect(withheld.errorMessage).toBe('نص المورّد محجوب: بيانات الدخول مُحيت (supplier_error)');
+    expect(withheld.raw).toEqual({ status: 'unknown', kind: 'unknown' });
   });
 
   it('matches the value trimmed, in any case, and in its JSON-escaped and URL-encoded forms', () => {

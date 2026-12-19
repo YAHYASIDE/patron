@@ -20,3 +20,7 @@ c7aba28e893db4b430d5dc05b4fb70a2360d7e64:apps/api/test/e2e/money-flows.e2e-spec.
 
 # مفتاح وهمي في اختبار DTO لـ Bulk Epin (ليس سرًّا)، استُبدل لاحقًا بـ x.repeat(16)
 60074811356fdebd775244fcab815aa898663b39:apps/api/test/unit/provider-setup.dto.spec.ts:generic-api-key:33
+
+# قيمة ست عشرية وهمية في اختبار المحو (مفتاح طلب مورّد مصطنع، لا سر). الاختبار صار يبنيها وقت التشغيل؛ هذا يثبّت الإيداع القديم فقط.
+d7fbec9a81dfc775480c60028086833f566db21f:apps/api/test/unit/sensitive-inputs.spec.ts:generic-api-key:18
+d7fbec9a81dfc775480c60028086833f566db21f:apps/api/test/unit/sensitive-inputs.spec.ts:generic-api-key:26

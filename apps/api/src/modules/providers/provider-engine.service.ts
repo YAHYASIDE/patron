@@ -16,7 +16,7 @@ import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
 import { PIN_REF_PREFIX } from './adapters/reloadly.adapter';
 import { SensitiveInputsService } from './sensitive-inputs.service';
-import { isPurged, scrubSecrets, secretsOf, withoutSupplierText } from './sensitive-inputs';
+import { isPurged, safeToken, scrubSecrets, secretsOf, withoutSupplierText } from './sensitive-inputs';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import {
   CLOSED_STAFF_DELIVERED_CODE, OpenSupplierOrder, RELEASED_CODE, RELEASE_UNPINNED_CODE, findOpenSupplierOrder, findReleasedOrder, isUnconfirmed, refOf, resolveUnresolvedNotice,
@@ -755,10 +755,18 @@ export class ProviderEngine {
             maxUnitCost: cap.maxUnitCost,
             ...(cap.saleCeiling !== undefined && { saleCeiling: cap.saleCeiling }),
           };
-          const result = await adapter.fulfil(request, creds);
+          // استثناء المحوّل يُلتقط هنا لا في withSpan: رسالته قد تحمل نص المورّد، فلا تصل إلى التتبّع
+          // (recordException). النتيجة نفسها كما كانت: «غير مؤكد» بالمفتاح، وتُنظَّف بعد ذلك
+          let result: FulfilOutcome;
+          try {
+            result = await adapter.fulfil(request, creds);
+          } catch (err) {
+            span.setAttribute('patron.outcome', 'ADAPTER_EXCEPTION');
+            return unconfirmed(idempotencyKey, `adapter_exception: ${(err as Error).message}`);
+          }
           span.setAttribute('patron.outcome', result.status);
           if (result.status === 'FAILED') {
-            span.setAttribute('patron.error_code', result.errorCode);
+            span.setAttribute('patron.error_code', safeToken(result.errorCode, 'supplier_error'));
             span.setAttribute('patron.retryable', result.retryable);
           }
           return result;
@@ -1024,7 +1032,17 @@ export class ProviderEngine {
    * بيانات البند (أو withhold، كالمراقبة) فلا يُعرف ما يُمحى، فلا يُحفظ نص المورّد الحر أصلًا (withoutSupplierText).
    */
   private cleanerFor(inputs: Array<{ value: string; isSensitive: boolean }>, withhold = false): OutcomeCleaner {
-    const purged = withhold || inputs.some((i) => i.isSensitive && isPurged(i.value));
+    // قيمة حساسة تعذّر فكّها لا يُعرف ما يُمحى بها: تُعامل كالممحوّة، فيُحجب نص المورّد
+    const undecryptable = inputs.some((i) => {
+      if (!i.isSensitive || isPurged(i.value)) return false;
+      try {
+        this.crypto.decrypt(i.value);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    const purged = withhold || undecryptable || inputs.some((i) => i.isSensitive && isPurged(i.value));
     const secrets = this.secretsFor({ inputs });
     return (outcome) => {
       const scrubbed = scrubSecrets(outcome, secrets);

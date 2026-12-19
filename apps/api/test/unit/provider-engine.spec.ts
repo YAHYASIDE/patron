@@ -1036,6 +1036,45 @@ describe('ProviderEngine', () => {
         expect(row.errorMessage).toBe('نص المورّد محجوب: بيانات الدخول مُحيت (supplier_failed)');
       });
 
+      it('a login value that cannot be decrypted is treated as purged: the supplier free text is withheld', async () => {
+        crypto.decrypt = (v: string) => {
+          const m = /^enc\((.*)\)$/.exec(v);
+          if (!m) throw new Error('bad ciphertext');
+          return m[1];
+        };
+        prisma.orderItem.findUniqueOrThrow.mockResolvedValue({ ...withLogin('ord-1'), inputs: [{ fieldKey: 'password', value: 'garbled', isSensitive: true }] });
+        primary.checkStatus.mockResolvedValue({ ...leaky, raw: { order_id: 'ord-1', error: 'login garbled-ish refused' } });
+        await engine.pollItem('item-1');
+        const row = prisma.providerCall.create.mock.calls[0][0].data;
+        expect(row.responseBody).toEqual({ order_id: 'ord-1' });
+        expect(row.errorMessage).toBe('نص المورّد محجوب: بيانات الدخول مُحيت (supplier_failed)');
+      });
+
+      it('an adapter exception never reaches tracing: caught inside the span, the order stays unconfirmed as before, its text scrubbed', async () => {
+        const spans: Array<{ setAttribute: jest.Mock; recordException: jest.Mock; setStatus: jest.Mock }> = [];
+        const spanResults: Array<Promise<unknown>> = [];
+        tracing.withSpan = (_n: string, _a: unknown, fn: (span: any) => Promise<unknown>) => {
+          const span = { setAttribute: jest.fn(), recordException: jest.fn(), setStatus: jest.fn() };
+          spans.push(span);
+          const p = fn(span);
+          spanResults.push(p);
+          return p;
+        };
+        prisma.orderItem.findUniqueOrThrow.mockResolvedValue({ ...withLogin('ord-1'), status: 'PENDING' });
+        prisma.providerCall.findFirst.mockResolvedValue(null);
+        primary.fulfil.mockRejectedValue(new Error(`socket closed after ${SECRET}`));
+
+        const result = await engine.fulfilItem('item-1');
+
+        expect(result.status).toBe('PROCESSING');
+        expect(secondary.fulfil).not.toHaveBeenCalled();
+        // الـspan نجح (فلا يسجّل TracingService الاستثناء ولا رسالته)
+        await expect(spanResults[0]).resolves.toMatchObject({ status: 'PENDING' });
+        expect(JSON.stringify(spans[0].setAttribute.mock.calls)).not.toContain(SECRET);
+        expect(stored()).not.toContain(SECRET);
+        expect(JSON.stringify(prisma.providerCall.updateMany.mock.calls)).not.toContain(SECRET);
+      });
+
       it('replay by re-sending (submit) scrubs the supplier text', async () => {
         primary.fulfil.mockResolvedValue(leaky);
         prisma.orderItem.findUniqueOrThrow.mockResolvedValue(withLogin('unconfirmed:K1'));
