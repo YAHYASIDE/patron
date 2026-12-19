@@ -424,6 +424,29 @@ second purchase. Test offer 999 proves the token without real stock.
     GamesDrop links only).
   - Migrations `20261219100000_supplier_offers`, `20261219100001_products_name_trgm_concurrently` (GIN
     trigram on products nameAr+nameEn).
+- **Supplier balance is a sale condition, always** (owner, 19 Dec 2026): `providers/supplier-balance.ts`. The health
+  check (every ~2 min) writes a snapshot `provider.balance` + `balanceCurrency` + `balanceAt` (migration
+  `20261219300000_provider_balance_snapshot`). A link counts only if its supplier's known USD balance (≤ 30 min old)
+  covers `providerCost × quantity`; unknown/stale/non-USD = insufficient for bulkepin/fazercards/reloadly, but the
+  previous behaviour (counts) for gamesdrop/foxreload; a known short balance blocks everyone. Used by
+  `catalog/availability.ts` (AUTO_PROVIDER routes → «غير متوفّر»; no live call per page view), by
+  `SupplyFeasibilityService` (no funded link → 400 `PRODUCT_UNAVAILABLE` «هذا المنتج غير متوفر حاليًا», reason
+  `supplier_balance`, before any live quote; only funded links are quoted) and by `ProviderEngine.fulfilItem` (skips an
+  unfunded candidate, `balance_short`, retryable, to the next funded supplier). The trial-mode live 50% rule is unchanged.
+- **Per-product margin** (owner, 19 Dec 2026): `metadata.marginPercent` (1–500; chosen over a column: it travels with
+  the product like `priceLocked`, is merged with jsonb, kept by `INTERNAL_METADATA_KEYS`, and needs no migration).
+  `PATCH /admin/catalog/products/:id/margin {marginPercent|null}` (catalog.write + catalog.pricing, audited
+  `catalog.product.margin`) reprices at once with `marginPrices` (USD + active fixed prices = cost × (1+m) after discount,
+  rounded up; not when locked → `reason: locked`; no cost → `no_cost`; null → back to default, no reprice). Admin
+  `components/MarginCard.tsx` on the product page. `followDecision` takes `marginPercent`: with an override it raises to
+  exactly that margin (also when the margin fell below it: reason `margin`), never lowers; without one the old rule.
+  Price watch (GamesDrop) and the top-ups nightly follow pass it; imports start at the default 10%.
+  Payment review (19 Dec 2026): `setMargin` locks the row (`SELECT … FOR UPDATE`) and computes inside the transaction
+  (fixed prices updated only if unchanged); cost base = max(costPrice, cheapest active funded link cap ÷ 1.03), flagged
+  `costStale`; `GET /admin/catalog/products/:id/margin?marginPercent=` previews (USD, MRU, `lowers`) and the card asks for
+  confirmation before a lower price. Feasibility runs the DB-only balance check for every line before the 7 s
+  live-quote race. The health check raises HIGH `provider.balance_stale:<id>` when a strict supplier with active links
+  has no balance read for 30 min (resolved once read again).
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another

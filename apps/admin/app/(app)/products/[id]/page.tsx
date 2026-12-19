@@ -8,6 +8,7 @@ import { useFetch } from '@/lib/hooks';
 import ProductForm, { type ProductInput } from '@/components/ProductForm';
 import CodeStock from '@/components/CodeStock';
 import PriceLock from '@/components/PriceLock';
+import MarginCard from '@/components/MarginCard';
 
 export default function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -112,11 +113,14 @@ export default function EditProductPage({ params }: { params: Promise<{ id: stri
 
       {product?.id && <PriceLock productId={product.id} metadata={(product as { metadata?: unknown }).metadata} />}
 
+      {product?.id && <MarginCard productId={product.id} metadata={(product as { metadata?: unknown }).metadata} onRepriced={() => list.reload()} />}
+
       {product?.id && <CodeStock productId={product.id} />}
 
       {product && (
         <ProductForm
-          key={product.id}
+          // إعادة التسعير بالهامش تغيّر السعر: النموذج يُعاد بالقيم الجديدة فلا يُحفظ السعر القديم فوقها
+          key={`${product.id}:${String((product as { sellPrice?: unknown }).sellPrice ?? '')}`}
           initial={{
             ...product,
             gameId: product.gameId ?? '',

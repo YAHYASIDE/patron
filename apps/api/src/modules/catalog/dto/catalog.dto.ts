@@ -155,6 +155,11 @@ export class AddCodesDto {
   @IsOptional() @IsDateString() expiresAt?: string;
 }
 
+/** هامش الربح لهذا المنتج (طلب المالك، 19 ديسمبر 2026): null = الهامش الافتراضي (10%) أو قاعدة المورّد المعتادة. */
+export class ProductMarginDto {
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(1) @Max(500) marginPercent!: number | null;
+}
+
 /** زر «تجميد سعر البيع» في صفحة المنتج. */
 export class PriceLockDto {
   @IsBoolean() locked!: boolean;

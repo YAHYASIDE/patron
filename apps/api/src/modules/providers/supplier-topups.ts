@@ -11,7 +11,7 @@
 import { createHash } from 'crypto';
 
 import { ceilTo, floorPrice, maxCost } from '../../bootstrap/supplier-pack';
-import { followDecision, hasMetaKey, lowestSellUsd, PRICE_EPS, priceLockOf, type FixedPrice, type FollowContext, type FollowDecision } from './price-follow';
+import { followDecision, hasMetaKey, lowestSellUsd, marginOf, PRICE_EPS, priceLockOf, type FixedPrice, type FollowContext, type FollowDecision } from './price-follow';
 import { regionAr, supplierBrand, supplierNames, type SupplierBrand } from '../../bootstrap/supplier-names';
 import { EXCLUDED } from './catalog-import';
 import { CONSENT_KEY, fieldsFit, synonymGroup, type SchemaField, type TopupField } from './adapters/topup-fields';
@@ -672,6 +672,8 @@ export function followPlan(p: FollowInput, read: ReadonlyMap<string, ReadOffer>,
     sellPrice: p.sellPrice, discountPercent: p.discountPercent, fixed: p.fixed, lastCost: p.costPrice,
     providerCost: Math.max(...ours.map((l) => l.providerCost)), locked: !!priceLockOf(p.metadata),
     lockedStop: hasMetaKey(p.metadata, 'lockedStop'), oldFreeze: false,
+    // هامش المالك لهذا المنتج (افتراضيًا 10%: سعر الإضافة الأول = التكلفة + 10%)
+    marginPercent: marginOf(p.metadata),
   }, cost, ctx);
   const limits = decision.action === 'raise' ? limitsUnder(decision.sellUsdAfter)
     : decision.action === 'stop' || decision.action === 'jump_stop' ? [] : limitsUnder(decision.sellUsdBefore);
