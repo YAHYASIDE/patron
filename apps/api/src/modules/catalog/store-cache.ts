@@ -10,7 +10,8 @@
  * - عدد المفاتيح ومجموع الصفوف محدودان (`maxEntries`، `maxWeight`). المفتاح الذي طُلب مرة ثانية «محمي»:
  *   يُطرد بعد كل المفاتيح التي طُلبت مرة واحدة، فلا تطرد مفاتيح غريبة متنوّعة صفحات المتجر الحقيقية.
  * - الحسابات غير المخزّنة محدودة التزامن (`maxLoads`) بطابور محدود (`maxWaiting`)، وما زاد يُرفض
- *   (StoreCacheBusyError) بدل أن يستنزف اتصالات المجمع.
+ *   (StoreCacheBusyError) بدل أن يستنزف اتصالات المجمع. صفحة محفوظة انتهت مدتها لا تُرفض بذلك: تُعطى نسختها
+ *   المنتهية (حتى `maxStaleMs` من عمرها) ويُجرَّب تحديثها لاحقًا.
  * - عرض السعر (quote) يعيد التسعير من قاعدة البيانات دائمًا، فلا يُحاسَب زبون بسعر مخزّن هنا.
  */
 export class StoreCacheBusyError extends Error {
@@ -30,10 +31,18 @@ export interface StoreCacheOptions<T> {
   maxLoads?: number;
   /** حسابات تنتظر دورها؛ ما زاد يُرفض فورًا. */
   maxWaiting?: number;
+  /**
+   * أقصى عمر لنسخة منتهية تُعطى بدل الجديدة حين يفشل تحديثها أو لا يجد دورًا (الطابور ممتلئ): مهاجم يملأ
+   * الطابور بمفاتيح أخرى لا يعطّل صفحات المتجر المحفوظة. 0 = لا نسخ منتهية.
+   */
+  maxStaleMs?: number;
+  /** بعد تحديث فاشل تبقى النسخة المنتهية هذه المدة، ثم يُجرَّب التحديث من جديد. */
+  staleRetryMs?: number;
   now?: () => number;
 }
 
-type Entry<T> = { value: Promise<T>; expiresAt: number; weight: number; hot: boolean };
+/** bornAt: لحظة اكتمال الحساب (غائب ما دام جاريًا). */
+type Entry<T> = { value: Promise<T>; expiresAt: number; weight: number; hot: boolean; bornAt?: number };
 
 export class StoreCache<T> {
   private entries = new Map<string, Entry<T>>();
@@ -46,6 +55,8 @@ export class StoreCache<T> {
   private readonly weigh: (value: T) => number;
   private readonly maxLoads: number;
   private readonly maxWaiting: number;
+  private readonly maxStaleMs: number;
+  private readonly staleRetryMs: number;
   private readonly now: () => number;
 
   constructor(o: StoreCacheOptions<T>) {
@@ -55,6 +66,8 @@ export class StoreCache<T> {
     this.weigh = o.weigh ?? (() => 0);
     this.maxLoads = o.maxLoads ?? Number.POSITIVE_INFINITY;
     this.maxWaiting = o.maxWaiting ?? Number.POSITIVE_INFINITY;
+    this.maxStaleMs = o.maxStaleMs ?? 0;
+    this.staleRetryMs = o.staleRetryMs ?? 5_000;
     this.now = o.now ?? Date.now;
   }
 
@@ -68,21 +81,37 @@ export class StoreCache<T> {
       return hit.value;
     }
     if (hit) this.drop(key);
+    // نسخة منتهية حديثة بما يكفي: تُعطى إن فشل تحديثها أو لم يجد دورًا، ولا تُحذف
+    const stale = hit?.bornAt !== undefined && this.now() - hit.bornAt <= this.maxStaleMs ? hit : undefined;
 
     // الحساب الجاري يُشارَك: لا ينتهي قبل أن يكتمل (Infinity)، ثم تبدأ مدته من لحظة اكتماله.
     // مفتاح انتهت مدته طُلب مرة أخرى، فيبقى محميًا
-    const entry: Entry<T> = { value: this.gated(load), expiresAt: Number.POSITIVE_INFINITY, weight: 0, hot: !!hit };
+    const refresh = this.gated(load);
+    const entry: Entry<T> = {
+      value: stale ? refresh.catch(() => stale.value) : refresh,
+      expiresAt: Number.POSITIVE_INFINITY,
+      weight: 0,
+      hot: !!hit,
+    };
     this.entries.set(key, entry);
-    entry.value.then(
+    refresh.then(
       (value) => {
         if (this.entries.get(key) !== entry) return;
-        entry.expiresAt = this.now() + this.ttlMs;
+        entry.bornAt = this.now();
+        entry.expiresAt = entry.bornAt + this.ttlMs;
         entry.weight = this.weigh(value);
         this.weight += entry.weight;
         this.evict(key);
       },
       () => {
-        if (this.entries.get(key) === entry) this.drop(key);
+        if (this.entries.get(key) !== entry) return;
+        this.drop(key);
+        if (!stale) return;
+        // تبقى النسخة المنتهية قليلًا ثم يُجرَّب تحديثها؛ عمرها (bornAt) لا يتجدد، فلا تبقى أكثر من maxStaleMs
+        stale.expiresAt = this.now() + this.staleRetryMs;
+        this.entries.set(key, stale);
+        this.weight += stale.weight;
+        this.evict(key);
       },
     );
     this.evict(key);

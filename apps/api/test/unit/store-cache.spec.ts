@@ -124,6 +124,57 @@ describe('StoreCache', () => {
     expect(cache.loading).toBe(0);
   });
 
+  describe('stale-on-busy (a full queue must not take the shop down)', () => {
+    /** طابور ممتلئ بحسابات معلّقة لمفاتيح أخرى (ما يفعله مهاجم ينوّع المفاتيح). */
+    const fill = (cache: StoreCache<string>, n: number) => {
+      const gates = Array.from({ length: n }, () => deferred<string>());
+      gates.forEach((g, i) => void cache.get(`junk-${i}`, () => g.promise).catch(() => undefined));
+      return gates;
+    };
+
+    it('serves the expired page instead of 503 when its refresh finds no slot, keeps it, and refreshes later', async () => {
+      const cache = make<string>({ maxEntries: 100, maxLoads: 1, maxWaiting: 1, maxStaleMs: 600_000, staleRetryMs: 5_000 });
+      await cache.get('MRU-1', () => Promise.resolve('v1'));
+      now += 31_000;
+      const gates = fill(cache, 2); // حساب جارٍ + واحد في الطابور
+      await flush();
+      const refresh = jest.fn().mockResolvedValue('v2');
+      expect(await cache.get('MRU-1', refresh)).toBe('v1');
+      await flush();
+      expect(refresh).not.toHaveBeenCalled();
+      expect(cache.has('MRU-1')).toBe(true);
+      // خلال مهلة إعادة التجربة يُعطى المنتهي دون محاولة جديدة
+      now += 4_000;
+      expect(await cache.get('MRU-1', refresh)).toBe('v1');
+      expect(refresh).not.toHaveBeenCalled();
+      // بعدها، والطابور فرغ: يُحدَّث
+      gates.forEach((g) => g.resolve('junk'));
+      await flush();
+      now += 2_000;
+      expect(await cache.get('MRU-1', refresh)).toBe('v2');
+      expect(refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it('serves the expired page when its refresh fails (pool timeout) too', async () => {
+      const cache = make<string>({ maxStaleMs: 600_000 });
+      await cache.get('k', () => Promise.resolve('v1'));
+      now += 31_000;
+      expect(await cache.get('k', () => Promise.reject(new Error('P2024')))).toBe('v1');
+      expect(cache.has('k')).toBe(true);
+    });
+
+    it('without an expired copy (or one older than the limit) a full queue still answers busy', async () => {
+      const cache = make<string>({ maxEntries: 100, maxLoads: 1, maxWaiting: 1, maxStaleMs: 600_000, staleRetryMs: 5_000 });
+      await cache.get('old', () => Promise.resolve('v1'));
+      now += 600_001;
+      fill(cache, 2);
+      await flush();
+      await expect(cache.get('new', () => Promise.resolve('x'))).rejects.toBeInstanceOf(StoreCacheBusyError);
+      await expect(cache.get('old', () => Promise.resolve('x'))).rejects.toBeInstanceOf(StoreCacheBusyError);
+      expect(cache.has('old')).toBe(false);
+    });
+  });
+
   it('a failing load frees its slot for the next one', async () => {
     const cache = make<string>({ maxLoads: 1 });
     const first = cache.get('a', () => Promise.reject(new Error('P2024')));

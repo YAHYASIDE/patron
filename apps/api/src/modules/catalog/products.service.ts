@@ -68,6 +68,10 @@ export const STORE_CACHE_ROWS = 20_000;
 /** صفحات تُحسب في آن واحد (من 5 اتصالات في الإنتاج)، وأخرى تنتظر دورها؛ ما زاد يُرد بـ 503. */
 export const STORE_CACHE_LOADS = 2;
 export const STORE_CACHE_WAITING = 32;
+/** صفحة انتهت مدتها ولم يجد تحديثها دورًا تُعطى كما هي حتى هذا العمر (عشر دقائق) بدل 503. */
+export const STORE_CACHE_STALE_MS = 10 * 60_000;
+/** ثوانٍ يطلب رد 503 من المتجر أن ينتظرها قبل الإعادة (Retry-After). */
+export const STORE_BUSY_RETRY_AFTER_S = 5;
 
 /** ينسخ الحقول المذكورة وحدها (قائمة سماح)، فلا يصل حقل جديد في الجدول إلى الزبون إلا بإضافته عمدًا. */
 function pickFields<T extends object, K extends string>(row: T, fields: readonly K[]): Pick<T, Extract<K, keyof T>> {
@@ -246,6 +250,7 @@ export class ProductsService {
     weigh: (page) => page.data.length,
     maxLoads: STORE_CACHE_LOADS,
     maxWaiting: STORE_CACHE_WAITING,
+    maxStaleMs: STORE_CACHE_STALE_MS,
   });
 
   /**
