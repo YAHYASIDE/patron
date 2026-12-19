@@ -6,6 +6,11 @@ import { dateTime, num } from '@/lib/format';
 import { money, suppliers, type MatchApplyResult, type MatchList } from '@/lib/suppliers';
 import { errText } from '@/components/suppliers/SupplierTools';
 
+/** يُحدَّد مسبقًا ما كان توفيره 2% فأكثر فقط؛ الباقي يختاره المالك بنفسه. */
+const PRESELECT_SAVING = 2;
+/** أقصى عدد في طلب ربط واحد (حدّ الخادم)؛ الأكثر يُرسل على دفعات. */
+const BATCH = 200;
+
 /**
  * «منتجات أرخص عند هذا المورّد» (Bulk Epin وFazerCards): منتجات نبيعها عبر GamesDrop أو Reloadly ولها عرض
  * مطابق أرخص هنا، من آخر ملف لتصدير أسعار الشراء. المالك يراجع القائمة ويربط المحدد بضغطة واحدة؛ الخادم
@@ -15,8 +20,9 @@ export function MatchSuggestions({ providerId, supplier, active }: { providerId:
   const [data, setData] = useState<MatchList | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  /** المنتجات غير المحددة (الكل محدد افتراضيًا). */
-  const [off, setOff] = useState<Set<string>>(new Set());
+  /** المنتجات المحددة (افتراضيًا: توفير 2% فأكثر). */
+  const [on, setOn] = useState<Set<string>>(new Set());
+  const [progress, setProgress] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
@@ -29,7 +35,7 @@ export function MatchSuggestions({ providerId, supplier, active }: { providerId:
     try {
       const list = await suppliers.matchSuggestions(providerId);
       setData(list);
-      setOff(new Set());
+      setOn(new Set(list.items.filter((i) => i.savingPercent >= PRESELECT_SAVING).map((i) => i.productId)));
       setNames((prev) => ({ ...prev, ...Object.fromEntries(list.items.map((i) => [i.productId, i.productName])) }));
     } catch (e) {
       setLoadError(errText(e));
@@ -43,10 +49,10 @@ export function MatchSuggestions({ providerId, supplier, active }: { providerId:
   }, [load]);
 
   const items = data?.items ?? [];
-  const chosen = items.filter((i) => !off.has(i.productId));
+  const chosen = items.filter((i) => on.has(i.productId));
 
   function toggle(id: string) {
-    setOff((prev) => {
+    setOn((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -57,15 +63,26 @@ export function MatchSuggestions({ providerId, supplier, active }: { providerId:
   async function apply() {
     setBusy(true);
     setApplyError(null);
+    const total: MatchApplyResult = { linked: 0, items: [], skipped: [] };
+    const pairs = chosen.map((i) => ({ productId: i.productId, providerSku: i.providerSku }));
     try {
-      const res = await suppliers.applyMatches(providerId, chosen.map((i) => ({ productId: i.productId, providerSku: i.providerSku })));
-      setResult(res);
+      for (let k = 0; k < pairs.length; k += BATCH) {
+        if (pairs.length > BATCH) setProgress(`الدفعة ${num(k / BATCH + 1)} من ${num(Math.ceil(pairs.length / BATCH))}…`);
+        const res = await suppliers.applyMatches(providerId, pairs.slice(k, k + BATCH));
+        total.linked += res.linked;
+        total.items.push(...res.items);
+        total.skipped.push(...res.skipped);
+      }
+      setResult(total);
       setConfirm(false);
       await load();
     } catch (e) {
+      // ما رُبط قبل الخطأ يبقى مربوطًا ويُعرض
+      if (total.linked || total.skipped.length) setResult(total);
       setApplyError(errText(e));
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -91,10 +108,13 @@ export function MatchSuggestions({ providerId, supplier, active }: { providerId:
       {items.length > 0 && (
         <>
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <button className={button} onClick={() => setOff(new Set())} disabled={busy}>حدّد الكل</button>
-            <button className={button} onClick={() => setOff(new Set(items.map((i) => i.productId)))} disabled={busy}>ألغِ تحديد الكل</button>
+            <button className={button} onClick={() => setOn(new Set(items.map((i) => i.productId)))} disabled={busy}>حدّد الكل</button>
+            <button className={button} onClick={() => setOn(new Set())} disabled={busy}>ألغِ تحديد الكل</button>
             <span className="text-muted">{`${num(chosen.length)} من ${num(items.length)} محدد`}</span>
           </div>
+          <p className="text-xs text-muted">
+            {`حدّدنا مسبقًا ما توفيره ${num(PRESELECT_SAVING)}% فأكثر فقط. راجع الباقي وحدّده بنفسك إن أردت.${chosen.length > BATCH ? ` سيُربط المحدد على دفعات من ${num(BATCH)}.` : ''}`}
+          </p>
           <ul className="flex max-h-[28rem] flex-col gap-2 overflow-y-auto">
             {items.map((i) => (
               <li key={i.productId}>
@@ -102,7 +122,7 @@ export function MatchSuggestions({ providerId, supplier, active }: { providerId:
                   <input
                     type="checkbox"
                     className="mt-1 size-5 flex-none accent-teal"
-                    checked={!off.has(i.productId)}
+                    checked={on.has(i.productId)}
                     onChange={() => toggle(i.productId)}
                     disabled={busy}
                   />
@@ -156,12 +176,15 @@ export function MatchSuggestions({ providerId, supplier, active }: { providerId:
         <ConfirmDialog
           title={`ربط ${num(chosen.length)} منتجًا بـ ${supplier}؟`}
           body={
-            <ul className="flex list-disc flex-col gap-1.5 ps-5">
-              <li>{`يُشترى من ${supplier} تلقائيًا حين يكون أرخص وقت الطلب، ولا يُدفع له أكثر مما ندفعه اليوم للمورّد الحالي.`}</li>
-              <li>أسعار البيع لا تتغيّر.</li>
-              <li>المورّد الحالي يبقى احتياطًا: إن رُفض الشراء هنا يُشترى منه كالمعتاد.</li>
-              <li>{`اشحن رصيدك عند ${supplier} حتى تمرّ المشتريات منه؛ بلا رصيد يُشترى من المورّد الحالي.`}</li>
-            </ul>
+            <>
+              {progress && <p role="status" className="mb-2 font-semibold text-teal">{progress}</p>}
+              <ul className="flex list-disc flex-col gap-1.5 ps-5">
+                <li>{`يُشترى من ${supplier} تلقائيًا حين يكون أرخص وقت الطلب، ولا يُدفع له أكثر مما ندفعه اليوم للمورّد الحالي.`}</li>
+                <li>أسعار البيع لا تتغيّر.</li>
+                <li>المورّد الحالي يبقى احتياطًا: إن رُفض الشراء هنا يُشترى منه كالمعتاد.</li>
+                <li>{`اشحن رصيدك عند ${supplier} حتى تمرّ المشتريات منه؛ بلا رصيد يُشترى من المورّد الحالي.`}</li>
+              </ul>
+            </>
           }
           confirmLabel="اربط الآن"
           busy={busy}
