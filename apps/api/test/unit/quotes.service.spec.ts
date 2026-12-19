@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, NotFoundException } from '@nes
 import { DeliveryMode, Prisma, QuoteStatus } from '@prisma/client';
 import { QuotesService } from '../../src/modules/orders/quotes.service';
 import { SupplyFeasibilityService } from '../../src/modules/providers/supply-feasibility.service';
+import { WholesaleService } from '../../src/modules/catalog/wholesale.service';
 
 const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
 
@@ -545,6 +546,91 @@ describe('QuotesService', () => {
         data: { status: QuoteStatus.EXPIRED },
       });
       expect(count).toBe(2);
+    });
+  });
+
+  describe('سعر الجملة للمندوب', () => {
+    let wholesale: WholesaleService;
+    let prismaW: any;
+    const setting = (enabled: boolean) => ({ value: { enabled, marginPercent: 5, minMarginPercent: 1 } });
+    const agentRow = { id: 'ag1', isActive: true, wholesaleEnabled: true, wholesaleMarginPercent: null };
+
+    beforeEach(() => {
+      // التكلفة 10 (رابط مورّد) وسعر الزبون 12
+      prisma.product.findFirst.mockResolvedValue(makeProduct({ costPrice: D(10), providers: [{ providerId: 'pv1', providerCost: D(10) }] }));
+      pricing.priceProduct.mockResolvedValue({ amount: D(12), baseAmount: D(12) });
+      pricing.pricingContext = jest.fn().mockResolvedValue({ currency: { decimals: 2, roundingMode: 'HALF_UP', roundingStep: null }, rate: D(1), fxRateId: null, markup: D(1) });
+      prismaW = {
+        systemSetting: { findUnique: jest.fn().mockResolvedValue(setting(true)) },
+        agent: { findUnique: jest.fn().mockResolvedValue(agentRow) },
+      };
+      wholesale = new WholesaleService(prismaW, pricing, { record: jest.fn() } as any);
+      service = new QuotesService(prisma, pricing, crypto, reference, undefined, undefined, wholesale);
+    });
+
+    it('an agent gets the wholesale price, frozen on the quote with the retail price kept for reports', async () => {
+      await service.create('u1', dto());
+      const data = tx.checkoutQuote.create.mock.calls[0][0].data;
+      expect(data.priceTier).toBe('WHOLESALE');
+      const item = data.items.create[0];
+      expect(item.unitPrice.toString()).toBe('10.5');
+      expect(item.listUnitPrice.toString()).toBe('12');
+      expect(item.lineTotal.toString()).toBe('21');
+      expect(data.total.toString()).toBe('21');
+      expect(data.totalCostBase.toString()).toBe('20');
+    });
+
+    it('the quote returned to the buyer carries no cost and no supplier routing', async () => {
+      tx.checkoutQuote.create.mockResolvedValue(makeQuoteRow({
+        totalCostBase: D(20),
+        items: [{ id: 'qi1', unitPrice: D('10.5'), unitCostBase: D(10), plannedProviderId: 'pv1', inputs: [] }],
+      }));
+      const res: any = await service.create('u1', dto());
+      expect(res.totalCostBase).toBeUndefined();
+      expect(res.items[0].unitCostBase).toBeUndefined();
+      expect(res.items[0].plannedProviderId).toBeUndefined();
+      expect(res.items[0].unitPrice.toString()).toBe('10.5');
+    });
+
+    it('a customer (not an agent) gets the retail price for the same product', async () => {
+      prismaW.agent.findUnique.mockResolvedValue(null);
+      await service.create('u1', dto());
+      const data = tx.checkoutQuote.create.mock.calls[0][0].data;
+      expect(data.priceTier).toBe('RETAIL');
+      expect(data.items.create[0].unitPrice.toString()).toBe('12');
+      expect(data.items.create[0].listUnitPrice).toBeNull();
+    });
+
+    it('setting off, or the agent switch off → retail', async () => {
+      prismaW.systemSetting.findUnique.mockResolvedValue(setting(false));
+      await service.create('u1', dto());
+      expect(tx.checkoutQuote.create.mock.calls[0][0].data.priceTier).toBe('RETAIL');
+
+      const fresh = new WholesaleService({ ...prismaW, systemSetting: { findUnique: jest.fn().mockResolvedValue(setting(true)) }, agent: { findUnique: jest.fn().mockResolvedValue({ ...agentRow, wholesaleEnabled: false }) } } as any, pricing, {} as any);
+      await new QuotesService(prisma, pricing, crypto, reference, undefined, undefined, fresh).create('u1', dto());
+      expect(tx.checkoutQuote.create.mock.calls[1][0].data.priceTier).toBe('RETAIL');
+      expect(tx.checkoutQuote.create.mock.calls[1][0].data.items.create[0].unitPrice.toString()).toBe('12');
+    });
+
+    it('refuses a coupon on a wholesale quote', async () => {
+      await expect(service.create('u1', dto({ couponCode: 'SAVE10' }))).rejects.toMatchObject({
+        response: { error: 'COUPON_NOT_FOR_WHOLESALE' },
+      });
+      expect(prisma.coupon.findUnique).not.toHaveBeenCalled();
+      expect(tx.checkoutQuote.create).not.toHaveBeenCalled();
+    });
+
+    it('the supplier check gets the wholesale unit price (same purchase cap as the engine)', async () => {
+      const supply = { assertFeasible: jest.fn().mockResolvedValue(undefined) };
+      await new QuotesService(prisma, pricing, crypto, reference, supply as any, undefined, wholesale).create('u1', dto());
+      expect(supply.assertFeasible.mock.calls[0][0][0].unitPrice.toString()).toBe('10.5');
+    });
+
+    it('unknown cost → the agent pays retail', async () => {
+      prisma.product.findFirst.mockResolvedValue(makeProduct({ costPrice: D(0), providers: [] }));
+      await service.create('u1', dto());
+      const item = tx.checkoutQuote.create.mock.calls[0][0].data.items.create[0];
+      expect(item.unitPrice.toString()).toBe('12');
     });
   });
 });

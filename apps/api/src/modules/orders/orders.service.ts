@@ -1,7 +1,7 @@
 import {
   BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException,
 } from '@nestjs/common';
-import { OrderStatus, PaymentStatus, Prisma, QuoteStatus } from '@prisma/client';
+import { OrderStatus, PaymentStatus, Prisma, PriceTier, QuoteStatus } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
@@ -122,8 +122,10 @@ export class OrdersService {
           fxRateId: quote.fxRateId,
           totalBase: quote.totalBase,
           couponId: quote.couponId,
-          // credited to the customer's referring agent, if still active; fixed from here on
-          agentId: await agentForOrder(tx, userId),
+          // credited to the customer's referring agent, if still active; fixed from here on.
+          // شراء المندوب بسعر الجملة لا يُنسب لأي مندوب: لا عمولة عليه (ولا لمندوب أحال هذا المندوب)
+          priceTier: quote.priceTier,
+          agentId: quote.priceTier === PriceTier.WHOLESALE ? null : await agentForOrder(tx, userId),
           ipAddress: meta.ip,
           userAgent: meta.userAgent,
           items: {
@@ -135,6 +137,7 @@ export class OrdersService {
               unitPrice: qi.unitPrice,
               unitCost: qi.unitCostBase,
               lineTotal: qi.lineTotal,
+              listUnitPrice: qi.listUnitPrice,
               taxAmount: qi.taxAmount,
               plannedProviderId: qi.plannedProviderId,
               inputs: {

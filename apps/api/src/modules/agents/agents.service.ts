@@ -110,7 +110,7 @@ export class AgentsService {
     await this.prisma.$transaction(async (tx) => {
       const before = await tx.agent.findUnique({
         where: { id },
-        select: { commissionType: true, commissionValue: true, isActive: true, note: true },
+        select: { commissionType: true, commissionValue: true, isActive: true, note: true, wholesaleEnabled: true, wholesaleMarginPercent: true },
       });
       if (!before) throw new NotFoundException({ message: 'Agent not found', error: 'AGENT_NOT_FOUND' });
       const type = dto.commissionType ?? before.commissionType;
@@ -126,8 +126,13 @@ export class AgentsService {
           commissionValue: value,
           ...(dto.isActive !== undefined && { isActive: dto.isActive }),
           ...(dto.note !== undefined && { note: dto.note?.trim() || null }),
+          // سعر الجملة: مفتاح لكل مندوب وهامش خاص اختياري (null = هامش الإعداد العام)
+          ...(dto.wholesaleEnabled !== undefined && { wholesaleEnabled: dto.wholesaleEnabled }),
+          ...(dto.wholesaleMarginPercent !== undefined && {
+            wholesaleMarginPercent: dto.wholesaleMarginPercent === null ? null : D(dto.wholesaleMarginPercent),
+          }),
         },
-        select: { commissionType: true, commissionValue: true, isActive: true, note: true },
+        select: { commissionType: true, commissionValue: true, isActive: true, note: true, wholesaleEnabled: true, wholesaleMarginPercent: true },
       });
       await this.audit.record(tx, { actorId, action: 'agents.update', entityType: 'Agent', entityId: id, before, after });
     });
@@ -151,6 +156,7 @@ export class AgentsService {
       take: 200,
       select: {
         id: true, code: true, isActive: true, commissionType: true, commissionValue: true, note: true, createdAt: true,
+        wholesaleEnabled: true, wholesaleMarginPercent: true,
         user: { select: { id: true, fullName: true, phone: true } },
         _count: { select: { referrals: true, orders: true } },
       },

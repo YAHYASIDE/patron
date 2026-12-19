@@ -1,8 +1,13 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AgentsService, shareLink } from './agents.service';
 import { firstName, maskPhone } from './commission-rules';
+import { WholesaleService } from '../catalog/wholesale.service';
+
+/** حالات طلب مدفوع (تُحسب في مشتريات الجملة وربحها). */
+const PAID_STATUSES = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'COMPLETED'] as const;
 
 /**
  * What an agent sees of their own account (`agents.self`). Everything is
@@ -14,6 +19,7 @@ export class AgentSelfService {
   constructor(
     private prisma: PrismaService,
     private agents: AgentsService,
+    @Optional() private wholesale?: WholesaleService,
   ) {}
 
   private async mine(userId: string) {
@@ -30,9 +36,10 @@ export class AgentSelfService {
 
   async me(userId: string) {
     const agent = await this.mine(userId);
-    const [statement, paidOrders] = await Promise.all([
+    const [statement, paidOrders, wholesale] = await Promise.all([
       this.agents.statement(agent.id),
-      this.prisma.order.count({ where: { agentId: agent.id, status: { in: ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'COMPLETED'] } } }),
+      this.prisma.order.count({ where: { agentId: agent.id, status: { in: [...PAID_STATUSES] } } }),
+      this.wholesaleSummary(userId),
     ]);
     return {
       code: agent.code,
@@ -43,7 +50,31 @@ export class AgentSelfService {
       since: agent.createdAt,
       counts: { referrals: agent._count.referrals, orders: agent._count.orders, paidOrders },
       statement,
+      wholesale,
     };
+  }
+
+  /**
+   * سعر الجملة لهذا المندوب: هل هو مفعّل الآن، ومشترياته بالجملة هذا الشهر وربحه المتوقّع منها
+   * (سعر البيع المقترح − ما دفعه)، لكل عملة. لا تكلفة ولا هامش هنا.
+   */
+  private async wholesaleSummary(userId: string) {
+    const enabled = !!(await this.wholesale?.termsFor(userId));
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const rows = await this.prisma.$queryRaw<Array<{ currency: string; orders: number; spent: string; profit: string }>>(Prisma.sql`
+      SELECT o."currency",
+             count(DISTINCT o."id")::int AS orders,
+             COALESCE(SUM(i."lineTotal"), 0)::text AS spent,
+             COALESCE(SUM((i."listUnitPrice" - i."unitPrice") * i."quantity") FILTER (WHERE i."listUnitPrice" IS NOT NULL), 0)::text AS profit
+      FROM "orders" o
+      JOIN "order_items" i ON i."orderId" = o."id"
+      WHERE o."userId" = ${userId}::uuid AND o."priceTier" = 'WHOLESALE'
+        AND o."status"::text IN (${Prisma.join([...PAID_STATUSES])})
+        AND o."paidAt" >= ${monthStart}
+      GROUP BY o."currency"
+      ORDER BY o."currency"`);
+    return { enabled, month: rows.map((r) => ({ currency: r.currency.trim(), orders: r.orders, spent: r.spent, profit: r.profit })) };
   }
 
   async referrals(userId: string) {

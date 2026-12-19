@@ -68,6 +68,7 @@ describe('Backup and restore', () => {
         items: {
           create: [{
             productId: product.id, productNameAr: 'ببجي 60', productNameEn: 'PUBG 60', unitPrice: 40, unitCost: 0.9, lineTotal: 40, status: 'DELIVERED', deliveredAt: new Date(),
+            listUnitPrice: 40, // سعر الزبون المحفوظ للتقارير (سعر الجملة)
             inputs: { create: [
               { fieldKey: 'player_id', fieldLabel: 'Player ID', value: '5123456789', isSensitive: false },
               { fieldKey: 'pin', fieldLabel: 'PIN', value: 'enc:1234', isSensitive: true },
@@ -122,7 +123,9 @@ describe('Backup and restore', () => {
 
     // Platform V2: an agent who brought the customer, the order credited to them, a paid commission
     const agentUser = await prisma.user.create({ data: { phone: '+22240000002', fullName: 'Mandoub', country: 'MR' } });
-    const agent = await prisma.agent.create({ data: { userId: agentUser.id, code: 'AGENT7', commissionValue: 5 } });
+    const agent = await prisma.agent.create({
+      data: { userId: agentUser.id, code: 'AGENT7', commissionValue: 5, wholesaleEnabled: true, wholesaleMarginPercent: 3 },
+    });
     await prisma.user.update({ where: { id: customer.id }, data: { referredByAgentId: agent.id } });
     await prisma.order.update({ where: { id: order.id }, data: { agentId: agent.id } });
     const payout = await prisma.agentPayout.create({ data: { agentId: agent.id, amount: 0.05, currency: 'USD', reference: 'cash-1', paidById: owner.id } });
@@ -292,6 +295,11 @@ describe('Backup and restore', () => {
     // the agent links survived the users ↔ agents circle
     expect((await prisma.user.findUniqueOrThrow({ where: { id: customer.id } })).referredByAgentId).toBe(agent.id);
     expect((await prisma.order.findFirstOrThrow()).agentId).toBe(agent.id);
+    // سعر الجملة: مفتاح المندوب وهامشه، وشريحة الطلب وسعر الزبون في البند، تعود كما كانت
+    expect(await prisma.agent.findUniqueOrThrow({ where: { id: agent.id } })).toMatchObject({ wholesaleEnabled: true });
+    expect((await prisma.agent.findUniqueOrThrow({ where: { id: agent.id } })).wholesaleMarginPercent?.toString()).toBe('3');
+    expect((await prisma.order.findFirstOrThrow()).priceTier).toBe('RETAIL');
+    expect((await prisma.orderItem.findFirstOrThrow()).listUnitPrice?.toString()).toBe('40');
     expect((await prisma.commission.findFirstOrThrow()).status).toBe('PAID');
     const passkey = await prisma.passkey.findFirstOrThrow();
     expect(Buffer.from(passkey.publicKey).toString('hex')).toBe('a50102ff');

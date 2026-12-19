@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 
-import { AgentsAdminController, AgentSelfController } from './agents.controller';
+import { AgentPricesController, AgentsAdminController, AgentSelfController } from './agents.controller';
+import { CatalogModule } from '../catalog/catalog.module';
 import { AgentsService } from './agents.service';
 import { AgentSelfService } from './agent-self.service';
 import { CommissionsService } from './commissions.service';
@@ -13,8 +14,8 @@ import { AGENTS_QUEUE, CommissionsProcessor } from './commissions.processor';
  * The queue is exported so the outbox relay can hand it order events.
  */
 @Module({
-  imports: [BullModule.registerQueue({ name: AGENTS_QUEUE })],
-  controllers: [AgentsAdminController, AgentSelfController],
+  imports: [BullModule.registerQueue({ name: AGENTS_QUEUE }), CatalogModule], // CatalogModule: سعر الجملة
+  controllers: [AgentsAdminController, AgentSelfController, AgentPricesController],
   providers: [AgentsService, AgentSelfService, CommissionsService, CommissionsProcessor],
   exports: [BullModule, CommissionsService],
 })

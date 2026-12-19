@@ -206,6 +206,30 @@ export class ReportsService {
     return { range: { from, to }, granularity: dto.granularity, series };
   }
 
+  // ─────────────── سعر الجملة وسعر الزبون ───────────────
+
+  /**
+   * مبيعات الجملة (المندوبون) مفصولة عن مبيعات الزبائن، بعملة الأساس: عدد الطلبات المدفوعة، المبيعات
+   * (totalBase المجمّد)، التكلفة المجمّدة (unitCost × الكمية) والهامش بينهما.
+   */
+  priceTiers(dto: DateRangeDto) {
+    const { from, to } = this.range(dto);
+    return this.prisma.$queryRaw<Array<{ tier: string; orders: number; sales: string; cost: string; margin: string }>>`
+      SELECT o."priceTier"::text AS tier,
+             COUNT(*)::int AS orders,
+             SUM(o."totalBase")::text AS sales,
+             SUM(c.cost)::text AS cost,
+             SUM(o."totalBase" - c.cost)::text AS margin
+      FROM "orders" o
+      CROSS JOIN LATERAL (
+        SELECT COALESCE(SUM(i."unitCost" * i."quantity"), 0) AS cost FROM "order_items" i WHERE i."orderId" = o."id"
+      ) c
+      WHERE o."paidAt" BETWEEN ${from} AND ${to}
+        AND o."status" NOT IN ('CANCELLED', 'FAILED')
+      GROUP BY 1 ORDER BY 1
+    `;
+  }
+
   // ─────────────── Providers ───────────────
 
   providerPerformance(dto: DateRangeDto) {

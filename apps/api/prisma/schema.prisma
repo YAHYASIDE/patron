@@ -646,6 +646,9 @@ model Order {
   agent      Agent?      @relation(fields: [agentId], references: [id], onDelete: SetNull)
   commission Commission?
 
+  /// سعر الجملة: يُدفع من المحفظة فقط ولا عمولة عليه.
+  priceTier PriceTier @default(RETAIL)
+
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   paidAt      DateTime?
@@ -674,6 +677,8 @@ model OrderItem {
   taxAmount     Decimal         @default(0) @db.Decimal(14, 4)
   taxRate       Decimal?        @db.Decimal(6, 4)
   status        OrderItemStatus @default(PENDING)
+  /// سعر الزبون للقطعة بعملة الطلب (للتقارير) حين بيعت بسعر الجملة.
+  listUnitPrice Decimal?        @db.Decimal(14, 4)
 
   // Provider chosen when the quote was priced. The engine may fail over to a
   // different one, but the cost we committed to is the frozen unitCost.
@@ -1127,6 +1132,9 @@ model CheckoutQuote {
   couponId String? @db.Uuid
   coupon   Coupon? @relation(fields: [couponId], references: [id], onDelete: SetNull)
 
+  /// شريحة السعر المجمّدة: سعر الزبون أو سعر الجملة للمندوب.
+  priceTier PriceTier @default(RETAIL)
+
   expiresAt  DateTime
   consumedAt DateTime?
   ipAddress  String?
@@ -1152,12 +1160,14 @@ model QuoteItem {
   // snapshots — the catalog may change before the quote is consumed
   productNameAr String
   productNameEn String
-  quantity      Int     @default(1)
-  unitPrice     Decimal @db.Decimal(14, 4) // in quote currency
-  unitPriceBase Decimal @db.Decimal(14, 4)
-  unitCostBase  Decimal @db.Decimal(14, 4) // provider cost at quote time
-  lineTotal     Decimal @db.Decimal(14, 4)
-  taxAmount     Decimal @default(0) @db.Decimal(14, 4)
+  quantity      Int      @default(1)
+  unitPrice     Decimal  @db.Decimal(14, 4) // in quote currency
+  unitPriceBase Decimal  @db.Decimal(14, 4)
+  unitCostBase  Decimal  @db.Decimal(14, 4) // provider cost at quote time
+  lineTotal     Decimal  @db.Decimal(14, 4)
+  taxAmount     Decimal  @default(0) @db.Decimal(14, 4)
+  /// سعر الزبون للقطعة بعملة العرض (للتقارير) حين بيعت بسعر الجملة.
+  listUnitPrice Decimal? @db.Decimal(14, 4)
 
   plannedProviderId String? @db.Uuid
 
@@ -1536,6 +1546,12 @@ enum CommissionType {
   FIXED
 }
 
+/// شريحة السعر: سعر الزبون العادي أو سعر الجملة للمندوب.
+enum PriceTier {
+  RETAIL
+  WHOLESALE
+}
+
 enum CommissionStatus {
   /// order paid, not yet completed
   PENDING
@@ -1547,17 +1563,21 @@ enum CommissionStatus {
 }
 
 model Agent {
-  id              String         @id @default(uuid()) @db.Uuid
-  userId          String         @unique @db.Uuid
-  user            User           @relation("AgentUser", fields: [userId], references: [id], onDelete: Cascade)
-  code            String         @unique
-  isActive        Boolean        @default(true)
-  commissionType  CommissionType @default(PERCENT)
+  id                     String         @id @default(uuid()) @db.Uuid
+  userId                 String         @unique @db.Uuid
+  user                   User           @relation("AgentUser", fields: [userId], references: [id], onDelete: Cascade)
+  code                   String         @unique
+  isActive               Boolean        @default(true)
+  commissionType         CommissionType @default(PERCENT)
   /// Percent of the order's net base-currency total, or a fixed base-currency amount per order.
-  commissionValue Decimal        @db.Decimal(14, 4)
-  note            String?
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
+  commissionValue        Decimal        @db.Decimal(14, 4)
+  note                   String?
+  /// سعر الجملة: يشتري المندوب بسعر أقل من سعر الزبون (يعمل فقط مع الإعداد العام agents.wholesale).
+  wholesaleEnabled       Boolean        @default(false)
+  /// هامش خاص بهذا المندوب فوق التكلفة (بالمئة)؛ فارغ = هامش الإعداد العام.
+  wholesaleMarginPercent Decimal?       @db.Decimal(6, 2)
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
 
   referrals   User[]        @relation("AgentReferrals")
   orders      Order[]

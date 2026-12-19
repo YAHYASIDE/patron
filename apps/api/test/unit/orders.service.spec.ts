@@ -115,6 +115,21 @@ describe('OrdersService', () => {
       expect(tx.order.create.mock.calls[0][0].data.agentId).toBe('ag1');
     });
 
+    it('a wholesale order (agent buying at wholesale) is credited to nobody, even when agent B referred agent A', async () => {
+      const base = makeQuote();
+      const quote = makeQuote({ priceTier: 'WHOLESALE', items: [{ ...base.items[0], unitPrice: D('10.5'), lineTotal: D(21), listUnitPrice: D(12) }] });
+      prisma.checkoutQuote.findUnique.mockResolvedValue(quote);
+      tx.user.findUnique.mockResolvedValue({ referredByAgent: { id: 'agB', userId: 'agent-b-user', isActive: true } });
+      await service.createFromQuote('u1', 'q1', meta);
+      const data = tx.order.create.mock.calls[0][0].data;
+      expect(data.priceTier).toBe('WHOLESALE');
+      expect(data.agentId).toBeNull();
+      expect(tx.user.findUnique).not.toHaveBeenCalled();
+      // السعر المجمّد في العرض يُنسخ كما هو
+      expect(data.items.create[0].unitPrice.toString()).toBe('10.5');
+      expect(data.items.create[0].listUnitPrice.toString()).toBe('12');
+    });
+
     it('credits nobody when the referring agent was deactivated, or is the customer', async () => {
       prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote());
       tx.user.findUnique.mockResolvedValueOnce({ referredByAgent: { id: 'ag1', userId: 'agent-user', isActive: false } });
