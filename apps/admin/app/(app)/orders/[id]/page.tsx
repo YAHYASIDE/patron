@@ -53,6 +53,8 @@ type Item = {
   supplierOrder?: SupplierOrder | null;
   /** أكواد مورّد وصلت بعد حسم البند بطريق آخر: بيانات وصفية فقط، والقيم بالكشف المدقَّق (غائب في واجهة أقدم). */
   heldResults?: HeldResult[];
+  /** الشراء محصور عند مورّد بعد «غير موجود» (72 ساعة)؛ يحرّره الموظف بعد تأكيد المورّد (غائب في واجهة أقدم). */
+  supplierPin?: { provider: string | null } | null;
 };
 type SupplierOrder = {
   open: boolean;
@@ -84,6 +86,7 @@ const HELD_REASON: Record<string, string> = {
   after_cancelled: 'وصلت بعد إلغاء الطلب',
   after_completed: 'وصلت بعد اكتمال الطلب',
   after_release: 'ظهر الطلب عند المورّد بعد أن قال إنه غير موجود',
+  after_staff_close: 'ظهر الطلب عند المورّد بعد أن أُغلق في اللوحة',
   legacy_log: 'وُجدت في سجل المورّد القديم ولم تكن بين ما سُلّم',
 };
 
@@ -261,7 +264,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
               canDeliver={canDeliver && DELIVERABLE_ITEM.includes(it.status)}
               orderPaid={canDeliver}
               // طلب مسترجَع وبند بقي عند المورّد: يغلقه المالك بعد تأكيد المورّد
-              canCloseSupplier={canDeliver || order.status === 'REFUNDED'}
+              canCloseSupplier={canDeliver || order.status === 'REFUNDED' || order.status === 'CANCELLED'}
               busy={busy === `deliver-${it.id}` || busy === `supplier-${it.id}` || busy === `close-${it.id}` || busy === 'stock'}
               onDeliver={(values, resultType) =>
                 act(`deliver-${it.id}`, () =>
@@ -273,7 +276,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
               onCloseSupplier={() =>
                 act(`close-${it.id}`, () => api.post(`/admin/orders/${order.id}/items/${it.id}/close-supplier-order`, {}))
               }
-              canDeliverClosing={can('orders.fulfil_manual')}
+              canDeliverClosing={can('orders.retry') && can('orders.fulfil_manual')}
               onDeliverClosing={(values, resultType, note) =>
                 act(`deliver-${it.id}`, () =>
                   api.post(`/admin/orders/${order.id}/items/${it.id}/deliver-closing-supplier-order`, {
@@ -922,6 +925,26 @@ function ItemCard({
         </p>
       )}
 
+      {item.supplierPin && !supplierOrder && (
+        <div className="mt-3 rounded-xl border border-warn/40 bg-warn/10 px-3.5 py-3 text-sm">
+          <p className="font-bold text-warn">الشراء محصور عند {item.supplierPin.provider ?? 'المورّد'}</p>
+          <p className="mt-1 text-xs text-muted">
+            قال المورّد إن الطلب السابق «غير موجود»، فالشراء التالي عنده وحده (بالمفتاح نفسه) مدة 72 ساعة، ويسأل المتجر عن
+            الطلب السابق كل ساعة. إن أكّد لك المورّد أنه لم ينفّذه فحرّر الحصر ليُشترى من مورّد آخر.
+          </p>
+          {canCloseSupplier && (
+            <button
+              type="button"
+              onClick={() => setAskClose(true)}
+              disabled={busy}
+              className="mt-2 w-full rounded-xl border border-bad/40 py-2.5 text-sm font-bold text-bad transition hover:bg-bad/10 disabled:opacity-60"
+            >
+              {busy ? 'جارٍ…' : 'المورّد أكّد عدم التنفيذ: حرّر الحصر'}
+            </button>
+          )}
+        </div>
+      )}
+
       {supplierOrder && (
         <div className="mt-3 rounded-xl border border-warn/40 bg-warn/10 px-3.5 py-3 text-sm">
           <p className="font-bold text-warn">طلب شراء مفتوح عند المورّد لم يُحسم بعد</p>
@@ -983,13 +1006,17 @@ function ItemCard({
       )}
       {askClose && (
         <ConfirmDialog
-          title="إغلاق الشراء المعلّق عند المورّد؟"
+          title={supplierOrder || item.status === 'PROCESSING' ? 'إغلاق الشراء المعلّق عند المورّد؟' : 'تحرير حصر الشراء عند المورّد؟'}
           tone="bad"
           body={
             <>
               افعل هذا فقط بعد أن يؤكد لك المورّد نفسه أنه لم ينفّذ طلب «{item.productNameAr}» ×{item.quantity} ولم يخصم من
-              رصيدك. سيصير البند «فاشلًا»، ثم يمكنك إعادة الشراء أو التسليم اليدوي أو استرجاع المبلغ للزبون. إن كان المورّد قد
-              نفّذه فعلًا فلا تغلقه، وإلا قد تدفع مرتين.
+              رصيدك.{' '}
+              {supplierOrder || item.status === 'PROCESSING'
+                ? 'يُغلق طلب المورّد (ويصير البند «فاشلًا» إن كان قيد المعالجة)، ثم يمكنك إعادة الشراء أو التسليم اليدوي أو استرجاع المبلغ للزبون.'
+                : 'بعده يجوز الشراء من مورّد آخر.'}{' '}
+              يراقب المتجر الطلب 72 ساعة، وإن ظهر مُنفَّذًا تُحجز أكواده وتُنبَّه. إن كان المورّد قد نفّذه فعلًا فلا تفعل هذا،
+              وإلا قد تدفع مرتين.
             </>
           }
           confirmLabel="نعم، أكّد المورّد عدم التنفيذ"
@@ -1148,7 +1175,9 @@ function ItemCard({
             سلّم يدويًا وأغلق طلب المورّد
           </button>
         ) : (
-          <p className="mt-3 text-xs text-muted">التسليم اليدوي مع إغلاق طلب المورّد يحتاج صلاحية التسليم اليدوي.</p>
+          <p className="mt-3 text-xs text-muted">
+            التسليم اليدوي مع إغلاق طلب المورّد يحتاج صلاحيتي إعادة الشراء والتسليم اليدوي.
+          </p>
         )
       )}
 
@@ -1177,7 +1206,7 @@ function ItemCard({
               <option value="message">رسالة (شحن مباشر للحساب)</option>
             </select>
             <button
-              disabled={busy || values.length === 0 || (!!supplierOrder && !noteOk)}
+              disabled={busy || values.length === 0 || (!!supplierOrder && (!noteOk || tooRecent))}
               onClick={() => {
                 if (supplierOrder) {
                   setAskDeliverClose(true);
@@ -1212,6 +1241,15 @@ function ItemCard({
                 placeholder="مثال: نفّذه المورّد وأرسل الكود عبر الدعم"
                 className="surface-2 hairline w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none focus:border-teal"
               />
+              {tooRecent && (
+                <p className="text-xs text-muted">
+                  أُرسل إلى المورّد منذ أقل من {CLOSE_SUPPLIER_MIN_MINUTES} دقائق وربما ما زال يجيب. يُتاح هذا بعد مرور{' '}
+                  {CLOSE_SUPPLIER_MIN_MINUTES} دقائق على إرساله.
+                </p>
+              )}
+              <p className="text-xs text-muted">
+                يُبلَّغ المالك بكل استعمال، ويراقب المتجر طلب المورّد 72 ساعة: إن سلّم بعدُ تُحجز أكواده ولا تصل للزبون.
+              </p>
             </>
           )}
           <p className="text-xs text-muted">يُحفظ مشفّرًا، ويظهر للزبون في صفحة طلبه بزرّ «إظهار الكود».</p>
