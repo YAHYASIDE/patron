@@ -15,6 +15,7 @@ import { pushRecent } from '@/lib/recent';
 import { report } from '@/lib/events';
 import { play } from '@/lib/sounds';
 import { etaMinutes, useIsNew } from '@/lib/fresh';
+import { useWholesalePrices } from '@/lib/wholesale';
 import BrandTile from './BrandTile';
 import Guide, { guideOf } from './Guide';
 import { BoltIcon, CheckIcon, ChevronIcon, ShieldIcon } from './icons';
@@ -125,7 +126,17 @@ export default function BrandView({
   const manual = product.delivery === 'MANUAL';
   // the brand's guide lives on its products; the selected one, else the first that has one
   const guide = guideOf(product.metadata) ?? brand.products.map((p) => guideOf(p.metadata)).find(Boolean) ?? null;
-  const total = parseFloat(product.sellPrice) * qty;
+  // سعر الجملة لجلسة مندوب فقط (فارغ لغيره): المندوب يدفع سعر الجملة، والمعروض يطابق ما يُحسب في عرض السعر
+  const wholesale = useWholesalePrices(
+    useMemo(() => brand.products.map((p) => p.id), [brand.products]),
+    product.currency,
+  );
+  const wholesaleOf = (p: Product) => {
+    const w = wholesale.get(p.id);
+    return w && parseFloat(w.wholesale) < parseFloat(w.retail) ? w : null;
+  };
+  const chosen = wholesaleOf(product);
+  const total = parseFloat(chosen ? chosen.wholesale : product.sellPrice) * qty;
   const step = schema.length > 0 ? 1 : 0;
   const eta = etaMinutes(product);
   const canSave = saved.authed && !!product.gameId && schema.some((f) => !f.sensitive);
@@ -381,6 +392,7 @@ export default function BrandView({
               {brand.products.map((p) => {
                 const on = p.id === product.id;
                 const out = p.inStock === false;
+                const w = wholesaleOf(p);
                 const off =
                   (p.discountPercent ?? 0) > 0 &&
                   p.listPrice &&
@@ -400,16 +412,27 @@ export default function BrandView({
                     <span className="text-[15px] font-extrabold leading-snug">
                       {denominationLabel(p, brand)}
                     </span>
-                    <span className="flex flex-wrap items-baseline gap-x-1.5">
-                      <span className="tnum text-sm font-bold text-teal">
-                        {money(p.sellPrice, p.currency)}
-                      </span>
-                      {off && (
-                        <span className="tnum text-[11px] text-muted line-through">
-                          {money(p.listPrice, p.currency)}
+                    {w ? (
+                      <span className="flex flex-col gap-0.5">
+                        <span className="tnum text-sm font-bold text-teal">
+                          {t('سعر الجملة')}: {money(w.wholesale, p.currency)}
                         </span>
-                      )}
-                    </span>
+                        <span className="tnum text-[11px] text-muted">
+                          {t('سعر البيع المقترح')}: {money(w.retail, p.currency)}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="flex flex-wrap items-baseline gap-x-1.5">
+                        <span className="tnum text-sm font-bold text-teal">
+                          {money(p.sellPrice, p.currency)}
+                        </span>
+                        {off && (
+                          <span className="tnum text-[11px] text-muted line-through">
+                            {money(p.listPrice, p.currency)}
+                          </span>
+                        )}
+                      </span>
+                    )}
                     {out && <span className="text-[11px] font-bold text-bad">{t('غير متوفّر')}</span>}
                     {on && (
                       <span className="absolute end-2 top-2 grid h-5 w-5 place-items-center rounded-full bg-teal text-white">
@@ -448,8 +471,13 @@ export default function BrandView({
                 </div>
               </div>
               <div className="text-end">
-                <div className="text-xs text-muted">{t('الإجمالي')}</div>
+                <div className="text-xs text-muted">{chosen ? t('الإجمالي بسعر الجملة') : t('الإجمالي')}</div>
                 <div className="tnum text-2xl font-extrabold text-teal">{money(total, product.currency)}</div>
+                {chosen && (
+                  <div className="tnum mt-0.5 text-xs text-muted">
+                    {t('ربحك المتوقّع: {amount}', { amount: money(parseFloat(chosen.profit) * qty, product.currency) })}
+                  </div>
+                )}
               </div>
             </div>
 

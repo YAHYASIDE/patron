@@ -22,6 +22,8 @@ export type AgentMe = {
   since: string;
   counts: { referrals: number; orders: number; paidOrders: number };
   statement: AgentStatement;
+  /** سعر الجملة: هل هو مفعّل لك الآن، ومشترياتك بالجملة هذا الشهر وربحك المتوقّع منها لكل عملة. */
+  wholesale?: { enabled: boolean; month: { currency: string; orders: number; spent: string; profit: string }[] };
 };
 
 export type AgentReferral = { n: number; name: string; phone: string | null; joinedAt: string; orders: number };

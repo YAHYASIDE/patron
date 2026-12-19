@@ -33,6 +33,7 @@ function couponProblem(err: ApiError): string | null {
   if (/fully redeemed|no uses left|limit/i.test(m)) return tNow('نفدت مرات استخدام هذا الكود.');
   if (/already used/i.test(m)) return tNow('لقد استخدمت هذا الكود من قبل.');
   // the coupon would sell these products below cost (COUPON_NO_MARGIN)
+  if (err.code === 'COUPON_NOT_FOR_WHOLESALE') return tNow('أكواد الخصم لا تُستعمل مع سعر الجملة.');
   if (err.code === 'COUPON_NO_MARGIN' || /cannot be used on these products/i.test(m)) {
     return tNow('هذا الكود لا ينطبق على المنتجات التي في سلّتك.');
   }
@@ -81,7 +82,9 @@ export default function CheckoutPage() {
   const [step, setStep] = useState<Step>('loading');
   const [quote, setQuote] = useState<Quote | null>(null);
   const [order, setOrder] = useState<Order | null>(null);
-  const usable = useUsableMethods(quote ? Number(quote.total) : null, quote?.currency ?? null);
+  // سعر الجملة للمندوب: المحفظة وحدها، ولا كود خصم
+  const isWholesale = quote?.priceTier === 'WHOLESALE';
+  const usable = useUsableMethods(quote ? Number(quote.total) : null, quote?.currency ?? null, isWholesale);
   const methods = usable ?? [];
   const [gateway, setGateway] = useState<string>('');
   const [coupon, setCoupon] = useState('');
@@ -407,15 +410,32 @@ export default function CheckoutPage() {
                         <div className="mt-0.5 text-xs text-muted">{it.inputs!.map((x) => x.value).join(' · ')}</div>
                       )}
                     </div>
-                    <div className="tnum font-bold">{money(it.lineTotal, quote.currency)}</div>
+                    <div className="text-end">
+                      <div className="tnum font-bold">{money(it.lineTotal, quote.currency)}</div>
+                      {it.listUnitPrice && parseFloat(it.listUnitPrice) > parseFloat(it.unitPrice) && (
+                        <div className="tnum text-[11px] text-muted">
+                          {t('سعر البيع المقترح')}: {money(parseFloat(it.listUnitPrice) * it.quantity, quote.currency)}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
             )}
           </div>
 
+          {/* سعر الجملة: الدفع من المحفظة فقط، ورابط الشحن إن لم يكفِ الرصيد */}
+          {quote && isWholesale && usable?.length === 0 && (
+            <div className="surface mt-4 rounded-2xl p-5 text-sm shadow-card">
+              <p className="font-bold">{t('طلبات سعر الجملة تُدفع من المحفظة فقط، ورصيدك لا يكفي لهذا الطلب.')}</p>
+              <Link href="/wallet" className="mt-3 inline-block rounded-xl bg-teal px-5 py-2.5 text-sm font-bold text-white">
+                {t('اشحن محفظتك')}
+              </Link>
+            </div>
+          )}
+
           {/* payment method */}
-          {quote && usable?.length === 0 && (
+          {quote && !isWholesale && usable?.length === 0 && (
             <p className="surface mt-4 rounded-2xl p-5 text-sm text-muted shadow-card">
               {t('لا توجد وسيلة دفع متاحة حاليًا. تواصل مع المتجر.')}
             </p>
@@ -450,8 +470,12 @@ export default function CheckoutPage() {
         {/* totals + pay */}
         <div className="lg:col-span-1">
           <div className="surface sticky top-20 rounded-2xl p-5 shadow-card">
-            {/* coupon (#17) */}
-            {applied && quote ? (
+            {/* coupon (#17); لا أكواد خصم مع سعر الجملة */}
+            {isWholesale ? (
+              <p className="rounded-xl border border-teal/30 bg-teal/10 px-3 py-2 text-xs font-semibold text-teal">
+                {t('سعر الجملة: الدفع من المحفظة فقط، وبلا أكواد خصم.')}
+              </p>
+            ) : applied && quote ? (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-ok/30 bg-ok/10 px-3 py-2 text-sm">
                 <span className="min-w-0">
                   <span className="flex items-center gap-1.5 font-bold text-ok">
