@@ -14,7 +14,7 @@ import { JOBS } from '../queue.constants';
  * وقد تعملان معًا فتتضاعف الذاكرة.
  */
 export const SUPPLIER_QUEUE = 'supplier-catalog';
-export const SUPPLIER_JOBS = [JOBS.PRICE_WATCH, JOBS.BULK_CATALOG, JOBS.INTL_AIRTIME, JOBS.INTL_AIRTIME_GATE, JOBS.RELOADLY_GIFTCARDS, JOBS.SUPPLIER_TOPUPS] as const;
+export const SUPPLIER_JOBS = [JOBS.PRICE_WATCH, JOBS.BULK_CATALOG, JOBS.INTL_AIRTIME, JOBS.INTL_AIRTIME_GATE, JOBS.RELOADLY_GIFTCARDS, JOBS.SUPPLIER_TOPUPS, JOBS.SUPPLIER_TOPUPS_RESUME] as const;
 
 /** جدولة مهام المورّد الطويلة: أوقاتها كما كانت، لكن في طابور supplier-catalog. */
 export const SUPPLIER_SCHEDULE: ReadonlyArray<[string, string]> = [
@@ -30,6 +30,8 @@ export const SUPPLIER_SCHEDULE: ReadonlyArray<[string, string]> = [
   // كل منتجات الشحن من Bulk Epin وFazerCards يوميًا 06:23، بعد فحص الأسعار (يقرأ المورّدين أنفسهم)؛
   // لا يعمل قبل أول تشغيل بزر المالك، ولا أثناء تصدير أسعار الشراء
   [JOBS.SUPPLIER_TOPUPS, '23 6 * * *'],
+  // استئناف استيراد الشحن إن قطعته إعادة تشغيل الخادم (لا يفعل شيئًا إن لم يوجد تشغيل منقطع)
+  [JOBS.SUPPLIER_TOPUPS_RESUME, '*/10 * * * *'],
 ];
 
 /**
@@ -81,6 +83,8 @@ export class SupplierCatalogProcessor extends WorkerHost {
         return this.reloadlyGiftcards.run('schedule');
       case JOBS.SUPPLIER_TOPUPS:
         return this.supplierTopups.run('schedule');
+      case JOBS.SUPPLIER_TOPUPS_RESUME:
+        return this.supplierTopups.resumeIfInterrupted();
       default:
         throw new Error(`Unknown supplier job "${job.name}"`);
     }

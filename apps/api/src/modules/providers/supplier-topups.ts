@@ -21,6 +21,11 @@ import { columnRegions, nameTokens, tokensMatch, type NameTokens } from './suppl
 export const TOPUPS_KEY = 'supplier.topups_import';
 /** قفل التشغيل (صف في system_settings، لا يدخل النسخة الاحتياطية). */
 export const TOPUPS_LOCK_KEY = 'supplier.topups_import.lock';
+/**
+ * علامة «تشغيل بدأ ولم ينتهِ»: تُكتب أول التشغيل وتُحذف آخره. إن بقيت (أُعيد تشغيل الخادم أثناء الاستيراد)
+ * يستأنفه فحص كل 10 دقائق تلقائيًا. لا تدخل النسخة الاحتياطية.
+ */
+export const TOPUPS_PENDING_KEY = 'supplier.topups_import.pending';
 /** بادئة رموز المنتجات التي يُنشئها الاستيراد: BF-TU-<بصمة الفئة:العرض>. */
 export const TOPUP_SKU_PREFIX = 'BF-TU-';
 /** علامة المنتج المُنشأ هنا في metadata. */

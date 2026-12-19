@@ -45,6 +45,8 @@ export const JOBS = {
   RELOADLY_GIFTCARDS: 'reloadly-giftcards',
   // كل منتجات الشحن من Bulk Epin وFazerCards: إضافة وروابط واختفاء وأسعار، ليلًا (أول تشغيل بزر المالك فقط)
   SUPPLIER_TOPUPS: 'supplier-topups',
+  // استئناف استيراد الشحن الذي قطعته إعادة تشغيل الخادم: فحص كل 10 دقائق
+  SUPPLIER_TOPUPS_RESUME: 'supplier-topups-resume',
 } as const;
 
 /**
