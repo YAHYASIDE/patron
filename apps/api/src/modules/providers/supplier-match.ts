@@ -368,20 +368,41 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
   return inter / (a.size + b.size - inter);
 }
 
+/** عملة البلد المحلية، لمنتج ذكر منطقته ولم يذكر عملته. */
+const REGION_CURRENCY: Record<string, string> = {
+  us: 'usd', uk: 'gbp', gb: 'gbp', tr: 'try', sa: 'sar', ae: 'aed', br: 'brl', pl: 'pln', in: 'inr', id: 'idr', my: 'myr',
+  ph: 'php', ca: 'cad', au: 'aud', jp: 'jpy', mx: 'mxn', za: 'zar', eg: 'egp', kw: 'kwd', qa: 'qar', om: 'omr', bh: 'bhd',
+  sg: 'sgd', th: 'thb', kr: 'krw', hk: 'hkd', nz: 'nzd', ch: 'chf', se: 'sek', no: 'nok', dk: 'dkk', cz: 'czk', hu: 'huf',
+  ro: 'ron', il: 'ils', cl: 'clp', co: 'cop', pe: 'pen', ar: 'ars', ua: 'uah', ru: 'rub', kz: 'kzt', ng: 'ngn', pk: 'pkr',
+  eu: 'eur', de: 'eur', fr: 'eur', it: 'eur', es: 'eur', nl: 'eur', be: 'eur', at: 'eur', ie: 'eur', pt: 'eur', fi: 'eur', gr: 'eur',
+};
+function impliedCurrencies(regions: Set<string>): Set<string> {
+  const out = new Set<string>();
+  for (const r of regions) {
+    const c = REGION_CURRENCY[r];
+    if (!c) return new Set();
+    out.add(c);
+  }
+  return out;
+}
+
 const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((x) => b.has(x));
 
 /**
  * هل العرض الجديد هو منتجنا نفسه؟
- * - الأعداد نفسها (ولا بد من عدد)، والعملة نفسها إن ذكرها الاثنان؛
- * - كل كلمة مميِّزة في العرض موجودة في منتجنا (لا Warzone ولا iOS ولا Trial زائدة)، وتشابه الكلمات ≥ 0.75؛
+ * - الأعداد نفسها (ولا بد من عدد)، وعملة العرض إن ذُكرت هي عملة منتجنا؛
+ * - الكلمات المميِّزة نفسها تمامًا (لا Warzone ولا iOS ولا Trial زائدة، ولا Lite ولا Family ناقصة)؛
  * - المنطقة نفسها تمامًا: منتج إقليمي لا يطابق عرضًا بلا منطقة، ومنتج بلا منطقة لا يطابق عرضًا إقليميًا.
  */
 export function tokensMatch(ours: NameTokens, offer: NameTokens): boolean {
   if (!ours.numbers.length || ours.numbers.join(' ') !== offer.numbers.join(' ')) return false;
-  if (ours.currencies.size && offer.currencies.size && !sameSet(ours.currencies, offer.currencies)) return false;
+  // عملة العرض يجب أن تكون عملة منتجنا نفسها (Amazon 10 لا يطابق Amazon 10 GBP). منتجنا بلا عملة مكتوبة
+  // تُستنتج عملته من منطقته (منتج أمريكي = دولار)؛ بلا عملة ولا منطقة لا يطابق عرضًا بعملة
+  const ourCurrencies = ours.currencies.size ? ours.currencies : impliedCurrencies(ours.regions);
+  if (offer.currencies.size && !sameSet(ourCurrencies, offer.currencies)) return false;
   if (!sameSet(ours.regions, offer.regions)) return false;
-  if ([...offer.words].some((w) => !ours.words.has(w))) return false;
-  return jaccard(ours.words, offer.words) >= 0.75;
+  // الكلمات المميِّزة نفسها تمامًا في الاتجاهين: لا Warzone زائدة في العرض، ولا Lite/Family/Ultimate ناقصة منه
+  return sameSet(ours.words, offer.words);
 }
 
 // ─── الاقتراحات ───

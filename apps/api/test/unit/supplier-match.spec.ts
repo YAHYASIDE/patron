@@ -100,11 +100,20 @@ describe('tokensMatch', () => {
     expect(tokensMatch(ours('Netflix Premium'), offer('Netflix Premium'))).toBe(false);
   });
 
-  it('currencies must agree when both name one (Xbox by currency)', () => {
+  it('the offer currency must be our product currency (Xbox by currency)', () => {
     const us = ours('Xbox US - Xbox $25', { value: '25 USD', country: 'US' });
     expect(tokensMatch(us, offer('Xbox Gift Cards (US) - 25 USD'))).toBe(true);
     expect(tokensMatch(ours('Xbox EUR 25 Gift Card', { value: '25 EUR' }), offer('Xbox Gift Cards - 25 USD'))).toBe(false);
-    expect(tokensMatch(ours('Xbox Gift Card 25'), offer('Xbox Gift Cards - 25 USD'))).toBe(true);
+    // منتج بلا عملة ولا منطقة لا يطابق عرضًا بعملة (لا نعرف أي بطاقة يبيعها)
+    expect(tokensMatch(ours('Xbox Gift Card 25'), offer('Xbox Gift Cards - 25 USD'))).toBe(false);
+    expect(tokensMatch(ours('Amazon 10'), offer('Amazon 10 GBP'))).toBe(false);
+  });
+
+  it('a word in our product missing from the offer blocks the match (Lite, Family, Extra, Ultimate)', () => {
+    expect(tokensMatch(ours('PUBG Mobile Lite 60 UC'), offer('PUBG Mobile - 60 UC'))).toBe(false);
+    expect(tokensMatch(ours('Spotify Premium Family 1 Month', { country: 'US' }), offer('Spotify Premium (US) - 1 Month'))).toBe(false);
+    expect(tokensMatch(ours('PlayStation Plus Extra 3 Months (US)'), offer('PlayStation Plus (US) - 3 Months'))).toBe(false);
+    expect(tokensMatch(ours('Xbox Game Pass Ultimate 1 Month (US)'), offer('Xbox Game Pass (US) - 1 Month'))).toBe(false);
   });
 
   it('region safety: a regional offer never matches a product without that region', () => {
