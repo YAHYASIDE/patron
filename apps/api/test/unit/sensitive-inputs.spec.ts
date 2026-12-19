@@ -10,6 +10,38 @@ describe('sensitive inputs (customer login details)', () => {
     expect(scrubSecrets(outcome, [])).toBe(outcome);
   });
 
+  it('never touches identifiers, codes or status fields: a PIN inside a time mark, a hex key, an order number or a code stays intact', () => {
+    const ref = 'unconfirmed:a3f19c0d7e5b2a4c8d1e~t1797638412345';
+    const outcome = {
+      status: 'DELIVERED', providerRef: '1797634:gc:q1', retryable: false, errorCode: 'order_not_found',
+      results: [{ resultType: 'code', value: 'CODE-7976-0d7e' }],
+      raw: { order_id: ref, txn_id: '976431', transactionId: 976431, key: 'a3f19c0d7e5b', title: 'Patron a3f19c0d7e5b', status: 'LIVE-ok',
+        note: 'login 7976 and 0D7E5B refused', nested: { message: 'pin=7976', reference: '7976' } },
+    };
+    const out = scrubSecrets(outcome, ['7976', '0d7e5b', 'live', 'not']);
+    expect(out.providerRef).toBe('1797634:gc:q1');
+    expect(out.results).toEqual([{ resultType: 'code', value: 'CODE-7976-0d7e' }]);
+    expect(out.status).toBe('DELIVERED');
+    expect(out.errorCode).toBe('order_not_found');
+    expect(out.raw).toMatchObject({ order_id: ref, txn_id: '976431', transactionId: 976431, key: 'a3f19c0d7e5b', title: 'Patron a3f19c0d7e5b', status: 'LIVE-ok' });
+    // النص الحر وحده يُمحى، بلا اعتبار لحالة الأحرف
+    expect(out.raw.note).toBe('login *** and *** refused');
+    expect(out.raw.nested).toEqual({ message: 'pin=***', reference: '7976' });
+  });
+
+  it('matches the value trimmed, in any case, and in its JSON-escaped and URL-encoded forms', () => {
+    const secret = 'P@ss "w0rd"/é';
+    const decrypt = (v: string) => v;
+    const [s] = secretsOf([{ value: `  ${secret}  `, isSensitive: true }], decrypt);
+    expect(s).toBe(secret);
+    const out = scrubSecrets({
+      errorMessage: `bad ${secret.toUpperCase()}`,
+      raw: { body: JSON.stringify({ password: secret }), url: `https://x.test/?p=${encodeURIComponent(secret)}` },
+    }, [s]);
+    expect(JSON.stringify(out)).not.toMatch(/w0rd/i);
+    expect(out.errorMessage).toBe('bad ***');
+  });
+
   it('collects only live sensitive values (purged and short ones ignored)', () => {
     const decrypt = (v: string) => v.slice(4);
     expect(secretsOf([

@@ -24,19 +24,44 @@ export const isPurged = (value: string) => value === PURGED_VALUE;
  * مشفّرة في قاعدة البيانات ولا تُعاد في أي رد، وتُمحى نهائيًا مع البند.
  */
 export function secretsOf(inputs: Array<{ value: string; isSensitive: boolean }>, decrypt: (v: string) => string): string[] {
-  return inputs.filter((i) => i.isSensitive && !isPurged(i.value)).map((i) => decrypt(i.value)).filter((v) => v.length >= 3);
+  // بلا مسافات الطرفين: المحوّلات تقصّها قبل الإرسال، فالمورّد يردّد القيمة مقصوصة
+  return inputs.filter((i) => i.isSensitive && !isPurged(i.value)).map((i) => decrypt(i.value).trim()).filter((v) => v.length >= 3);
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** يمحو كل ظهور للقيم السرية في أي نص داخل قيمة (كائن، مصفوفة، نص). لا يغيّر الأصل. */
+/**
+ * حقول لا تُمحى أبدًا، في أي عمق: المعرّفات التي يُسأل بها المورّد ويُحسم بها الطلب (المرجع، مفتاح عدم التكرار
+ * ولاحقة وقت الإرسال الأول ~t فيه، رقم العملية)، والنتائج المسلَّمة (الأكواد، وتُشفَّر عند الحفظ)، ورموز الحالة
+ * التي يقرؤها المنطق. رمز PIN من 3 أرقام قد يقع صدفةً داخل رقم طلب أو وقت أو مفتاح ست عشري أو كود: محوه هناك
+ * كان يُتلف المرجع (FazerCards: إرسال ثانٍ بمفتاح آخر) أو الكود نفسه، و'LIVE' كانت تُتلف DELIVERED.
+ */
+const KEEP_KEYS = new Set([
+  'providerRef', 'results', 'status', 'errorCode', 'retryable',
+  'order_id', 'orderId', 'txn_id', 'txnId', 'transactionId', 'transaction_id', 'reference', 'ref', 'id',
+  'idempotencyKey', 'idempotency_key', 'customIdentifier', 'custom_identifier', 'key', 'title', 'kind',
+]);
+
+/** صيغ القيمة كما قد يردّدها المورّد: كما هي، ومرمّزة في JSON، ومرمّزة في عنوان URL. */
+function forms(secret: string): string[] {
+  return [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret)];
+}
+
+/**
+ * يمحو كل ظهور للقيم السرية (بلا اعتبار لحالة الأحرف، وبصيغها المرمّزة) في النصوص الحرة داخل قيمة (كائن،
+ * مصفوفة، نص): errorMessage، وnote وmessage وerror وbody في raw، ونص الاستثناء. لا يلمس حقول KEEP_KEYS.
+ * لا يغيّر الأصل.
+ */
 export function scrubSecrets<T>(value: T, secrets: string[]): T {
-  if (!secrets.length) return value;
-  const re = new RegExp(secrets.map(escape).sort((a, b) => b.length - a.length).join('|'), 'g');
+  const all = [...new Set(secrets.flatMap(forms))].filter((v) => v.length >= 3);
+  if (!all.length) return value;
+  const re = new RegExp(all.map(escape).sort((a, b) => b.length - a.length).join('|'), 'gi');
   const walk = (v: unknown): unknown => {
     if (typeof v === 'string') return v.replace(re, '***');
     if (Array.isArray(v)) return v.map(walk);
-    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, walk(x)]));
+    if (v && typeof v === 'object') {
+      return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, KEEP_KEYS.has(k) ? x : walk(x)]));
+    }
     return v;
   };
   return walk(value) as T;

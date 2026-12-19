@@ -123,6 +123,31 @@ describe('ProviderEngine', () => {
       expect(stored).toContain('***');
     });
 
+    it('a PIN that falls inside the first-send mark, the key or the code: the open order keeps its exact ref, the code arrives intact', async () => {
+      crypto.decrypt = (v: string) => v.replace(/^enc\((.*)\)$/, '$1');
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue({
+        ...loginItem('enc(7976)'),
+        inputs: [{ fieldKey: 'pin', value: 'enc(7976)', isSensitive: true }],
+      });
+      const ref = 'unconfirmed:h(item-1:prov-1)~t1797638412345';
+      primary.fulfil.mockResolvedValueOnce({ status: 'PENDING', providerRef: ref, raw: { order_id: ref, note: 'timeout, pin 7976' } });
+      await engine.fulfilItem('item-1');
+      const saved = callUpdates(prisma).map((u) => u.data.responseBody).find(Boolean) as { order_id: string; note: string };
+      expect(saved).toEqual({ order_id: ref, note: 'timeout, pin ***' });
+
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue({
+        ...loginItem('enc(7976)'), status: 'PENDING', inputs: [{ fieldKey: 'pin', value: 'enc(7976)', isSensitive: true }],
+      });
+      prisma.providerCall.findFirst.mockResolvedValue(null);
+      primary.fulfil.mockResolvedValueOnce({
+        status: 'DELIVERED', providerRef: 'ord-79761:gc:q1', results: [{ resultType: 'code', value: 'CODE-7976' }], raw: { order_id: 'ord-79761:gc:q1' },
+      });
+      expect(await engine.fulfilItem('item-1')).toMatchObject({ status: 'DELIVERED', providerRef: 'ord-79761:gc:q1' });
+      expect(prisma.orderResult.createMany).toHaveBeenLastCalledWith({
+        data: [expect.objectContaining({ valueEnc: 'enc(CODE-7976)', providerRef: 'ord-79761:gc:q1' })],
+      });
+    });
+
     it('a purged secret is never decrypted nor sent', async () => {
       crypto.decrypt = jest.fn((v: string) => v.replace(/^enc\((.*)\)$/, '$1'));
       prisma.orderItem.findUniqueOrThrow.mockResolvedValue(loginItem('[purged]'));
@@ -873,7 +898,8 @@ describe('ProviderEngine', () => {
           primary.checkStatus = jest.fn()
             .mockResolvedValueOnce(pendingAt('be-10', { error: `login ${SECRET} accepted` }))
             .mockResolvedValueOnce({
-              status: 'DELIVERED', providerRef: 'be-9', results: [{ resultType: 'receipt', value: `topped up with ${SECRET}` }], raw: { echo: SECRET },
+              // النتائج المسلَّمة لا تُمسّ (تُشفَّر عند الحفظ)، والنص الحر في raw يُمحى
+              status: 'DELIVERED', providerRef: 'be-9', results: [{ resultType: 'receipt', value: 'topped up' }], raw: { echo: SECRET },
             });
 
           await engine.watchReleased('call-rel');

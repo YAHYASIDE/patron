@@ -496,6 +496,40 @@ describe('Supplier double payment guard per adapter (Postgres, real adapters ove
       expect(second.fulfil).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['inside the first-send time mark (~t)', () => String(Date.now()).slice(3, 7)],
+      ['inside the hex key', (key: string) => key.slice(10, 16)],
+      ['inside the supplier order number', () => '31415'],
+      ['inside the delivered code', () => '53589'],
+    ])('a customer PIN %s: the re-send carries the same key with ~t intact (no second key), the ref and the code stay intact', async (_where, secretOf) => {
+      const { fz, second, sups } = await setup();
+      const { itemId } = await paidOrder();
+      const key = crypto.sha256(`${itemId}:${fz}`).slice(0, 40);
+      const secret = (secretOf as (k: string) => string)(key);
+      await prisma.orderInput.create({ data: { orderItemId: itemId, fieldKey: 'pin', fieldLabel: 'الرمز', value: crypto.encrypt(secret), isSensitive: true } });
+      const sent: Sent[] = [];
+      offers();
+      orderPosts(sent, () => [200, completed('ord-1', ['NEVER-SEEN'])], { delay: 1000 });
+      const engine = engineFor(sups);
+      await engine.fulfilItem(itemId);
+      const [intent] = await openRows(itemId);
+      expect(keyOf(intent)).toBe(key);
+      const ref = (intent.responseBody as { order_id: string }).order_id;
+      expect(ref).toMatch(new RegExp(`^unconfirmed:${key}~t\\d{13}$`));
+
+      offers();
+      orderPosts(sent, () => [200, completed('ord-731415926', ['FZ-26535897'])]);
+      await age(itemId, 1);
+      await reconcile(engine);
+
+      // مفتاح واحد في الإرسالين، أي إعادة إرسال للطلب نفسه لا طلب ثانٍ بمفتاح آخر
+      expect(sent.map((x) => x.key)).toEqual([key, key]);
+      expect((await item(itemId)).status).toBe('DELIVERED');
+      const results = await prisma.orderResult.findMany({ where: { orderItemId: itemId } });
+      expect(results.map((r) => [r.providerRef, crypto.decrypt(r.valueEnc)])).toEqual([['ord-731415926:gc:q1', 'FZ-26535897']]);
+      expect(second.fulfil).not.toHaveBeenCalled();
+    });
+
     it('a refused re-send (4xx) is not final: the order stays open with its key, no refusal row, staff told once, no other supplier', async () => {
       const sent: Sent[] = [];
       const { itemId, engine, second } = await timedOut(sent);
