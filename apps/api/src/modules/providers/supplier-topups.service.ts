@@ -16,6 +16,8 @@ import { hasMetaKey, lowestSellUsd, stepFor, type FollowContext, type FollowDeci
 import { currencyStepsOf, usdRatesOf } from './price-context';
 import { PRICE_WATCH_KEY, readSettings } from './price-watch';
 import { nameTokens } from './supplier-match';
+import { requiresSecretLogin } from './sensitive-inputs';
+import { OWNER_HIDDEN } from '../catalog/trial-mode';
 import {
   BLOCKING_REASONS, excludeReason, followPlan, EXCLUDE_REASONS, gameSlugFor, gameSpec, GONE_FLAG, goneAllowed, goneDecisions, groupKeyOf, inputSchemaOf,
   LINK_GONE_KEY, linkCap, mruPrice, planGroup, schemaFields, schemaSignature, splitGroup, SYSTEM_STOP_FLAGS, UNLINKED_KEY, TOPUP_META, TOPUP_SKU_PREFIX, TOPUPS_KEY, TOPUPS_LOCK_KEY, topupNames,
@@ -530,7 +532,7 @@ export class SupplierTopupsService {
     const game = existing ?? await this.prisma.game.upsert({
       where: { slug },
       create: {
-        slug, nameAr: spec.nameAr, nameEn: spec.nameEn, categoryId, isActive: true, sortOrder: 600,
+        slug, nameAr: spec.nameAr, nameEn: spec.nameEn, categoryId, isActive: !requiresSecretLogin(schema), sortOrder: 600,
         ...(spec.artSlug && { logoUrl: artUrl(spec.artSlug) }),
         inputSchema: schema as unknown as Prisma.InputJsonValue,
       },
@@ -557,6 +559,8 @@ export class SupplierTopupsService {
       try {
         const { id: gameId, spec } = await this.ensureGame(plan, categoryId, games, ids);
         const names = topupNames(spec, plan.categoryName, plan.name);
+        // قاعدة المالك: عرض يطلب كلمة مرور أو رمز دخول يُضاف مخفيًا بعلامة ownerHidden، فلا تُظهره المزامنة ولا وضع التجربة
+        const hidden = requiresSecretLogin(inputSchemaOf(plan.fields));
         data.push({
           index: i,
           input: {
@@ -565,8 +569,11 @@ export class SupplierTopupsService {
             imageUrl: spec.artSlug ? artUrl(spec.artSlug) : null, currency: 'USD',
             // شحنة واحدة لكل بند: المورّدان يرفضان الكمية الأكبر في الشحن المباشر
             maxPerOrder: 1, etaMinutes: 5, delivery: DeliveryMode.AUTO_PROVIDER, costPrice: plan.cost, sellPrice: plan.sell,
-            isActive: true, selfDelivery: false,
-            metadata: { [TOPUP_META]: { group: groupKeyOf(plan.category, plan.offer), category: plan.category, offer: plan.offer, at } },
+            isActive: !hidden, selfDelivery: false,
+            metadata: {
+              [TOPUP_META]: { group: groupKeyOf(plan.category, plan.offer), category: plan.category, offer: plan.offer, at },
+              ...(hidden && { [OWNER_HIDDEN]: true }),
+            },
             providers: {
               create: plan.links.map((l) => ({
                 provider: { connect: { id: l.providerId } }, providerSku: l.providerSku, providerCost: l.providerCost, priority: l.priority, isActive: true,
