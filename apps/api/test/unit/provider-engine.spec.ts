@@ -116,7 +116,8 @@ describe('ProviderEngine', () => {
       });
       await engine.fulfilItem('item-1');
       expect(primary.fulfil.mock.calls[0][0].inputs).toEqual({ email: 'me@example.com', password: 'S3cret!pw', login_consent: 'yes' });
-      const stored = JSON.stringify(prisma.providerCall.create.mock.calls);
+      // نية الشراء تُكتب قبل الإرسال (create)، ورد المورّد يُحفظ بإغلاقها (updateMany)
+      const stored = JSON.stringify([prisma.providerCall.create.mock.calls, prisma.providerCall.updateMany.mock.calls]);
       expect(stored).not.toContain('S3cret!pw');
       expect(stored).not.toContain('me@example.com');
       expect(stored).toContain('***');
@@ -759,6 +760,8 @@ describe('ProviderEngine', () => {
 
       beforeEach(() => {
         primary.lookupByKey = jest.fn();
+        // بيانات دخول البند لمحوها من رد المورّد (لا شيء حساس هنا)
+        prisma.orderInput = { findMany: jest.fn().mockResolvedValue([]) };
       });
 
       it('asks by key; still not found changes nothing', async () => {
@@ -860,6 +863,32 @@ describe('ProviderEngine', () => {
           }));
         });
 
+        it('login secrets never reach the notice, the log row or the held codes; the inputs are purged once it is delivered', async () => {
+          const SECRET = 'S3cret!pw';
+          const sensitive = { purgeItem: jest.fn().mockResolvedValue(1) };
+          engine = new ProviderEngine(prisma, registry, crypto, metrics, tracing, undefined, undefined, staff as any, sensitive as any);
+          crypto.decrypt = (v: string) => v.replace(/^enc\((.*)\)$/, '$1');
+          prisma.orderInput.findMany.mockResolvedValue([{ value: `enc(${SECRET})`, isSensitive: true }]);
+          prisma.providerCall.findUnique = jest.fn().mockResolvedValue(row({ errorCode: null, responseBody: { order_id: 'be-9' } }));
+          primary.checkStatus = jest.fn()
+            .mockResolvedValueOnce(pendingAt('be-10', { error: `login ${SECRET} accepted` }))
+            .mockResolvedValueOnce({
+              status: 'DELIVERED', providerRef: 'be-9', results: [{ resultType: 'receipt', value: `topped up with ${SECRET}` }], raw: { echo: SECRET },
+            });
+
+          await engine.watchReleased('call-rel');
+          expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.duplicate_purchase' }));
+          await engine.watchReleased('call-rel');
+
+          const written = JSON.stringify([
+            staff.notify.mock.calls, prisma.providerCall.create.mock.calls, prisma.providerCall.update.mock.calls,
+            prisma.providerCall.updateMany.mock.calls, prisma.supplierHeldResult.createMany.mock.calls, prisma.orderResult.createMany.mock.calls,
+          ]);
+          expect(written).not.toContain(SECRET);
+          expect(written).toContain('***');
+          expect(sensitive.purgeItem).toHaveBeenCalledWith('item-1');
+        });
+
         it('a failed lookup (exception, or an adapter answer marked lookupFailed) is never an alert, whatever the close', async () => {
           prisma.providerCall.findUnique = jest.fn().mockResolvedValue(row({ errorCode: null, responseBody: { order_id: 'be-9' } }));
           primary.checkStatus = jest.fn()
@@ -948,6 +977,24 @@ describe('ProviderEngine', () => {
         await engine.pollItem('item-1');
         expect(prisma.providerCall.create).toHaveBeenCalled();
         expect(stored()).not.toContain(SECRET);
+      });
+
+      it('a purged login is never re-sent (the supplier could take it as another order): urgent notice once, held for staff', async () => {
+        const staff = { notify: jest.fn().mockResolvedValue(null), resolve: jest.fn().mockResolvedValue(undefined) };
+        engine = new ProviderEngine(prisma, registry, crypto, metrics, tracing, undefined, undefined, staff as any);
+        prisma.orderItem.findUniqueOrThrow.mockResolvedValue({
+          ...withLogin('unconfirmed:K1'),
+          inputs: [{ fieldKey: 'password', value: '[purged]', isSensitive: true }, { fieldKey: 'email', value: 'enc(me@example.com)', isSensitive: true }],
+        });
+        prisma.orderItem.findUnique.mockResolvedValue({ productNameAr: 'شحن', quantity: 1, order: { id: 'o-1', orderNumber: 'PTN-1' } });
+        prisma.provider.findUnique = jest.fn().mockResolvedValue({ name: 'FazerCards', code: 'fazercards' });
+
+        expect((await engine.pollItem('item-1')).status).toBe('PROCESSING');
+        expect(primary.fulfil).not.toHaveBeenCalled();
+        expect(secondary.fulfil).not.toHaveBeenCalled();
+        expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'supplier.no_resend', priority: 'URGENT', dedupeKey: 'supplier.no_resend:item-1:call-open:inputs_purged',
+        }));
       });
 
       it('replay by re-sending (submit) scrubs the supplier text', async () => {

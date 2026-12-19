@@ -17,6 +17,7 @@ import { FulfilmentProcessor } from '../../src/modules/queues/processors/fulfilm
 import { BulkEpinAdapter } from '../../src/modules/providers/adapters/bulkepin.adapter';
 import { FazerCardsAdapter } from '../../src/modules/providers/adapters/fazercards.adapter';
 import { FulfilOutcome } from '../../src/modules/providers/adapters/provider-adapter.interface';
+import { SensitiveInputsService } from '../../src/modules/providers/sensitive-inputs.service';
 
 /**
  * حماية الدفع المزدوج لكل مورّد بمحوّله الحقيقي (الأمر 002-B): Bulk Epin وFazerCards عبر nock على Postgres
@@ -47,7 +48,7 @@ describe('Supplier double payment guard per adapter (Postgres, real adapters ove
   });
 
   type Sup = { id: string; adapter: Record<string, any>; code: string; creds?: Record<string, unknown> };
-  function engineFor(suppliers: Sup[], m = metrics()) {
+  function engineFor(suppliers: Sup[], m = metrics(), sensitive?: SensitiveInputsService) {
     // كل روابط المنتج مرشّحة (حتى المعطّلة): أقسى من السجل الحقيقي، فلا يُخفي اختبارٌ شراءً من مورّد ثانٍ
     const registry = {
       candidatesFor: jest.fn(async () =>
@@ -57,7 +58,7 @@ describe('Supplier double payment guard per adapter (Postgres, real adapters ove
         return Promise.resolve({ adapter: s.adapter, creds: s.creds ?? { baseUrl: 'https://provider.test', apiKey: 'k', timeoutMs: 300, config: {} }, code: s.code });
       }),
     };
-    return new ProviderEngine(prisma, registry as any, crypto, m as any, tracing as any, undefined, undefined, staff);
+    return new ProviderEngine(prisma, registry as any, crypto, m as any, tracing as any, undefined, undefined, staff, sensitive);
   }
 
   /** مورّد برمزه الحقيقي (supplier-match يعرف المورّد برمزه) ورابطه بالمنتج. */
@@ -199,6 +200,59 @@ describe('Supplier double payment guard per adapter (Postgres, real adapters ove
       expect(second.fulfil).not.toHaveBeenCalled();
       expect(nock.pendingMocks()).toEqual([]);
       expect(await openRows(itemId)).toHaveLength(0);
+    });
+
+    it('a direct top-up with the customer login (#86): intent, timeout, lookup by key; the password never reaches provider_calls and is purged on delivery', async () => {
+      const PASSWORD = `Pw-${randomUUID().slice(0, 8)}`;
+      const TOPUP = 'topups:pubg-login:uc60';
+      const be = await supplier('bulkepin', 0, '0.5', TOPUP);
+      const other = await supplier('gamesdrop', 1);
+      const second = { fulfil: jest.fn(() => Promise.resolve(delivered('gd-2'))) };
+      const sups: Sup[] = [{ id: be, adapter: new BulkEpinAdapter(), code: 'bulkepin', creds }, { id: other, adapter: second, code: 'gamesdrop' }];
+      const { itemId } = await paidOrder();
+      await prisma.orderInput.createMany({
+        data: [
+          { orderItemId: itemId, fieldKey: 'email', fieldLabel: 'البريد', value: crypto.encrypt('player@example.com'), isSensitive: true },
+          { orderItemId: itemId, fieldKey: 'password', fieldLabel: 'كلمة السر', value: crypto.encrypt(PASSWORD), isSensitive: true },
+        ],
+      });
+      const topup = (id: string, status: string, extra: Record<string, unknown> = {}) =>
+        ({ id, kind: 'topups', product_key: 'pubg-login', quantity: 1, status, total_usd: 0.4, ...extra });
+      nock(HOST).get(`${API}/offers`).query({ kind: 'topups', id: 'pubg-login' }).reply(200, {
+        ok: true, offers: [{ offer_id: 'uc60', price_usd: 0.4, ui: { fields: [{ key: 'email', required: true }, { key: 'password', required: true }] } }],
+      });
+      quote();
+      let sent: { idempotency_key?: string; title?: string; params?: { fields?: Record<string, string> } } = {};
+      nock(HOST).post(`${API}/orders`, (b: typeof sent) => { sent = b; return true; }).delay(1000).reply(200, { ok: true, order: topup('be-88', 'processing') });
+      const engine = engineFor(sups, metrics(), new SensitiveInputsService(prisma));
+
+      await engine.fulfilItem(itemId);
+      const [intent] = await openRows(itemId);
+      const key = keyOf(intent);
+      // الشحن المباشر يحمل المفتاح نفسه في الطلب وعنوانه، وبيانات الدخول إلى المورّد وحده
+      expect(sent).toMatchObject({ idempotency_key: key, title: `Patron ${key}`, params: { fields: { email: 'player@example.com', password: PASSWORD } } });
+      expect((intent.responseBody as { order_id: string }).order_id).toBe(`unconfirmed:${key}`);
+
+      // البحث بالمفتاح: المورّد يردّد كلمة السر في رسالته وهو ما زال يُنفِّذ، ثم يكتمل
+      const history = () => nock(HOST).get(`${API}/orders`).query({ limit: '100', offset: '0' })
+        .reply(200, { ok: true, orders: [topup('be-88', 'processing', { title: `Patron ${key}` })] });
+      history();
+      nock(HOST).get(`${API}/orders/be-88`).reply(200, { ok: true, order: topup('be-88', 'processing', { error: `logging in with ${PASSWORD}` }) });
+      await age(itemId, 1);
+      await reconcile(engine);
+      expect((await item(itemId)).status).toBe('PROCESSING');
+      nock(HOST).get(`${API}/orders/be-88`).reply(200, { ok: true, order: topup('be-88', 'completed', { error: `done for ${PASSWORD}` }) });
+      await reconcile(engine);
+
+      expect((await item(itemId)).status).toBe('DELIVERED');
+      expect(second.fulfil).not.toHaveBeenCalled();
+      expect(nock.pendingMocks()).toEqual([]);
+      const calls = await prisma.providerCall.findMany({ where: { orderItemId: itemId } });
+      expect(calls.filter((c) => c.endpoint === 'fulfil')).toHaveLength(1);
+      expect(JSON.stringify(calls)).not.toContain(PASSWORD);
+      expect(JSON.stringify(calls)).toContain('***');
+      const inputs = await prisma.orderInput.findMany({ where: { orderItemId: itemId } });
+      expect(inputs.map((i) => i.value)).toEqual(['[purged]', '[purged]']);
     });
 
     it('a worker crash after the intent: looked up by key only; "not in history" never releases it, never re-sends, never moves to another supplier', async () => {

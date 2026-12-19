@@ -324,7 +324,7 @@ export class ProviderEngine {
     const supplier = await this.registry.credentialsFor(open.providerId);
     const result = isUnconfirmed(open)
       ? await this.replay(item, supplier, open)
-      : await this.settle(item, supplier, open, await this.check(supplier, open.ref!), { ref: open.ref! });
+      : await this.settle(item, supplier, open, await this.check(supplier, open.ref!, this.secretsFor(item)), { ref: open.ref! });
     if (result.status === 'PROCESSING' && checks >= RECONCILE_ALERT_CHECKS && checks % RECONCILE_ALERT_CHECKS === 0) {
       await this.alertUnresolved(item.id, open.providerId, checks);
     }
@@ -348,7 +348,7 @@ export class ProviderEngine {
     const waiting: FulfilmentResult = { status: item.status === 'PROCESSING' ? 'PROCESSING' : item.status };
     let outcome: FulfilOutcome;
     if (byKey) {
-      outcome = await this.lookup(supplier, key);
+      outcome = await this.lookup(supplier, key, this.secretsFor(item));
     } else {
       // إعادة الإرسال شراءٌ محتمل: لا لبند حُسم بطريق آخر، ولا لطلب أُغلق (استرجاع، إلغاء)، ولا لطلب قديم
       // ربما نسي المورّد مفتاحه. يبقى مفتوحًا وينبَّه المالك ليحسمه مع المورّد.
@@ -358,6 +358,12 @@ export class ProviderEngine {
           : Date.now() - open.createdAt.getTime() > RESEND_MAX_AGE_MS ? 'too_old' : null;
       if (why) {
         await this.alertNoResend(item.id, open.providerId, why, open.id);
+        return waiting;
+      }
+      // بيانات دخول الزبون مُحيت (بعد 7 أيام، أو مع حسم سابق): لا إعادة إرسال ببيانات ناقصة قد يقبلها المورّد
+      // طلبًا آخر أو يرفضها فيُظن رفضًا للأول؛ يبقى للموظف
+      if (item.inputs.some((i) => i.isSensitive && isPurged(i.value))) {
+        await this.alertNoResend(item.id, open.providerId, 'inputs_purged', open.id);
         return waiting;
       }
       const link = await this.prisma.productProvider.findFirst({
@@ -595,8 +601,12 @@ export class ProviderEngine {
     const key = row.idempotencyKey ?? (typeof sent === 'string' ? sent : null);
     const ref = refOf(row.responseBody);
     const realRef = ref && !ref.startsWith(UNCONFIRMED_REF_PREFIX) ? ref : null;
-    const outcome = realRef ? await this.check(supplier, realRef)
-      : key && supplier.adapter.lookupByKey ? await this.lookup(supplier, key) : null;
+    // بيانات دخول البند (ما لم تُمحَ بعد) لمحوها من رد المورّد قبل حفظه أو حجز أكواده أو التنبيه به
+    const secrets = this.secretsFor({
+      inputs: await this.prisma.orderInput.findMany({ where: { orderItemId: row.orderItemId }, select: { value: true, isSensitive: true } }),
+    });
+    const outcome = realRef ? await this.check(supplier, realRef, secrets)
+      : key && supplier.adapter.lookupByKey ? await this.lookup(supplier, key, secrets) : null;
     if (!outcome) return null;
     const released = row.errorCode === RELEASED_CODE || row.errorCode === RELEASE_UNPINNED_CODE;
     // «سلّم يدويًا وأغلق»: المورّد نفّذ هذا الطلب، فبقاؤه هو نفسه «قيد التنفيذ» ليس شراءً ثانيًا
@@ -677,26 +687,32 @@ export class ProviderEngine {
     return fresh && !storedUsd ? 'stored balance currency unknown' : 'balance unknown';
   }
 
-  /** سؤال المورّد عن طلب بمرجعه؛ استثناء منه لا يثبت شيئًا فيبقى الطلب كما هو. */
-  private async check({ adapter, creds, code }: Supplier, ref: string): Promise<FulfilOutcome> {
+  /**
+   * سؤال المورّد عن طلب بمرجعه؛ استثناء منه لا يثبت شيئًا فيبقى الطلب كما هو. الرد يُمحى منه ما يطابق بيانات دخول
+   * الزبون (secrets) قبل أن يصل إلى أي حفظ (provider_calls، الأكواد المحجوزة) أو تنبيه، في كل مسار يسأل به.
+   */
+  private async check({ adapter, creds, code }: Supplier, ref: string, secrets: string[]): Promise<FulfilOutcome> {
     try {
       const outcome = await adapter.checkStatus(ref, creds);
       this.metrics.providerCalls.inc({ provider: code, operation: 'status', result: outcome.status.toLowerCase() });
-      return outcome;
+      return scrubSecrets(outcome, secrets);
     } catch (err) {
-      return { status: 'PENDING', providerRef: ref, raw: { order_id: ref, lookupFailed: true, note: `status_exception: ${(err as Error).message}` } };
+      return scrubSecrets<FulfilOutcome>(
+        { status: 'PENDING', providerRef: ref, raw: { order_id: ref, lookupFailed: true, note: `status_exception: ${(err as Error).message}` } },
+        secrets,
+      );
     }
   }
 
-  /** سؤال المورّد بالمفتاح دون شراء؛ استثناء منه لا يثبت شيئًا فيبقى الطلب «غير مؤكد». */
-  private async lookup({ adapter, creds, code }: Supplier, idempotencyKey: string): Promise<FulfilOutcome> {
+  /** سؤال المورّد بالمفتاح دون شراء؛ استثناء منه لا يثبت شيئًا فيبقى الطلب «غير مؤكد». يُمحى من الرد ما يطابق بيانات الدخول كما في check. */
+  private async lookup({ adapter, creds, code }: Supplier, idempotencyKey: string, secrets: string[]): Promise<FulfilOutcome> {
     try {
       const outcome = await adapter.lookupByKey?.(idempotencyKey, creds);
       if (!outcome) return unconfirmed(idempotencyKey, 'lookup_unsupported');
       this.metrics.providerCalls.inc({ provider: code, operation: 'status', result: outcome.status.toLowerCase() });
-      return outcome;
+      return scrubSecrets(outcome, secrets);
     } catch (err) {
-      return unconfirmed(idempotencyKey, `lookup_exception: ${(err as Error).message}`);
+      return scrubSecrets(unconfirmed(idempotencyKey, `lookup_exception: ${(err as Error).message}`), secrets);
     }
   }
 
@@ -889,7 +905,6 @@ export class ProviderEngine {
     await this.attention(itemId, providerId, outcome);
     if (outcome.status === 'DELIVERED') {
       await this.deliver(itemId, providerId, outcome, callId, durationMs);
-      await this.sensitive?.purgeItem(itemId);
       this.metrics.fulfilmentAttempts.inc({ result: 'delivered' });
       return { status: 'DELIVERED', providerId, providerRef: outcome.providerRef };
     }
@@ -1091,6 +1106,9 @@ export class ProviderEngine {
       return null;
     });
     if (held) await this.alertDuplicate(itemId, providerId, outcome.providerRef, held, outcome.raw);
+    // نفّذ المورّد الطلب ببيانات دخول الزبون (سُلّم أو حُجز): لا حاجة لها بعده، تُمحى فورًا في كل مسار تسليم آلي
+    // (الشراء، المسوّي، المراقبة) دون انتظار مهمة الصيانة
+    await this.sensitive?.purgeItem(itemId);
     await resolveUnresolvedNotice(this.prisma, itemId);
   }
 
@@ -1242,6 +1260,7 @@ export class ProviderEngine {
       supplier_inactive: 'المورّد أو ربطه بالمنتج معطّل فلا يُعاد إرساله إليه',
       link_removed: 'حُذف ربط المنتج بهذا المورّد فلا يُعاد إرساله إليه',
       sku_changed: 'تغيّر عرض المنتج عند المورّد بعد الإرسال، فلا يُعاد الإرسال بعرض آخر ولا بالقديم دون موظف',
+      inputs_purged: 'مُحيت بيانات دخول الزبون (كلمة السر) فلا يُعاد الإرسال ببيانات ناقصة',
       below_sale_price: 'صارت تكلفة المورّد فوق حدّ الشراء لهذا الطلب (ما دفعه الزبون أو هامش الجملة) فلا يُعاد إرساله',
       order_refunded: 'استُرجع مبلغ الطلب',
       order_cancelled: 'أُلغي الطلب',
