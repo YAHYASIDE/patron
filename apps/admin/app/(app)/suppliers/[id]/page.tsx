@@ -32,6 +32,7 @@ const STOP_LABEL: Record<StopFlag, string> = {
   airtimeHeld: 'محجوب مؤقتًا (رصيد الدول)',
   keyPaused: 'غير متوفّر عند المورّد الآن، يعود وحده',
   autoFrozen: 'أخفته القاعدة القديمة، يعود في الفحص التالي',
+  supplierGone: 'اختفى عند كل مورّديه، يعود وحده إن عاد',
 };
 const HELD_REASON: Record<string, string> = {
   no_provider: 'المورّد غير مربوط',

@@ -188,6 +188,8 @@ jobs:
       - run: npm ci
       - run: npm run lint:check
       - run: npm run typecheck
+      # السلّة لا تحفظ بيانات دخول الزبون (node --test على lib/cart.ts)
+      - run: npm test
       - run: npm run build
 
   # ═══════════════ A customer's order, in a real browser ═══════════════

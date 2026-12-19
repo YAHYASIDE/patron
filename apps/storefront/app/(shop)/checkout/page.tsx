@@ -114,12 +114,20 @@ export default function CheckoutPage() {
     setStep('loading');
     setError(null);
     setFixLink(null);
+    // بيانات دخول الحساب لا تُحفظ في السلّة: بعد إعادة تحميل الصفحة تُطلب من جديد من صفحة المنتج
+    const lost = items.find((i) => cart.needsSecrets(i));
+    if (lost) {
+      setError(tNow('لحماية حسابك لا نحفظ بيانات الدخول. احذف {name} من السلّة وأضفه من جديد مع البيانات.', { name: `«${lineName(lost, lang)}»` }));
+      setFixLink('/cart');
+      setStep('review');
+      return;
+    }
     try {
       const q = await shop.quote({
         items: items.map((i) => ({
           productId: i.productId,
           quantity: i.quantity,
-          inputs: (i.inputs ?? []).map((x) => ({ key: x.key, value: x.value })),
+          inputs: cart.quoteInputs(i),
         })),
         couponCode: couponCode || undefined,
         currency: getCurrency(),
@@ -413,7 +421,9 @@ export default function CheckoutPage() {
                       <div className="text-[15px] font-bold">{lang === 'ar' ? it.productNameAr || it.productNameEn : it.productNameEn || it.productNameAr}</div>
                       <div className="text-xs text-muted">{t('الكمية: {n}', { n: it.quantity })}</div>
                       {(it.inputs?.length ?? 0) > 0 && (
-                        <div className="mt-0.5 text-xs text-muted">{it.inputs!.map((x) => x.value).join(' · ')}</div>
+                        <div className="mt-0.5 text-xs text-muted">
+                          {it.inputs!.map((x) => (x.isSensitive || x.value === '••••' ? t('محجوب') : x.value)).join(' · ')}
+                        </div>
                       )}
                     </div>
                     <div className="text-end">

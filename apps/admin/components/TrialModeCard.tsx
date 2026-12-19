@@ -23,6 +23,7 @@ const FLAG_AR: Record<string, string> = {
   keyPaused: 'نفد عند المورّد',
   keyPruned: 'مفاتيح ألعاب أُخفيت لسعر شاذ',
   giftGone: 'بطاقات Reloadly لم تعد تُعرض',
+  supplierGone: 'منتجات شحن لم تعد عند أي مورّد',
   autoFrozen: 'أُخفي بقاعدة الربح القديمة',
   lockedStop: 'سعر مجمّد بلغته التكلفة',
   priceJumpStop: 'قفز سعر المورّد',

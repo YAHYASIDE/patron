@@ -58,7 +58,7 @@ export class CustomerService {
 
     const schema = Array.isArray(game.inputSchema) ? (game.inputSchema as unknown as InputField[]) : [];
     const allowed = new Set(
-      schema.filter((f) => f.key && !f.sensitive && f.type !== 'password').map((f) => f.key),
+      schema.filter((f) => f.key && !f.sensitive && f.type !== 'password' && f.type !== 'consent').map((f) => f.key),
     );
 
     const values: Record<string, string> = {};

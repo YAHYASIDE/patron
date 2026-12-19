@@ -914,7 +914,8 @@ function ItemCard({
       {item.inputs.length > 0 && (
         <dl className="surface-2 mt-3 flex flex-col gap-1.5 rounded-xl px-3.5 py-3 text-sm">
           {item.inputs.map((i) => (
-            <Line key={i.fieldKey} k={i.fieldLabel} v={i.value} mono />
+            // بيانات دخول الزبون (كلمة السر، البريد) لا يعيدها الخادم أبدًا: تُعرض «محجوب»
+            <Line key={i.fieldKey} k={i.fieldLabel} v={i.value === '••••' ? 'محجوب' : i.value} mono />
           ))}
         </dl>
       )}

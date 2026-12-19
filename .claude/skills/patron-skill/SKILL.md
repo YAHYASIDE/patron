@@ -431,6 +431,58 @@ second purchase. Test offer 999 proves the token without real stock.
   «Bulk Epin» reads every product's offers paced at 700 ms (≤ 1500 products per kind). Nothing is linked or
   created automatically; Bulk Epin also documents optional webhooks (`/webhook`, HMAC `X-BulkEpin-Signature`)
   that we do not use (polling only).
+- **All supplier top-ups** «كل منتجات الشحن من المورّدين» (owner, 19 Dec 2026; phase 1A+1B, direct top-ups only):
+  `SupplierTopupsService` (+ pure `supplier-topups.ts`, raw field parsing `adapters/topup-fields.ts`), `GET|POST
+  /admin/providers/supplier-topups` (read: providers.read; start: providers.write + catalog.write, 202, audited
+  `providers.supplier_topups.start`), card `components/suppliers/SupplierTopups.tsx` on `/suppliers`. Job
+  `supplier-topups` 06:23 in the supplier queue, but only after the owner's first button press (summary
+  `supplier.topups_import`), 20 h gap, never while the price export runs (and the export refuses while
+  `supplier.topups_import.lock` is fresh).
+  - Crawl Bulk Epin topups (700 ms pace, 429 waits) then FazerCards `tu` (600 ms), upsert into table
+    `supplier_offers` (unique providerId+providerSku, `crawlId`, `goneAt`, `excludeReason`; not backed up).
+    Group `bf:tu:<category>:<offer>` (URI-encoded parts) joins both suppliers.
+  - Excluded (`EXCLUDE_REASONS`, owner's update 19 Dec 2026): Mauritania, `EXCLUDED` words, manual, free range,
+    `unrepresentable_field` (a select without options, a key we cannot store), out of stock, ≤ $0.10. **No upper
+    price limit** (purchaseCap, feasibility and the trial 50%-of-balance guard still apply). **Any field** the supplier
+    declares becomes a game input with its exact key (Arabic label for known keys, else the supplier's label;
+    options → select). **Login top-ups** (email/password) are imported: those inputs are `sensitive` (encrypted by
+    QuotesService, masked «••••»/«محجوب», backup blanks them) and the game gets a mandatory `login_consent` field
+    (type `consent`, option `yes`, help = «هذا الشحن يتطلب بيانات دخول حسابك. ننصح بتغيير كلمة المرور بعد استلام الشحن.»;
+    validateInputs enforces it, the store renders a checkbox, saved inputs skip it).
+  - Secrets lifecycle (`providers/sensitive-inputs.ts`, `SensitiveInputsService`): decrypted only in
+    `ProviderEngine.decryptInputs` (purged values skipped), every supplier reply scrubbed (`scrubSecrets`) before
+    provider_calls/logs/notices, purged to `[purged]` right after delivery and by job `purge-sensitive-inputs` every
+    5 min (item delivered/refunded/cancelled, order failed/refunded/cancelled, quote not ACTIVE, or 7 days).
+  - Security review (19 Dec 2026): the store cart (`lib/cart.ts`) never persists sensitive values: they live in an
+    in-memory vault keyed by `secretRef`, line keys exclude them, the cart/checkout show «محجوب», and after a reload
+    the checkout asks the customer to re-add the line (`cart.needsSecrets`); proven by `apps/storefront/test/
+    cart-secrets.test.mjs` (`npm test`, node --test, in CI). Login inputs use `autoComplete` off/new-password with
+    non-standard names; «لا نطلب كلمة المرور أبدًا.» is hidden when the schema has login fields. Engine
+    `secretsFor(item)` scrubs every supplier outcome on all paths (submit, poll checkStatus, replay lookup/resend)
+    and `purgeItem` runs after delivery via poll too. `validateInputs` forces encryption of `type: password` (and
+    `email` when the schema has password/consent). Secret keys: pass/pwd/secret/security_code/pin/2fa/otp/backup_code…;
+    a login offer with an unknown non-id field → `unrepresentable_field`; signature includes `sensitive`; supplier
+    labels capped (80 / options 60). Values under 3 characters are not scrubbed from texts (documented limit).
+  - Field filling (payment review): `adapters/topup-fields.ts` `aliasValue` — same key, else a true synonym only
+    (`ACCOUNT_SYNONYMS` player_id/user_id/uid/id/account_id/game_user_id, `ZONE_SYNONYMS` zone_id/server_id/server/zone);
+    role_id/username/bigo_id… never take the player id. Bulk Epin `fillFields` and FazerCards `fieldValues` (which now
+    honours `required:false`) use it; `fieldsFit` = every required supplier field fillable + identical option sets.
+    Every link the import adds (create, existing, merge) must pass `fieldsFit` against the product's game schema.
+  - Pre-merge guard `splitGroup`: same ids but different category/offer name or price ratio outside 0.8–1.25 → the
+    FazerCards offer becomes its own product (`topupSku(category, offer, 'fazercards')`).
+  - Owner unlink (`ProviderSetupService.unlink`) writes `metadata.supplierUnlinked[providerId]`: never relinked, and
+    no duplicate product is created for it. The owner toggling a link clears our `supplierLinkGone` mark.
+  - Offers that become manual/free range/Mauritania/excluded word → link `blocked` (off, never re-enabled).
+  - Gone (`goneDecisions`) only after a complete crawl ≥ 80% of the last complete one: link off +
+    `metadata.supplierLinkGone[providerId]`; no active link → hidden `supplierGone` (in TRIAL/UNAVAILABLE flags,
+    AUTO_STOP_KEYS, board STOP_FLAGS). Back → only our flagged links re-enabled; product shown unless
+    ownerHidden, priceLocked (stays hidden, `supplierGone.returnedAt`) or another stop flag.
+  - Prices of BF products follow `followPlan` → `followDecision` from the snapshot (no live quotes), only when
+    every active Bulk/Fazer link was read in this run (out of stock counts as read); raised caps are written only for
+    raises actually written; merged GamesDrop products only get link caps raised. PriceWatchService never sees BF products (it walks
+    GamesDrop links only).
+  - Migrations `20261219100000_supplier_offers`, `20261219100001_products_name_trgm_concurrently` (GIN
+    trigram on products nameAr+nameEn).
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another

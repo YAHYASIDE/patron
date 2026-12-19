@@ -11,7 +11,8 @@ export function savable(schema: GameInput[], inputs: Record<string, string>): Re
   const out: Record<string, string> = {};
   for (const f of schema) {
     const v = (inputs[f.key] ?? '').trim();
-    if (v && !f.sensitive) out[f.key] = v;
+    // بيانات الدخول وخانة الموافقة لا تُحفظ أبدًا
+    if (v && !f.sensitive && f.type !== 'password' && f.type !== 'email' && f.type !== 'consent') out[f.key] = v;
   }
   return out;
 }

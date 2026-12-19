@@ -42,7 +42,9 @@ export function PriceExport() {
       setNotice(
         res.started
           ? { tone: 'ok', text: 'بدأ التصدير. تظهر الأعداد هنا أولًا بأول، وقد يستغرق بضع دقائق.' }
-          : { tone: 'warn', text: 'هناك تصدير جارٍ الآن. انتظر انتهاءه.' },
+          : res.reason === 'supplier_topups'
+            ? { tone: 'warn', text: 'إضافة منتجات الشحن من المورّدين تقرأ Bulk Epin وFazerCards الآن. ابدأ التصدير بعد انتهائها.' }
+            : { tone: 'warn', text: 'هناك تصدير جارٍ الآن. انتظر انتهاءه.' },
       );
       reload();
     } catch (e) {

@@ -565,6 +565,39 @@ model ProductProvider {
   @@map("product_providers")
 }
 
+/// لقطة عروض الشحن المباشر عند Bulk Epin وFazerCards (طلب المالك، 19 ديسمبر 2026): يُعاد بناؤها من المورّدين
+/// في كل قراءة، فلا تدخل النسخة الاحتياطية. بلا مفاتيح أجنبية عمدًا: حذف منتج أو مورّد لا يمسّها.
+model SupplierOffer {
+  id            String    @id @default(uuid()) @db.Uuid
+  providerId    String    @db.Uuid
+  providerSku   String
+  /// topup (الشحن المباشر وحده الآن)
+  kind          String
+  /// bf:tu:<الفئة>:<العرض> — العرض نفسه عند المورّدين معًا
+  groupKey      String
+  categoryName  String
+  name          String
+  region        String?
+  /// سعر الشراء بالدولار الآن (null = لا سعر صالح)
+  price         Decimal?  @db.Decimal(14, 4)
+  inStock       Boolean
+  /// حقول المستلم كما يطلبها المورّد [{ key, label, type, required, options }]
+  fields        Json
+  /// سبب عدم الإضافة إلى المتجر في آخر قراءة (null = صالح)
+  excludeReason String?
+  productId     String?   @db.Uuid
+  crawlId       String    @db.Uuid
+  firstSeenAt   DateTime  @default(now())
+  lastSeenAt    DateTime  @default(now())
+  goneAt        DateTime?
+
+  @@unique([providerId, providerSku])
+  @@index([groupKey])
+  @@index([productId])
+  @@index([crawlId, groupKey])
+  @@map("supplier_offers")
+}
+
 // Full audit of every outbound provider request — billing disputes depend on this
 model ProviderCall {
   id         String   @id @default(uuid()) @db.Uuid

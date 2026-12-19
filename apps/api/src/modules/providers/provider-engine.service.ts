@@ -15,6 +15,8 @@ import { TrialModeService } from '../catalog/trial-mode.service';
 import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
 import { PIN_REF_PREFIX } from './adapters/reloadly.adapter';
+import { SensitiveInputsService } from './sensitive-inputs.service';
+import { isPurged, scrubSecrets, secretsOf } from './sensitive-inputs';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import {
   CLOSED_STAFF_DELIVERED_CODE, OpenSupplierOrder, RELEASED_CODE, RELEASE_UNPINNED_CODE, findOpenSupplierOrder, findReleasedOrder, isUnconfirmed, refOf, resolveUnresolvedNotice,
@@ -131,6 +133,8 @@ export class ProviderEngine {
     @Optional() private trial?: TrialModeService,
     // التنبيهات العاجلة للمالك: اشتباه دفع مزدوج، وطلب عند المورّد لا يُحسم
     @Optional() private staff?: StaffNotificationsService,
+    // بيانات دخول الزبون تُمحى فور التسليم
+    @Optional() private sensitive?: SensitiveInputsService,
   ) {}
 
   /**
@@ -748,6 +752,8 @@ export class ProviderEngine {
     } catch (err) {
       outcome = unconfirmed(idempotencyKey, `adapter_exception: ${(err as Error).message}`);
     }
+    // ما يعيده المورّد (رسالة خطأ، رد) لا يحمل بيانات دخول الزبون إلى provider_calls أو السجل أو التنبيهات
+    outcome = scrubSecrets(outcome, this.secretsFor(item));
 
     stopTimer();
     this.metrics.providerCalls.inc({ provider: code, operation: 'fulfil', result: outcome.status.toLowerCase() });
@@ -883,6 +889,7 @@ export class ProviderEngine {
     await this.attention(itemId, providerId, outcome);
     if (outcome.status === 'DELIVERED') {
       await this.deliver(itemId, providerId, outcome, callId, durationMs);
+      await this.sensitive?.purgeItem(itemId);
       this.metrics.fulfilmentAttempts.inc({ result: 'delivered' });
       return { status: 'DELIVERED', providerId, providerRef: outcome.providerRef };
     }
@@ -984,9 +991,25 @@ export class ProviderEngine {
     });
   }
 
+  /**
+   * القيم الحساسة لهذا البند (مفكوكة، في الذاكرة فقط) لمحوها من كل نص يعيده المورّد في كل مسار: الشراء والمتابعة
+   * والبحث بالمفتاح وإعادة الإرسال. قيمة تعذّر فكّها لا تُحسب (لا تُرسل أصلًا).
+   */
+  private secretsFor(item: { inputs: Array<{ value: string; isSensitive: boolean }> }): string[] {
+    return secretsOf(item.inputs, (v) => {
+      try {
+        return this.crypto.decrypt(v);
+      } catch {
+        return '';
+      }
+    });
+  }
+
+  /** مدخلات الزبون للمورّد: الحساسة تُفكّ هنا فقط؛ الممحوة (بعد التسليم أو 7 أيام) لا تُرسل. */
   private decryptInputs(inputs: Array<{ fieldKey: string; value: string; isSensitive: boolean }>) {
     return Object.fromEntries(
-      inputs.map((i) => [i.fieldKey, i.isSensitive ? this.crypto.decrypt(i.value) : i.value]),
+      inputs.filter((i) => !(i.isSensitive && isPurged(i.value)))
+        .map((i) => [i.fieldKey, i.isSensitive ? this.crypto.decrypt(i.value) : i.value]),
     );
   }
 
