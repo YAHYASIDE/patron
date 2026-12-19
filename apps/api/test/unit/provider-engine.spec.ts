@@ -742,6 +742,25 @@ describe('ProviderEngine', () => {
         expect(staff.notify).not.toHaveBeenCalled();
       });
 
+      it('the closed order itself still pending under its own ref (deliver-and-close, or a failed lookup) is not a duplicate', async () => {
+        const staff = { notify: jest.fn().mockResolvedValue(null), resolve: jest.fn().mockResolvedValue(undefined) };
+        engine = new ProviderEngine(prisma, registry, crypto, metrics, tracing, undefined, undefined, staff as any);
+        prisma.providerCall.findUnique = jest.fn().mockResolvedValue(row({ errorCode: null, responseBody: { order_id: 'be-9' } }));
+        prisma.orderItem.findUnique.mockResolvedValue({ productNameAr: 'بطاقة', quantity: 1, unitPrice: '10', order: { id: 'o-1', orderNumber: 'PTN-1', currency: 'USD' } });
+        prisma.provider.findUnique = jest.fn().mockResolvedValue({ name: 'Bulk Epin', code: 'bulkepin' });
+        primary.checkStatus = jest.fn()
+          .mockResolvedValueOnce({ status: 'PENDING', providerRef: 'be-9', raw: { order_id: 'be-9', needsStaff: 'أكواد ناقصة' } })
+          .mockRejectedValueOnce(new Error('supplier down'))
+          .mockResolvedValueOnce({ status: 'PENDING', providerRef: 'be-10', raw: { order_id: 'be-10' } });
+
+        expect(await engine.watchReleased('call-rel')).toBeNull();
+        expect(await engine.watchReleased('call-rel')).toBeNull();
+        expect(staff.notify).not.toHaveBeenCalled();
+        // مرجع آخر غير الطلب المغلق: ظهور حقيقي، فيُنبَّه
+        await engine.watchReleased('call-rel');
+        expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.duplicate_purchase', priority: 'URGENT' }));
+      });
+
       it('skips rows whose watch ended, and items with a new open order', async () => {
         prisma.providerCall.findUnique = jest.fn().mockResolvedValue(row({ watchUntil: null }));
         expect(await engine.watchReleased('call-rel')).toBeNull();
@@ -785,6 +804,15 @@ describe('ProviderEngine', () => {
       expect(primary.checkStatus).not.toHaveBeenCalled();
       expect(secondary.fulfil).not.toHaveBeenCalled();
       expect(prisma.providerCall.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-sends the offer first sent, not one the product was relinked to at the same supplier meanwhile', async () => {
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending('unconfirmed:K1', 'PROCESSING', false, { requestBody: { idempotencyKey: 'K1', sku: 'SKU_FIRST' } }));
+      primary.fulfil.mockResolvedValue(delivered('ext-9'));
+
+      await engine.pollItem('item-1');
+
+      expect(primary.fulfil.mock.calls[0][0]).toMatchObject({ idempotencyKey: 'K1', providerSku: 'SKU_FIRST' });
     });
 
     it('a transport error while re-asking keeps it pending, with no new log row', async () => {
