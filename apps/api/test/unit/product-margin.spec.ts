@@ -55,11 +55,13 @@ describe('per-product margin (owner, 19 Dec 2026)', () => {
   });
 });
 
-describe('ProductsService.setMargin', () => {
+describe('ProductsService.setMargin / previewMargin', () => {
   let prisma: any;
   let service: ProductsService;
+  const funded = { code: 'bulkepin', balance: 100, balanceCurrency: 'USD', balanceAt: new Date(), isActive: true, isHealthy: true };
   const row = (o: Record<string, unknown> = {}) => ({
-    id: 'p1', sellPrice: 11, costPrice: 10, discountPercent: null, metadata: {}, prices: [{ id: 'mru', currencyCode: 'MRU', sellPrice: 440 }], ...o,
+    id: 'p1', sellPrice: 11, costPrice: 10, discountPercent: null, metadata: {}, prices: [{ id: 'mru', currencyCode: 'MRU', sellPrice: 440 }],
+    providers: [{ providerCost: 10.3, isActive: true, provider: funded }], ...o,
   });
 
   beforeEach(() => {
@@ -68,6 +70,7 @@ describe('ProductsService.setMargin', () => {
       productPrice: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'p1' }]),
       fxRate: { findMany: jest.fn().mockResolvedValue([{ quoteCurrency: 'MRU', rate: { gt: () => true, toString: () => '39.8' } }]) },
       currency: { findMany: jest.fn().mockResolvedValue([{ code: 'MRU', roundingStep: null, decimals: 2 }]) },
     };
@@ -75,15 +78,33 @@ describe('ProductsService.setMargin', () => {
     service = new ProductsService(prisma, {} as any);
   });
 
-  it('stores the margin and reprices USD and fixed prices at once, audited', async () => {
+  it('locks the row first, stores the margin and reprices USD and fixed prices at once, audited', async () => {
     const res = await service.setMargin('p1', 20, 'owner');
-    expect(res).toMatchObject({ marginPercent: 20, repriced: true, sellPrice: 12 });
+    expect(res).toMatchObject({ marginPercent: 20, repriced: true, sellPrice: 12, mru: 478, lowered: false, costBase: 10, costStale: false });
+    expect((prisma.$queryRaw.mock.calls[0][0] as string[]).join('?')).toContain('FOR UPDATE');
     const sqls = prisma.$executeRaw.mock.calls.map((c: any[]) => c[0].join('?'));
     expect(sqls[0]).toContain('jsonb_build_object');
     expect(prisma.$executeRaw.mock.calls[1]).toContain(12);
-    expect(sqls[1]).toContain(`NOT (COALESCE(metadata, '{}'::jsonb) ? 'priceLocked')`);
-    expect(prisma.productPrice.updateMany).toHaveBeenCalledWith({ where: { id: 'mru', isActive: true }, data: { sellPrice: 478 } });
+    // السعر الثابت يتغيّر فقط إن بقي كما قُرئ
+    expect(prisma.productPrice.updateMany).toHaveBeenCalledWith({ where: { id: 'mru', isActive: true, sellPrice: 440 }, data: { sellPrice: 478 } });
     expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'catalog.product.margin' }) }));
+  });
+
+  it('a lower margin lowers the price now, and the preview says so without writing', async () => {
+    const preview = await service.previewMargin('p1', 5);
+    expect(preview).toMatchObject({ currentSellPrice: 11, sellPrice: 10.5, lowers: true, mru: 418 });
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+    expect(await service.setMargin('p1', 5, 'owner')).toMatchObject({ repriced: true, lowered: true, sellPrice: 10.5 });
+  });
+
+  it('a stale cost (below today\'s funded link caps) is replaced by cap ÷ 1.03 and flagged', async () => {
+    prisma.product.findFirst.mockResolvedValue(row({ costPrice: 8, providers: [
+      { providerCost: 10.3, isActive: true, provider: funded },
+      { providerCost: 9, isActive: true, provider: { ...funded, code: 'fazercards', balance: 0 } },
+    ] }));
+    const res = await service.previewMargin('p1', 10);
+    expect(res).toMatchObject({ costBase: 10, costStale: true, sellPrice: 11 });
   });
 
   it('a locked price keeps its price; the margin is still stored and the reason says so', async () => {
@@ -94,15 +115,8 @@ describe('ProductsService.setMargin', () => {
     expect(prisma.productPrice.updateMany).not.toHaveBeenCalled();
   });
 
-  it('locked in the meantime (guarded update touched nothing): no price change', async () => {
-    prisma.$executeRaw.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
-    const res = await service.setMargin('p1', 30, 'owner');
-    expect(res).toMatchObject({ repriced: false, reason: 'locked' });
-    expect(prisma.productPrice.updateMany).not.toHaveBeenCalled();
-  });
-
   it('unknown cost or reset to default: stored without repricing', async () => {
-    prisma.product.findFirst.mockResolvedValue(row({ costPrice: null }));
+    prisma.product.findFirst.mockResolvedValue(row({ costPrice: null, providers: [] }));
     expect(await service.setMargin('p1', 15, 'owner')).toMatchObject({ repriced: false, reason: 'no_cost' });
     prisma.product.findFirst.mockResolvedValue(row({ metadata: { marginPercent: 15 } }));
     const res = await service.setMargin('p1', null, 'owner');
@@ -111,7 +125,9 @@ describe('ProductsService.setMargin', () => {
   });
 
   it('unknown product → 404', async () => {
-    prisma.product.findFirst.mockResolvedValue(null);
+    prisma.$queryRaw.mockResolvedValue([]);
     await expect(service.setMargin('x', 10, 'owner')).rejects.toBeInstanceOf(NotFoundException);
+    prisma.product.findFirst.mockResolvedValue(null);
+    await expect(service.previewMargin('x', 10)).rejects.toBeInstanceOf(NotFoundException);
   });
 });

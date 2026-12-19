@@ -347,6 +347,17 @@ describe('SupplyFeasibilityService (قبل قبول الطلب)', () => {
     expect(live.quoteMany).not.toHaveBeenCalled();
   });
 
+  it('فحص الرصيد يسبق مهلة الأسعار: سطر غير مموّل يُرفض ولو علق سؤال سعر سطر آخر', async () => {
+    const now = new Date();
+    registry.candidatesFor.mockImplementation((id: string) => Promise.resolve(id === 'poor'
+      ? [{ providerId: 'prov-be', providerSku: 'topups:a:b', providerCost: '9', provider: { code: 'bulkepin', balance: 0, balanceCurrency: 'USD', balanceAt: now } }]
+      : links));
+    live.quoteMany.mockReturnValue(new Promise(() => undefined)); // لا جواب أبدًا
+    const err = await service.assertFeasible([line({ productId: 'ok' }), line({ productId: 'poor' })], ctx()).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ error: 'PRODUCT_UNAVAILABLE', productId: 'poor' });
+    expect(live.quoteMany).not.toHaveBeenCalled();
+  });
+
   it('يُحكم بالمموّلين وحدهم: رصيد يكفي قطعة لا يكفي ثلاثًا، ومورّد مموّل واحد يكفي', async () => {
     const now = new Date();
     const poor = { providerId: 'prov-be', providerSku: 'topups:a:b', providerCost: '9', provider: { code: 'bulkepin', balance: 20, balanceCurrency: 'USD', balanceAt: now } };

@@ -441,6 +441,12 @@ second purchase. Test offer 999 proves the token without real stock.
   `components/MarginCard.tsx` on the product page. `followDecision` takes `marginPercent`: with an override it raises to
   exactly that margin (also when the margin fell below it: reason `margin`), never lowers; without one the old rule.
   Price watch (GamesDrop) and the top-ups nightly follow pass it; imports start at the default 10%.
+  Payment review (19 Dec 2026): `setMargin` locks the row (`SELECT … FOR UPDATE`) and computes inside the transaction
+  (fixed prices updated only if unchanged); cost base = max(costPrice, cheapest active funded link cap ÷ 1.03), flagged
+  `costStale`; `GET /admin/catalog/products/:id/margin?marginPercent=` previews (USD, MRU, `lowers`) and the card asks for
+  confirmation before a lower price. Feasibility runs the DB-only balance check for every line before the 7 s
+  live-quote race. The health check raises HIGH `provider.balance_stale:<id>` when a strict supplier with active links
+  has no balance read for 30 min (resolved once read again).
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another

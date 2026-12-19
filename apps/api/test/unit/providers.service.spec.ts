@@ -19,6 +19,7 @@ describe('ProvidersService', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
+      productProvider: { count: jest.fn().mockResolvedValue(0) },
     };
     registry = {
       credentialsFor: jest.fn().mockResolvedValue({ adapter, creds: { apiKey: 'k' } }),
@@ -78,6 +79,37 @@ describe('ProvidersService', () => {
         (c: any) => c[0].data.isHealthy !== undefined,
       );
       expect(healthUpdate[0].data.isHealthy).toBe(true);
+    });
+
+    describe('stale balance at a strict supplier (its products disappear from the store)', () => {
+      it('tells the owner once when the balance could not be read for 30 min and it has active links', async () => {
+        adapter.getBalance.mockRejectedValue(new Error('401'));
+        prisma.productProvider.count.mockResolvedValue(12);
+        prisma.provider.findMany.mockResolvedValue([
+          { id: 'p1', code: 'bulkepin', name: 'Bulk Epin', lowBalanceAlert: null, balanceAt: new Date(Date.now() - 31 * 60_000) },
+        ]);
+        await service.runHealthChecks();
+        expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'provider.balance_stale', priority: 'HIGH', dedupeKey: 'provider.balance_stale:p1', link: '/suppliers/p1',
+        }));
+      });
+
+      it('stays quiet while fresh, without links, or for a non-strict supplier; resolves once read again', async () => {
+        adapter.getBalance.mockRejectedValue(new Error('down'));
+        prisma.productProvider.count.mockResolvedValue(5);
+        prisma.provider.findMany.mockResolvedValue([
+          { id: 'p1', code: 'fazercards', name: 'Fazer', lowBalanceAlert: null, balanceAt: new Date() },
+          { id: 'p2', code: 'gamesdrop', name: 'GD', lowBalanceAlert: null, balanceAt: null },
+        ]);
+        await service.runHealthChecks();
+        prisma.productProvider.count.mockResolvedValue(0);
+        prisma.provider.findMany.mockResolvedValue([{ id: 'p3', code: 'reloadly', name: 'RL', lowBalanceAlert: null, balanceAt: null }]);
+        await service.runHealthChecks();
+        expect(staff.notify).not.toHaveBeenCalled();
+        adapter.getBalance.mockResolvedValue({ balance: 5, currency: 'USD' });
+        await service.runHealthChecks();
+        expect(staff.resolve).toHaveBeenCalledWith('provider.balance_stale:p3');
+      });
     });
 
     it('warns but stays healthy when the balance is under the low-balance alert', async () => {

@@ -4,6 +4,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CategoriesService } from './categories.service';
 import { GamesService } from './games.service';
 import { ProductsService } from './products.service';
+import { MARGIN_MAX, MARGIN_MIN } from '../providers/price-follow';
 import { PricingService } from './pricing.service';
 import { CodeStockService } from './code-stock.service';
 import { Public } from '../../common/decorators/public.decorator';
@@ -140,6 +141,16 @@ export class CatalogAdminController {
   @RequirePermissions('catalog.write', 'catalog.pricing') @Patch('products/:id/price-lock')
   setPriceLock(@Param('id', ParseUUIDPipe) id: string, @Body() dto: PriceLockDto, @CurrentUser('id') actorId: string) {
     return this.products.setPriceLock(id, dto.locked, actorId);
+  }
+
+  // معاينة الهامش قبل حفظه (لا كتابة): السعر الجديد بالدولار والأوقية، وهل ينخفض
+  @RequirePermissions('catalog.write', 'catalog.pricing') @Get('products/:id/margin')
+  previewMargin(@Param('id', ParseUUIDPipe) id: string, @Query('marginPercent') raw?: string) {
+    const n = raw === undefined || raw === '' ? null : Number(raw);
+    if (n !== null && !(Number.isFinite(n) && n >= MARGIN_MIN && n <= MARGIN_MAX)) {
+      throw new BadRequestException({ error: 'MARGIN_INVALID', message: 'الهامش رقم بين 1 و500.' });
+    }
+    return this.products.previewMargin(id, n === null ? null : Math.round(n * 100) / 100);
   }
 
   // هامش الربح لهذا المنتج: يعيد تسعيره فورًا (ما لم يكن سعره مجمّدًا)، ويتبعه الفحص الليلي عند غلاء المورّد

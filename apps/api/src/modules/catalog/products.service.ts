@@ -2,6 +2,8 @@ import { BadRequestException, Injectable, NotFoundException, Optional } from '@n
 import { Prisma } from '@prisma/client';
 import { DEFAULT_MARGIN_PERCENT, MARGIN_KEY, marginOf, marginPrices, priceLockOf } from '../providers/price-follow';
 import { currencyStepsOf, usdRatesOf } from '../providers/price-context';
+import { funded, type BalanceSnapshot } from '../providers/supplier-balance';
+import { COST_SLACK } from '../../bootstrap/supplier-pack';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { paginate } from '../../common/dto/pagination.dto';
 import { PricingService } from './pricing.service';
@@ -367,34 +369,80 @@ export class ProductsService {
   }
 
   /**
-   * هامش ربح هذا المنتج (طلب المالك، 19 ديسمبر 2026). يُحفظ في metadata.marginPercent بدمج jsonb (كالتجميد)، ثم:
-   * - سعره مجمّد: يُحفظ الهامش ولا يتغيّر السعر (reason locked)؛
-   * - تكلفته مجهولة: يُحفظ ولا يُعاد التسعير (no_cost)؛
-   * - إلغاء الهامش (null): يعود المنتج إلى القاعدة المعتادة دون تغيير سعره الآن (default)؛
-   * - غير ذلك: سعر البيع بالدولار وكل سعر ثابت مفعّل = التكلفة × (1 + الهامش) بعد الخصم، مقرّبًا لأعلى، في معاملة
-   *   واحدة محروسة بعدم التجميد والحذف. العملات المحسوبة من الدولار تتبعه وحدها.
+   * ما سيحدث لسعر المنتج بهذا الهامش، من صف مقروء (للمعاينة وللحفظ معًا):
+   * - أساس التكلفة = الأكبر بين costPrice وأرخص حدّ شراء لرابط مفعّل عند مورّد مموّل ÷ 1.03 (حدّ الشراء = التكلفة
+   *   + 3%)، فلا يُسعَّر على تكلفة قديمة أقل من سعر المورّد اليوم؛ costStale = استُعمل حدّ الرابط؛
+   * - السعر المجمّد لا يتغيّر (locked)، والتكلفة المجهولة لا تُسعَّر (no_cost)، وإلغاء الهامش لا يغيّر السعر (default).
+   */
+  private async marginPlan(
+    p: {
+      sellPrice: Prisma.Decimal; costPrice: Prisma.Decimal | null; discountPercent: number | null; metadata: Prisma.JsonValue;
+      prices: Array<{ id: string; currencyCode: string; sellPrice: Prisma.Decimal }>;
+      providers: Array<{ providerCost: Prisma.Decimal; isActive: boolean; provider: BalanceSnapshot & { isActive: boolean; isHealthy: boolean } }>;
+    },
+    marginPercent: number | null,
+  ) {
+    const now = Date.now();
+    const caps = p.providers
+      .filter((l) => l.isActive && l.provider.isActive && l.provider.isHealthy && funded(l.provider, Number(l.providerCost), now))
+      .map((l) => Number(l.providerCost));
+    const fromLinks = caps.length ? Math.round((Math.min(...caps) / COST_SLACK) * 10_000) / 10_000 : null;
+    const cost = p.costPrice !== null ? Number(p.costPrice) : null;
+    const costBase = cost !== null && cost > 0 ? Math.max(cost, fromLinks ?? 0) : fromLinks;
+    const costStale = costBase !== null && fromLinks !== null && costBase === fromLinks && (cost ?? 0) < fromLinks;
+    const locked = !!priceLockOf(p.metadata);
+    const reason: 'locked' | 'no_cost' | 'default' | null = marginPercent === null ? 'default' : locked ? 'locked' : !costBase || costBase <= 0 ? 'no_cost' : null;
+    const fixed = p.prices.map((x) => ({ id: x.id, currencyCode: x.currencyCode, sellPrice: Number(x.sellPrice) }));
+    const codes = [...new Set(['MRU', ...fixed.map((f) => f.currencyCode)])];
+    const [rates, steps] = await Promise.all([usdRatesOf(this.prisma, codes), currencyStepsOf(this.prisma, codes)]);
+    const next = reason === null ? marginPrices({ discountPercent: p.discountPercent, fixed }, costBase!, marginPercent!, rates, steps) : null;
+    const sellPrice = next?.sellPrice ?? Number(p.sellPrice);
+    // الأوقية كما يراها الزبون: السعر الثابت إن وُجد، وإلا المحسوب من الدولار مقرّبًا لأعلى
+    const mruFixed = fixed.find((f) => f.currencyCode === 'MRU');
+    const mruRate = rates.get('MRU');
+    const mru = mruFixed
+      ? (next?.fixed.find((f) => f.id === mruFixed.id)?.to ?? mruFixed.sellPrice)
+      : mruRate ? Math.ceil(Math.round(sellPrice * mruRate * 1e6) / 1e6) : null;
+    return { next, reason, costBase, costStale, sellPrice, currentSellPrice: Number(p.sellPrice), mru, lowers: !!next && next.sellPrice < Number(p.sellPrice) };
+  }
+
+  private readonly marginSelect = {
+    id: true, sellPrice: true, costPrice: true, discountPercent: true, metadata: true,
+    prices: { where: { isActive: true }, select: { id: true, currencyCode: true, sellPrice: true } },
+    providers: {
+      select: {
+        providerCost: true, isActive: true,
+        provider: { select: { code: true, balance: true, balanceCurrency: true, balanceAt: true, isActive: true, isHealthy: true } },
+      },
+    },
+  } as const;
+
+  /** معاينة الهامش قبل حفظه: السعر الجديد بالدولار والأوقية، وهل ينخفض، دون أي كتابة. */
+  async previewMargin(id: string, marginPercent: number | null) {
+    const p = await this.prisma.product.findFirst({ where: { id, deletedAt: null }, select: this.marginSelect });
+    if (!p) throw new NotFoundException('Product not found');
+    const plan = await this.marginPlan(p, marginPercent);
+    return {
+      id, marginPercent, currentMarginPercent: marginOf(p.metadata), defaultMarginPercent: DEFAULT_MARGIN_PERCENT,
+      currentSellPrice: plan.currentSellPrice, sellPrice: plan.sellPrice, mru: plan.mru, lowers: plan.lowers,
+      costBase: plan.costBase, costStale: plan.costStale, ...(plan.reason && { reason: plan.reason }),
+    };
+  }
+
+  /**
+   * هامش ربح هذا المنتج (طلب المالك، 19 ديسمبر 2026). في معاملة واحدة يُقفل صف المنتج (FOR UPDATE) ثم يُقرأ ويُحسب،
+   * فلا يكتب فحص الأسعار فوقه في اللحظة نفسها (وكتابته محروسة بالسعر المقروء فتتخطّاه بعدها). يُحفظ الهامش في
+   * metadata.marginPercent بدمج jsonb، ثم يُعاد التسعير: سعر الدولار وكل سعر ثابت مفعّل = أساس التكلفة × (1 + الهامش)
+   * بعد الخصم، مقرّبًا لأعلى، وقد يرفع السعر أو يخفضه (marginPlan يذكر الحالات التي لا يتغيّر فيها).
    */
   async setMargin(id: string, marginPercent: number | null, actorId: string) {
-    const p = await this.prisma.product.findFirst({
-      where: { id, deletedAt: null },
-      select: {
-        id: true, sellPrice: true, costPrice: true, discountPercent: true, metadata: true,
-        prices: { where: { isActive: true }, select: { id: true, currencyCode: true, sellPrice: true } },
-      },
-    });
-    if (!p) throw new NotFoundException('Product not found');
-    const before = { marginPercent: marginOf(p.metadata), sellPrice: Number(p.sellPrice) };
-    const locked = !!priceLockOf(p.metadata);
-    const cost = p.costPrice !== null ? Number(p.costPrice) : null;
-    let reason: 'locked' | 'no_cost' | 'default' | null = marginPercent === null ? 'default' : locked ? 'locked' : !cost || cost <= 0 ? 'no_cost' : null;
-    let next: ReturnType<typeof marginPrices> | null = null;
-    if (reason === null) {
-      const fixed = p.prices.map((x) => ({ id: x.id, currencyCode: x.currencyCode, sellPrice: Number(x.sellPrice) }));
-      const codes = fixed.map((f) => f.currencyCode);
-      const [rates, steps] = await Promise.all([usdRatesOf(this.prisma, codes), currencyStepsOf(this.prisma, codes)]);
-      next = marginPrices({ discountPercent: p.discountPercent, fixed }, cost!, marginPercent!, rates, steps);
-    }
-    await this.prisma.$transaction(async (tx) => {
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM products WHERE id = ${id}::uuid AND "deletedAt" IS NULL FOR UPDATE`;
+      if (!locked.length) throw new NotFoundException('Product not found');
+      const p = await tx.product.findFirst({ where: { id, deletedAt: null }, select: this.marginSelect });
+      if (!p) throw new NotFoundException('Product not found');
+      const before = { marginPercent: marginOf(p.metadata), sellPrice: Number(p.sellPrice) };
+      const plan = await this.marginPlan(p, marginPercent);
       if (marginPercent === null) {
         await tx.$executeRaw`
           UPDATE products SET metadata = COALESCE(metadata, '{}'::jsonb) - ${MARGIN_KEY}::text, "updatedAt" = now()
@@ -405,31 +453,28 @@ export class ProductsService {
             "updatedAt" = now()
           WHERE id = ${id}::uuid AND "deletedAt" IS NULL`;
       }
-      if (next) {
-        const n = await tx.$executeRaw`
-          UPDATE products SET "sellPrice" = ${next.sellPrice}, "updatedAt" = now()
-          WHERE id = ${id}::uuid AND "deletedAt" IS NULL AND NOT (COALESCE(metadata, '{}'::jsonb) ? 'priceLocked')`;
-        if (n === 0) {
-          // جُمّد السعر في اللحظة نفسها: الهامش محفوظ والسعر كما هو
-          reason = 'locked';
-          next = null;
-        } else {
-          for (const f of next.fixed) {
-            await tx.productPrice.updateMany({ where: { id: f.id, isActive: true }, data: { sellPrice: f.to } });
-          }
+      if (plan.next) {
+        await tx.$executeRaw`
+          UPDATE products SET "sellPrice" = ${plan.next.sellPrice}, "updatedAt" = now()
+          WHERE id = ${id}::uuid AND "deletedAt" IS NULL`;
+        for (const f of plan.next.fixed) {
+          await tx.productPrice.updateMany({ where: { id: f.id, isActive: true, sellPrice: f.from }, data: { sellPrice: f.to } });
         }
       }
       await tx.auditLog.create({
         data: {
           userId: actorId, action: 'catalog.product.margin', entityType: 'Product', entityId: id,
-          before, after: { marginPercent, sellPrice: next?.sellPrice ?? before.sellPrice, fixed: next?.fixed ?? [], reason },
+          before,
+          after: {
+            marginPercent, sellPrice: plan.sellPrice, fixed: plan.next?.fixed ?? [], reason: plan.reason, costBase: plan.costBase, costStale: plan.costStale,
+          },
         },
       });
-    });
-    return {
-      id, marginPercent, defaultMarginPercent: DEFAULT_MARGIN_PERCENT, repriced: !!next,
-      sellPrice: next?.sellPrice ?? before.sellPrice, ...(reason && { reason }),
-    };
+      return {
+        id, marginPercent, defaultMarginPercent: DEFAULT_MARGIN_PERCENT, repriced: !!plan.next, sellPrice: plan.sellPrice, mru: plan.mru,
+        lowered: plan.lowers, costBase: plan.costBase, costStale: plan.costStale, ...(plan.reason && { reason: plan.reason }),
+      };
+    }, { timeout: 20_000 });
   }
 
   async remove(id: string, actorId: string) {
