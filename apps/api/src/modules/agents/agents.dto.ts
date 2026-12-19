@@ -49,6 +49,39 @@ export class UpdateAgentDto {
 
   @IsOptional() @ValidateIf((_o, v) => v !== null) @IsString() @MaxLength(500)
   note?: string | null;
+
+  /** سعر الجملة لهذا المندوب (يعمل فقط مع تفعيل الإعداد العام). */
+  @IsOptional() @IsBoolean()
+  wholesaleEnabled?: boolean;
+
+  /** هامش خاص فوق التكلفة بالمئة؛ null = هامش الإعداد العام. لا ينزل تحت الحد الأدنى العام. */
+  @IsOptional() @ValidateIf((_o, v) => v !== null) @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100)
+  wholesaleMarginPercent?: number | null;
+}
+
+/** إعداد «سعر الجملة للمندوبين» العام. */
+export class WholesaleSettingsDto {
+  @ApiProperty() @IsBoolean()
+  enabled!: boolean;
+
+  @ApiProperty({ example: 5, description: 'هامش سعر الجملة فوق التكلفة (بالمئة)' })
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100)
+  marginPercent!: number;
+
+  @ApiProperty({ example: 1, description: 'أقل هامش فوق تكلفة المورّد (بالمئة)' })
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100)
+  minMarginPercent!: number;
+}
+
+/** منتجات صفحة يعرضها المتجر لمندوب: يُرجع سعر الجملة وسعر البيع المقترح والربح. */
+export class AgentPricesDto {
+  @ApiProperty({ type: [String] })
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(60) @ArrayUnique() @IsUUID('all', { each: true })
+  productIds!: string[];
+
+  @ApiProperty({ example: 'MRU' })
+  @Transform(upper) @IsString() @Matches(/^[A-Z]{3}$/)
+  currency!: string;
 }
 
 export class QueryAgentsDto {

@@ -54,11 +54,13 @@ export class CommissionsService {
       const order = await tx.order.findUnique({
         where: { id: orderId },
         select: {
-          id: true, orderNumber: true, status: true, totalBase: true, baseCurrency: true, agentId: true,
+          id: true, orderNumber: true, status: true, totalBase: true, baseCurrency: true, agentId: true, priceTier: true,
           agent: { select: { commissionType: true, commissionValue: true } },
         },
       });
       if (!order?.agentId || !order.agent) return { action: 'none' as const };
+      // حارس ثانٍ: شراء بسعر الجملة لا عمولة عليه أبدًا، حتى لو نُسب لمندوب
+      if (order.priceTier === 'WHOLESALE') return { action: 'none' as const };
 
       const refunded = await tx.refund.aggregate({
         where: { orderId, status: 'PROCESSED' },

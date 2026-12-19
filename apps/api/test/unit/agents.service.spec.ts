@@ -51,6 +51,7 @@ describe('AgentsService (unit)', () => {
       },
       user: { findMany: jest.fn().mockResolvedValue([]) },
       order: { count: jest.fn().mockResolvedValue(1) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     audit = { record: jest.fn().mockResolvedValue(undefined) };
     staff = { resolve: jest.fn().mockResolvedValue(undefined) };
@@ -193,6 +194,17 @@ describe('AgentsService (unit)', () => {
       const me = await self.me('u1');
       expect(me).toMatchObject({ code: 'K7MXQ2', sharePath: '/?ref=K7MXQ2', counts: { referrals: 2, orders: 3, paidOrders: 1 } });
       expect(prisma.agent.findUnique.mock.calls[0][0].where).toEqual({ userId: 'u1' });
+      expect(me.wholesale).toEqual({ enabled: false, month: [] });
+    });
+
+    it('shows wholesale on, with this month purchases and profit per currency (never cost)', async () => {
+      prisma.agent.findUnique.mockResolvedValue(agentRow);
+      prisma.$queryRaw.mockResolvedValue([{ currency: 'MRU', orders: 2, spent: '950', profit: '50' }]);
+      const wholesale = { termsFor: jest.fn().mockResolvedValue({ agentId: 'ag1' }) };
+      const me = await new AgentSelfService(prisma, service, wholesale as any).me('u1');
+      expect(me.wholesale).toEqual({ enabled: true, month: [{ currency: 'MRU', orders: 2, spent: '950', profit: '50' }] });
+      expect(wholesale.termsFor).toHaveBeenCalledWith('u1');
+      expect(JSON.stringify(me.wholesale)).not.toMatch(/cost|margin/i);
     });
 
     it('lists referrals with first names and masked numbers only', async () => {
@@ -222,7 +234,11 @@ describe('AgentsService (unit)', () => {
       const ok = () => jest.fn().mockResolvedValue({});
       const agents = { findAll: ok(), create: ok(), findOne: ok(), update: ok(), recordPayout: ok(), statement: jest.fn().mockResolvedValue({}) };
       const commissions = { syncAgent: jest.fn().mockResolvedValue({ orders: 0 }) };
-      const admin = new AgentsAdminController(agents as any, commissions as any);
+      const wholesale = { settings: ok(), setSettings: ok() };
+      const admin = new AgentsAdminController(agents as any, commissions as any, wholesale as any);
+      await admin.wholesaleSettings();
+      await admin.setWholesaleSettings({ enabled: true, marginPercent: 5, minMarginPercent: 1 }, 'a');
+      expect(wholesale.setSettings).toHaveBeenCalledWith({ enabled: true, marginPercent: 5, minMarginPercent: 1 }, 'a');
       await admin.findAll({});
       await admin.create({ commissionType: 'FIXED', commissionValue: 1, userId: 'u' }, 'a');
       await admin.findOne('ag1');

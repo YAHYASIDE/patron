@@ -57,7 +57,7 @@ export class SupplyFeasibilityService implements SupplyCheck {
     // خطأ غير متوقع في الفحص (قاعدة البيانات مثلًا) لا يمنع الطلب: يُقبل كما قبل، والحرس عند الشراء باقٍ
     const checks = Promise.all(
       auto.map((line) =>
-        this.checkLine(line, ctx.fxRate).catch((err) => {
+        this.checkLine(line, ctx).catch((err) => {
           this.logger.error(`supplier price check for ${line.productId} failed: ${(err as Error)?.message ?? err}`);
           return null;
         }),
@@ -82,12 +82,14 @@ export class SupplyFeasibilityService implements SupplyCheck {
   }
 
   /** null إن أمكن الشراء أو لم يُعرف (فيُقبل)، وإلا تفاصيل الرفض. */
-  private async checkLine(line: SupplyLine, fxRate: Prisma.Decimal) {
+  private async checkLine(line: SupplyLine, ctx: SupplyContext) {
+    const order = { fxRate: ctx.fxRate, fxMarkup: ctx.fxMarkup ?? null, wholesaleMinMarginPercent: ctx.wholesaleMinMarginPercent ?? null };
     const links = await this.registry.candidatesFor(line.productId);
     if (links.length === 0) return null; // assertAvailable رفضه قبل هذا إن لم يكن له مورّد
     // الحدّ نفسه الذي يحرس الشراء (purchaseCap على سعر البند في الطلب): سعر القطعة بعد خصم المنتج ÷ سعر
     // الصرف ناقص سنت، بلا حصة الكوبون؛ فالكوبون قد يأخذ الهامش كله بقاعدة المالك ولا يمنع الشراء
-    const guards = links.map((link) => purchaseCap({ unitPrice: line.unitPrice, order: { fxRate } }, link.providerCost));
+    // (وعرض الجملة بحدّه الأضيق: ÷ هامش الصرف ÷ (1 + الحد الأدنى))
+    const guards = links.map((link) => purchaseCap({ unitPrice: line.unitPrice, order }, link.providerCost));
     const judge = (quotes: SupplierQuote[]) =>
       links.map((link, i) => {
         const verdict = judgeQuote(quotes[i], guards[i]);

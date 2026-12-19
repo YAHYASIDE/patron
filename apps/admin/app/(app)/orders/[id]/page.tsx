@@ -128,6 +128,8 @@ type Order = {
   /** How the order was paid, which decides where a refund can go. */
   refundGateway?: string | null;
   adminNote?: string | null;
+  /** WHOLESALE = شراء مندوب بسعر الجملة (محفظة فقط، بلا عمولة). */
+  priceTier?: 'RETAIL' | 'WHOLESALE';
 };
 type RefundRow = {
   id: string;
@@ -243,6 +245,14 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
           </h1>
           <div className="mt-2 flex items-center gap-2">
             <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${chip.cls}`}>{chip.label}</span>
+            {order.priceTier === 'WHOLESALE' && (
+              <span
+                title="شراء مندوب بسعر الجملة: دُفع من المحفظة، ولا عمولة عليه"
+                className="rounded-full bg-teal/12 px-2.5 py-1 text-xs font-bold text-teal"
+              >
+                جملة
+              </span>
+            )}
             <span className="text-xs text-muted">{dateTime(order.createdAt)}</span>
           </div>
         </div>

@@ -37,6 +37,9 @@ export class ReportsController {
 
   @Get('profit') profit(@Query() dto: DateRangeDto) { return this.reports.profit(dto); }
 
+  @ApiOperation({ summary: 'مبيعات الجملة ومبيعات الزبائن وهامش كل منهما' })
+  @Get('price-tiers') priceTiers(@Query() dto: DateRangeDto) { return this.reports.priceTiers(dto); }
+
   @Get('providers') providers(@Query() dto: DateRangeDto) { return this.reports.providerPerformance(dto); }
 
   @Get('providers/fulfilment') providerFulfilment(@Query() dto: DateRangeDto) {

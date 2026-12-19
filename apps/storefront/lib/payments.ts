@@ -21,8 +21,9 @@ export const PAYMENT_WINDOW_MIN = 30;
  * covers it. A card is offered in every country once the owner has connected a
  * card account (the API lists STRIPE only then); the card is typed on Stripe's
  * own page, never here.
+ * سعر الجملة (walletOnly): المحفظة وحدها، وتغيب إن لم يكفِ الرصيد فتعرض الصفحة رابط الشحن.
  */
-export function useUsableMethods(amount: number | null, currency: string | null) {
+export function useUsableMethods(amount: number | null, currency: string | null, walletOnly = false) {
   const [methods, setMethods] = useState<string[] | null>(null);
 
   useEffect(() => {
@@ -32,13 +33,13 @@ export function useUsableMethods(amount: number | null, currency: string | null)
       ([codes, wallets]) => {
         if (!alive) return;
         const balance = Number(wallets.find((w) => w.currencyCode === currency)?.balance ?? 0);
-        setMethods(codes.filter((c) => c !== 'WALLET' || balance >= amount));
+        setMethods(codes.filter((c) => (c !== 'WALLET' ? !walletOnly : balance >= amount)));
       },
     );
     return () => {
       alive = false;
     };
-  }, [amount, currency]);
+  }, [amount, currency, walletOnly]);
 
   return methods;
 }

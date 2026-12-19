@@ -121,6 +121,49 @@ describe('OrdersService', () => {
       expect(tx.order.create.mock.calls[0][0].data.agentId).toBe('ag1');
     });
 
+    it('a wholesale order (agent buying at wholesale) is credited to nobody, even when agent B referred agent A', async () => {
+      const base = makeQuote();
+      const quote = makeQuote({
+        priceTier: 'WHOLESALE', fxMarkup: D(1), wholesaleMinMarginPercent: D(1),
+        items: [{ ...base.items[0], unitPrice: D('10.5'), lineTotal: D(21), listUnitPrice: D(12) }],
+      });
+      prisma.checkoutQuote.findUnique.mockResolvedValue(quote);
+      tx.user.findUnique.mockResolvedValue({ referredByAgent: { id: 'agB', userId: 'agent-b-user', isActive: true } });
+      await service.createFromQuote('u1', 'q1', meta);
+      const data = tx.order.create.mock.calls[0][0].data;
+      expect(data.priceTier).toBe('WHOLESALE');
+      expect(data.agentId).toBeNull();
+      expect(tx.user.findUnique).not.toHaveBeenCalled();
+      // السعر المجمّد في العرض يُنسخ كما هو
+      expect(data.items.create[0].unitPrice.toString()).toBe('10.5');
+      expect(data.items.create[0].listUnitPrice.toString()).toBe('12');
+      // حدّ الشراء الخاص بالجملة يصل إلى الطلب كما جُمّد
+      expect(data.fxMarkup.toString()).toBe('1');
+      expect(data.wholesaleMinMarginPercent.toString()).toBe('1');
+    });
+
+    it('a wholesale quote is refused (and expired) when the agent is no longer eligible', async () => {
+      prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote({ priceTier: 'WHOLESALE' }));
+      prisma.checkoutQuote.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      const wholesale = { termsFor: jest.fn().mockResolvedValue(null) };
+      const svc = new OrdersService(prisma, crypto, outbox, audit, reference, undefined, wholesale as any);
+      await expect(svc.createFromQuote('u1', 'q1', meta)).rejects.toMatchObject({ response: { error: 'WHOLESALE_NOT_ELIGIBLE' } });
+      expect(tx.order.create).not.toHaveBeenCalled();
+      expect(prisma.checkoutQuote.updateMany.mock.calls[0][0].data).toEqual({ status: 'EXPIRED' });
+
+      // still eligible → the order is made
+      wholesale.termsFor.mockResolvedValue({ agentId: 'ag1' });
+      await svc.createFromQuote('u1', 'q1', meta);
+      expect(tx.order.create).toHaveBeenCalled();
+    });
+
+    it('a retail quote never asks for wholesale eligibility', async () => {
+      prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote());
+      const wholesale = { termsFor: jest.fn() };
+      await new OrdersService(prisma, crypto, outbox, audit, reference, undefined, wholesale as any).createFromQuote('u1', 'q1', meta);
+      expect(wholesale.termsFor).not.toHaveBeenCalled();
+    });
+
     it('credits nobody when the referring agent was deactivated, or is the customer', async () => {
       prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote());
       tx.user.findUnique.mockResolvedValueOnce({ referredByAgent: { id: 'ag1', userId: 'agent-user', isActive: false } });

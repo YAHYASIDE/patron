@@ -123,6 +123,9 @@ function Agents() {
                   <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${a.isActive ? 'bg-ok/12 text-ok' : 'bg-ink-400/15 text-muted'}`}>
                     {a.isActive ? 'نشط' : 'موقوف'}
                   </span>
+                  {a.wholesaleEnabled && (
+                    <span className="rounded-full bg-teal/12 px-2 py-0.5 text-[11px] font-bold text-teal">جملة</span>
+                  )}
                 </div>
                 {a.user.phone && (
                   <div dir="ltr" className="mt-0.5 text-right text-sm text-muted">

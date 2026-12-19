@@ -185,6 +185,8 @@ export type QuoteItem = {
   quantity: number;
   unitPrice: string;
   lineTotal: string;
+  /** سعر الزبون للقطعة حين اشترى المندوب بسعر الجملة (سعر البيع المقترح). */
+  listUnitPrice?: string | null;
   inputs?: { fieldKey: string; fieldLabel: string; value: string; isSensitive?: boolean }[];
 };
 
@@ -199,6 +201,8 @@ export type Quote = {
   total: string;
   currency: string;
   couponId?: string | null;
+  /** WHOLESALE = سعر الجملة للمندوب: يُدفع من المحفظة فقط وبلا كود خصم. */
+  priceTier?: 'RETAIL' | 'WHOLESALE';
   expiresAt: string;
   items: QuoteItem[];
   secondsRemaining: number;
@@ -214,6 +218,8 @@ export type Order = {
   createdAt: string;
   paidAt?: string | null;
   completedAt?: string | null;
+  /** WHOLESALE = طلب مندوب بسعر الجملة: يُدفع من المحفظة فقط. */
+  priceTier?: 'RETAIL' | 'WHOLESALE';
   items: {
     id: string;
     productId: string;

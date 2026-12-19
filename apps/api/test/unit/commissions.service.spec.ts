@@ -48,6 +48,13 @@ describe('CommissionsService (unit)', () => {
     expect(tx.commission.createMany).not.toHaveBeenCalled();
   });
 
+  it('never creates a commission on a wholesale order (second guard after Order.agentId = null)', async () => {
+    tx.order.findUnique.mockResolvedValue(order({ priceTier: 'WHOLESALE', status: 'COMPLETED' }));
+    expect(await service.syncOrder('o1')).toEqual({ action: 'none' });
+    expect(tx.commission.createMany).not.toHaveBeenCalled();
+    expect(tx.order.findUnique.mock.calls[0][0].select.priceTier).toBe(true);
+  });
+
   it('locks the order, then the commission, before reading either', async () => {
     await service.syncOrder('o1');
     expect(tx.$queryRawUnsafe.mock.calls[0][0]).toMatch(/FROM "orders" .*FOR UPDATE/);
