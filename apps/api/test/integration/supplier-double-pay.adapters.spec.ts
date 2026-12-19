@@ -61,15 +61,18 @@ describe('Supplier double payment guard per adapter (Postgres, real adapters ove
     return new ProviderEngine(prisma, registry as any, crypto, m as any, tracing as any, undefined, undefined, staff, sensitive);
   }
 
+  /** لقطة رصيد حديثة تغطي الشراء: حارس الرصيد (#88) يمنع الشراء عند Bulk Epin وFazerCards برصيد مجهول. */
+  const fundedSnapshot = () => ({ balance: 1000, balanceCurrency: 'USD', balanceAt: new Date() });
+
   /** مورّد برمزه الحقيقي (supplier-match يعرف المورّد برمزه) ورابطه بالمنتج. */
   async function supplier(code: string, priority: number, cost = '0.5', sku = `${100 + seq++}`) {
-    const p = await prisma.provider.create({ data: { code, name: code, baseUrl: 'https://provider.test', apiKeyEnc: 'x' } });
+    const p = await prisma.provider.create({ data: { code, name: code, baseUrl: 'https://provider.test', apiKeyEnc: 'x', ...fundedSnapshot() } });
     await prisma.productProvider.create({ data: { productId, providerId: p.id, providerSku: sku, providerCost: cost, priority } });
     return p.id;
   }
   /** مورّد بلا رابط بعد (يربطه «ربط العروض الأرخص» أثناء الاختبار). */
   const bareSupplier = async (code: string) =>
-    (await prisma.provider.create({ data: { code, name: code, baseUrl: 'https://provider.test', apiKeyEnc: 'x' } })).id;
+    (await prisma.provider.create({ data: { code, name: code, baseUrl: 'https://provider.test', apiKeyEnc: 'x', ...fundedSnapshot() } })).id;
 
   async function paidOrder() {
     const order = await prisma.order.create({
@@ -153,6 +156,21 @@ describe('Supplier double payment guard per adapter (Postgres, real adapters ove
       const sups: Sup[] = [{ id: be, adapter: new BulkEpinAdapter(), code: 'bulkepin', creds }, { id: other, adapter: second, code: 'gamesdrop' }, ...extra];
       return { be, other, second, sups };
     }
+
+    it('an unknown Bulk Epin balance (#88): no POST /orders at all; the funded next supplier buys once', async () => {
+      const { be, second, sups } = await setup();
+      await prisma.provider.update({ where: { id: be }, data: { balance: 0, balanceCurrency: null, balanceAt: null } });
+      const { itemId } = await paidOrder();
+      const posted = nock(HOST).post(`${API}/orders`).reply(200, { ok: true, order: beOrder('be-x', 'completed', ['NEVER']) });
+
+      await engineFor(sups).fulfilItem(itemId);
+
+      expect(posted.isDone()).toBe(false);
+      expect(second.fulfil).toHaveBeenCalledTimes(1);
+      expect((await item(itemId)).status).toBe('DELIVERED');
+      // لا نية شراء عند Bulk Epin
+      expect(await prisma.providerCall.count({ where: { orderItemId: itemId, providerId: be } })).toBe(0);
+    });
 
     it('five concurrent fulfils (two workers, queue re-delivery) send exactly one POST /orders', async () => {
       const { sups } = await setup();
