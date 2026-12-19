@@ -3,12 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { loadAllPages } = await import('../lib/catalog-load.ts');
+const { LoadMemo, loadAllPages } = await import('../lib/catalog-load.ts');
 
 class HttpError extends Error {
-  constructor(status) {
+  constructor(status, retryAfterMs) {
     super(`HTTP ${status}`);
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -16,6 +17,7 @@ const opts = (over = {}) => ({
   concurrency: 3,
   retryDelaysMs: [1, 1],
   isRetryable: (err) => err.status === 0 || err.status === 429 || err.status >= 500,
+  retryAfterMs: (err) => err.retryAfterMs,
   sleep: async () => {},
   ...over,
 });
@@ -35,6 +37,7 @@ function server(pages, fail = () => null) {
     await new Promise((r) => setTimeout(r, 2));
     inFlight--;
     const status = fail(page, attempt);
+    if (Array.isArray(status)) throw new HttpError(status[0], status[1]);
     if (status !== null) throw new HttpError(status);
     return { data: [`p${page}a`, `p${page}b`], meta: { pages } };
   };
@@ -93,4 +96,81 @@ test('one page only: no extra requests', async () => {
   const r = await loadAllPages(s.fetchPage, opts());
   assert.deepEqual(r, { items: ['p1a', 'p1b'], complete: true });
   assert.deepEqual(s.calls, [1]);
+});
+
+test('retry delays are spread at random (0.5×–1.5×), so failed visitors do not come back together', async () => {
+  for (const [r, expected] of [[0, 300], [0.5, 600], [0.999, 899]]) {
+    const waits = [];
+    const s = server(2, (page, attempt) => (page === 2 && attempt === 1 ? 503 : null));
+    await loadAllPages(s.fetchPage, opts({ retryDelaysMs: [600], random: () => r, sleep: async (ms) => void waits.push(ms) }));
+    assert.deepEqual(waits, [expected]);
+  }
+});
+
+test('a 429 waits at least the Retry-After the server asked for', async () => {
+  const waits = [];
+  const s = server(2, (page, attempt) => (page === 2 && attempt === 1 ? [429, 4000] : null));
+  const r = await loadAllPages(s.fetchPage, opts({ retryDelaysMs: [600], random: () => 0.5, sleep: async (ms) => void waits.push(ms) }));
+  assert.equal(r.complete, true);
+  assert.deepEqual(waits, [4000]);
+});
+
+test('a Retry-After longer than the cap is not waited for: that page is given up, not hammered', async () => {
+  const waits = [];
+  const s = server(3, (page) => (page === 2 ? [429, 60_000] : null));
+  const r = await loadAllPages(s.fetchPage, opts({ sleep: async (ms) => void waits.push(ms) }));
+  assert.equal(r.complete, false);
+  assert.equal(s.attempts.get(2), 1);
+  assert.deepEqual(waits, []);
+  assert.deepEqual(r.items, ['p1a', 'p1b', 'p3a', 'p3b']);
+});
+
+test('LoadMemo: a complete catalogue is shared for the whole visit', async () => {
+  let now = 0;
+  const memo = new LoadMemo(30_000, () => now);
+  let loads = 0;
+  const load = async () => (loads++, { items: [1], complete: true });
+  await memo.get('MRU', load);
+  now += 3_600_000;
+  await memo.get('MRU', load);
+  assert.equal(loads, 1);
+  memo.forgetFailed('MRU'); // لا يمحو تحميلًا كاملًا
+  await memo.get('MRU', load);
+  assert.equal(loads, 1);
+});
+
+test('LoadMemo: a failed load is kept 30 s (every page reuses it), then retried; the retry button retries at once', async () => {
+  let now = 0;
+  const memo = new LoadMemo(30_000, () => now);
+  let loads = 0;
+  const fail = async () => {
+    loads++;
+    throw new HttpError(503);
+  };
+  await assert.rejects(memo.get('MRU', fail));
+  now += 10_000;
+  await assert.rejects(memo.get('MRU', fail));
+  assert.equal(loads, 1);
+  now += 20_001;
+  await assert.rejects(memo.get('MRU', fail));
+  assert.equal(loads, 2);
+  memo.forgetFailed('MRU');
+  await assert.rejects(memo.get('MRU', fail));
+  assert.equal(loads, 3);
+});
+
+test('LoadMemo: an incomplete load is shown and kept 30 s, then loaded again', async () => {
+  let now = 0;
+  const memo = new LoadMemo(30_000, () => now);
+  let loads = 0;
+  const partial = async () => (loads++, { items: [1], complete: false });
+  assert.deepEqual(await memo.get('USD', partial), { items: [1], complete: false });
+  await memo.get('USD', partial);
+  assert.equal(loads, 1);
+  now += 30_001;
+  await memo.get('USD', partial);
+  assert.equal(loads, 2);
+  // العملات منفصلة
+  await memo.get('MRU', partial);
+  assert.equal(loads, 3);
 });

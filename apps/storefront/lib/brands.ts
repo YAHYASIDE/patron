@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { ApiError, catalog } from './api';
 import { BULK_CATEGORIES, bulkOf } from './bulk';
-import { loadAllPages, type Loaded, type LoadOptions } from './catalog-load';
+import { LoadMemo, loadAllPages, type Loaded, type LoadOptions } from './catalog-load';
 import aliases from './brand-aliases.json';
 import { tNow } from './i18n';
 import type { Product } from './types';
@@ -108,7 +108,7 @@ export function groupBrands(products: Product[]): Brand[] {
 
 // The whole active catalog, once per currency per visit.
 // الأقسام الكبيرة (مفاتيح الألعاب، بطاقات الدول الأخرى) مستبعدة منه، فلا تُحمَّل آلافها في الذاكرة.
-const cache = new Map<string, Promise<Loaded<Product>>>();
+const cache = new LoadMemo<Product>();
 
 /** صفحة عرض المتجر (view=store): الكتالوج اليوم نحو 6 صفحات بدل 58. */
 const STORE_LIMIT = 1000;
@@ -122,6 +122,7 @@ const LOAD_OPTIONS: LoadOptions = {
   retryDelaysMs: [600, 1800],
   // انقطاع (0)، أو ضغط على الخادم (408، 429، 5xx): تُعاد الصفحة. 400 وأخواته جواب دائم
   isRetryable: (err) => !(err instanceof ApiError) || err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500,
+  retryAfterMs: (err) => (err instanceof ApiError ? err.retryAfterMs : undefined),
 };
 
 type Mode = 'store' | 'full' | 'legacy';
@@ -159,15 +160,8 @@ export function useCatalog(currency: string) {
   useEffect(() => {
     let alive = true;
     setState((s) => ({ products: s.products?.[0]?.currency === currency ? s.products : null, error: null }));
-    let p = cache.get(currency);
-    if (!p) {
-      const loading = loadAll(currency);
-      p = loading;
-      cache.set(currency, loading);
-      // التحميل الفاشل يُعاد في المرة التالية، وكذلك الناقص صفحةً (يُعرض الآن ولا يُحفظ)
-      const forget = () => cache.get(currency) === loading && cache.delete(currency);
-      loading.then((r) => !r.complete && forget(), forget);
-    }
+    // التحميل الفاشل أو الناقص صفحةً يُعاد بعد 30 ثانية (أو بزر «إعادة المحاولة»)، لا مع كل صفحة تُفتح
+    const p = cache.get(currency, () => loadAll(currency));
     p.then((r) => alive && setState({ products: r.items, error: null })).catch(
       () => alive && setState({ products: null, error: tNow('تعذّر تحميل المنتجات. حاول مرة أخرى.') }),
     );
@@ -176,5 +170,12 @@ export function useCatalog(currency: string) {
     };
   }, [currency, tick]);
 
-  return { ...state, loading: !state.products && !state.error, reload: () => setTick((t) => t + 1) };
+  return {
+    ...state,
+    loading: !state.products && !state.error,
+    reload: () => {
+      cache.forgetFailed(currency);
+      setTick((t) => t + 1);
+    },
+  };
 }
