@@ -1,5 +1,5 @@
 import {
-  applyFixed, followDecision, lowestSellUsd, mruBeforeAfter, scalePrices, stepFor, targetMargin, type FollowContext, type FollowProduct,
+  applyFixed, followCheapest, followDecision, lowestSellUsd, mruBeforeAfter, scalePrices, stepFor, targetMargin, type FollowContext, type FollowProduct,
 } from '../../src/modules/providers/price-follow';
 
 /** قاعدة المالك (18 ديسمبر 2026): ارتفاع سعر المورّد يرفع سعر البيع، والتجميد يوقف البيع عند بلوغ التكلفة سعرَ البيع. */
@@ -143,5 +143,40 @@ describe('متابعة سعر المورّد: القرار', () => {
     expect(mruBeforeAfter(p, { sellPrice: 13.2, fixed: [] }, ctx.rates)).toEqual({ from: 440, to: 528 });
     const withFixed = product({ fixed: [{ id: 'm', currencyCode: 'MRU', sellPrice: 450 }] });
     expect(mruBeforeAfter(withFixed, { sellPrice: 13.2, fixed: [{ id: 'm', currencyCode: 'MRU', from: 450, to: 540 }] }, ctx.rates)).toEqual({ from: 450, to: 540 });
+  });
+});
+
+/** منتج له أكثر من مورّد: القرار على أرخص سعر، وحدّ رابط GamesDrop على سعره هو. */
+describe('متابعة سعر المورّد: أرخص الروابط', () => {
+  const ctx: FollowContext = { rates: new Map([['USD', 1]]), steps: new Map(), minMarginPercent: 5 };
+  const product = (patch: Partial<FollowProduct> = {}): FollowProduct => ({
+    sellPrice: 11, discountPercent: null, fixed: [], lastCost: 10, providerCost: 10.3, locked: false, lockedStop: false, oldFreeze: false, ...patch,
+  });
+
+  it('no cheaper link (none, equal or dearer): exactly followDecision on the own cost', () => {
+    for (const other of [null, 12, 12.004, 13, 0, -1]) expect(followCheapest(product(), 12, other, ctx)).toEqual(followDecision(product(), 12, ctx));
+  });
+
+  it('own cost rose, the other link is still at the old cost: no raise, the own limit follows the own cost', () => {
+    const d = followCheapest(product(), 10.5, 10, ctx);
+    expect(d).toMatchObject({ action: 'ok', cost: 10, rose: false, sellPrice: 11, newProviderCost: 10.82 });
+  });
+
+  it('every link rose: raised on the cheapest, the own limit on the own cost', () => {
+    const d = followCheapest(product(), 12, 11.5, ctx);
+    expect(d).toMatchObject({ action: 'raise', cost: 11.5, sellPrice: 12.65, newProviderCost: 12.36 });
+  });
+
+  it('own cost at or above the selling price: the own limit is not raised (buying there is a loss)', () => {
+    expect(followCheapest(product(), 11, 10, ctx).newProviderCost).toBeNull();
+    expect(followCheapest(product({ locked: true }), 11, 10, ctx)).toMatchObject({ action: 'ok', deactivate: false, newProviderCost: null });
+  });
+
+  it('locked and every link reached the selling price: stops on the cheapest, no limit raise', () => {
+    expect(followCheapest(product({ locked: true }), 12, 11.2, ctx)).toMatchObject({ action: 'stop', cost: 11.2, deactivate: true, newProviderCost: null });
+  });
+
+  it('a jump of the cheapest still stops, with no limit raise', () => {
+    expect(followCheapest(product(), 50, 40, ctx)).toMatchObject({ action: 'jump_stop', cost: 40, newProviderCost: null });
   });
 });

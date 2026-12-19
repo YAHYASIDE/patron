@@ -82,7 +82,7 @@ export class ReloadlyCensusService implements OnApplicationBootstrap {
       note: sandbox
         ? 'وضع التجربة (sandbox): أسعار Reloadly وكتالوجه هنا قد لا تطابق الحساب الحقيقي؛ أعد الإحصاء بعد التحويل إلى الحساب الحقيقي قبل أي قرار.'
         : 'الحساب الحقيقي: الأسعار من كتالوج Reloadly الحي.',
-      costBasis: 'Reloadly: المبلغ بعملة الحساب × (1 − الخصم%) + الرسوم الثابتة + نسبة الرسوم. GamesDrop: costPrice (سعر المورّد الفعلي) وإلا providerCost.',
+      costBasis: 'Reloadly: المبلغ بعملة الحساب × (1 − الخصم%) + الرسوم الثابتة + نسبة الرسوم. GamesDrop: costPrice (آخر سعر معروف) للمنتج ذي المورّد الواحد، وإلا حدّ شراء رابط GamesDrop (providerCost)، ومنه كل منتج له أكثر من مورّد.',
       mauritania: mauritaniaOperators(airtime.MR ?? []),
       airtime,
       operatorsByCountry,
@@ -156,6 +156,7 @@ export class ReloadlyCensusService implements OnApplicationBootstrap {
           id: true, sku: true, nameEn: true, currency: true, costPrice: true, metadata: true,
           game: { select: { nameEn: true } },
           providers: { where: { provider: { code: 'gamesdrop' } }, select: { providerCost: true }, take: 1 },
+          _count: { select: { providers: true } },
         },
         orderBy: { id: 'asc' },
         take: DB_PAGE,
@@ -168,8 +169,10 @@ export class ReloadlyCensusService implements OnApplicationBootstrap {
         index.addBrand(brandKey(p.nameEn));
         const link = p.providers[0];
         if (!link) continue;
+        // منتج له أكثر من مورّد: costPrice أرخصهم (قد لا يكون GamesDrop)، فيُقرأ حدّ رابط GamesDrop نفسه
+        const multi = (p._count?.providers ?? 1) > 1;
         const row = shopRow({
-          sku: p.sku, nameEn: p.nameEn, currency: p.currency.trim(), costPrice: p.costPrice, providerCost: link.providerCost,
+          sku: p.sku, nameEn: p.nameEn, currency: p.currency.trim(), costPrice: multi ? null : p.costPrice, providerCost: link.providerCost,
           metadata: p.metadata, gameNameEn: p.game?.nameEn ?? null,
         });
         if (row) index.add(row);

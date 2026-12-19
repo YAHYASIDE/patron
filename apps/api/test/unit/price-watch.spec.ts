@@ -230,3 +230,187 @@ describe('PriceWatchService', () => {
     expect(await service.run('manual', 'owner')).toMatchObject({ checked: 8 });
   });
 });
+
+describe('PriceWatchService: منتج له أكثر من مورّد يتبع أرخصهم', () => {
+  const adapter = Object.create(GamesDropAdapter.prototype);
+  const locked = { priceLocked: { at: '2026-12-18T00:00:00Z', by: 'owner' } };
+  const other = (sku: string, cap: string) => ({
+    id: `other-${sku}`, providerId: 'prov-2', providerSku: sku, providerCost: new Prisma.Decimal(cap), provider: { code: 'fazercards' },
+  });
+  const row = (metadata: object, providers: object[]) => ({
+    id: 'link-gd', providerSku: 'gd', providerCost: new Prisma.Decimal('10.3'),
+    product: {
+      id: 'p-m', sku: 'SKU-M', nameAr: 'منتج متعدد', sellPrice: new Prisma.Decimal('11'), costPrice: new Prisma.Decimal('10'),
+      currency: 'USD', discountPercent: null, metadata, isActive: true, prices: [], providers,
+    },
+  });
+  let prisma: any;
+  let staff: any;
+  let liveQuotes: any;
+  let rows: any[];
+  const run = async (gd: number, others: Record<string, unknown>) => {
+    liveQuotes = { quote: jest.fn((l: { providerSku: string }) => Promise.resolve(others[l.providerSku])) };
+    const setup = {
+      usdRates: jest.fn().mockResolvedValue(new Map([['USD', 1], ['MRU', 40]])),
+      quoteWithRetry: jest.fn().mockResolvedValue({ offer: { ok: true, price: gd, currency: 'USD' }, detail: null }),
+    };
+    const registry = { credentialsFor: jest.fn().mockResolvedValue({ adapter, creds: {}, code: 'gamesdrop' }) };
+    const service = new PriceWatchService(prisma, registry as any, setup as any, staff, liveQuotes);
+    (service as any).otherQuoteGapMs = 0;
+    return service.run('schedule');
+  };
+
+  beforeEach(() => {
+    staff = { notify: jest.fn(), resolve: jest.fn() };
+    prisma = {
+      systemSetting: { findUnique: jest.fn().mockResolvedValue(null), upsert: jest.fn() },
+      provider: { findMany: jest.fn().mockResolvedValue([{ id: 'prov-1', code: 'gamesdrop' }]) },
+      currency: { findMany: jest.fn().mockResolvedValue([]) },
+      productProvider: { findMany: jest.fn(() => Promise.resolve(rows)), update: jest.fn() },
+      product: { update: jest.fn() },
+      productPrice: { update: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+      $queryRaw: jest.fn(() => {
+        const p = rows[0].product;
+        return Promise.resolve([{ sellPrice: p.sellPrice, costPrice: p.costPrice, metadata: p.metadata, isActive: p.isActive, deletedAt: null }]);
+      }),
+      auditLog: { create: jest.fn() },
+      $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
+    };
+  });
+
+  it('reads only the other active links of active suppliers', async () => {
+    rows = [row({}, [])];
+    await run(10, {});
+    const select = prisma.productProvider.findMany.mock.calls[0][0].select.product.select.providers;
+    expect(select.where).toEqual({ isActive: true, providerId: { not: 'prov-1' }, provider: { isActive: true } });
+  });
+
+  it('GamesDrop rose but another active link is still at the old cost: no raise, no stop; the GamesDrop limit still follows its own price', async () => {
+    rows = [row({}, [other('fz', '10')])];
+    const res = await run(10.5, { fz: { ok: true, cost: 10, currency: 'USD' } });
+    expect(res).toMatchObject({ raised: 0, stopped: 0, jumped: 0, limitRaised: 1 });
+    expect(prisma.product.update).not.toHaveBeenCalled();
+    expect(prisma.productProvider.update).toHaveBeenCalledWith({ where: { id: 'link-gd' }, data: { providerCost: 10.82 } });
+    expect(staff.notify).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.price_raised' }));
+  });
+
+  it('all links rose: the price is raised following the cheapest of them', async () => {
+    rows = [row({}, [other('fz', '12')])];
+    const res = await run(12, { fz: { ok: true, cost: 11.5, currency: 'USD' } });
+    expect(res).toMatchObject({ raised: 1 });
+    expect(prisma.product.update).toHaveBeenCalledWith({ where: { id: 'p-m' }, data: { costPrice: 11.5, sellPrice: 12.65 } });
+    expect(prisma.productProvider.update).toHaveBeenCalledWith({ where: { id: 'link-gd' }, data: { providerCost: 12.36 } });
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: 'product.price_followed',
+        after: expect.objectContaining({ cost: 11.5, via: { code: 'fazercards', linkId: 'other-fz', cost: 11.5, ownCost: 12 } }),
+      }),
+    });
+  });
+
+  it('no usable other link (none, gone, or above its own limit): the old behaviour, following GamesDrop', async () => {
+    for (const [providers, quotes] of [
+      [[], {}],
+      [[other('fz', '10')], { fz: { ok: false, reason: 'out_of_stock' } }],
+      [[other('fz', '10')], { fz: { ok: true, cost: 11, currency: 'USD' } }], // فوق حدّه: المحرّك لن يشتري منه
+    ] as Array<[object[], Record<string, unknown>]>) {
+      prisma.product.update.mockClear();
+      rows = [row({}, providers)];
+      await run(12, quotes);
+      expect(prisma.product.update).toHaveBeenCalledWith({ where: { id: 'p-m' }, data: { costPrice: 12, sellPrice: 13.2 } });
+    }
+  });
+
+  it('another link did not answer (timeout, error): no raise and no stop, the product is left for the next run', async () => {
+    for (const q of [{ ok: false, reason: 'timeout' }, { ok: false, reason: 'error' }, { ok: false, reason: 'unsupported' }]) {
+      prisma.product.update.mockClear();
+      for (const [meta, gd] of [[{}, 12], [{}, 40], [locked, 11]] as Array<[object, number]>) {
+        rows = [row(meta, [other('fz', '10')])];
+        const res = await run(gd, { fz: q });
+        expect(res).toMatchObject({ uncertain: 1, raised: 0, stopped: 0, jumped: 0 });
+      }
+      expect(prisma.product.update).not.toHaveBeenCalled();
+      expect(prisma.productProvider.update).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a 429 (thrown) from the other supplier: skipped, nothing written', async () => {
+    rows = [row({}, [other('fz', '10')])];
+    liveQuotes = null;
+    const res = await (async () => {
+      const setup = {
+        usdRates: jest.fn().mockResolvedValue(new Map([['USD', 1]])),
+        quoteWithRetry: jest.fn().mockResolvedValue({ offer: { ok: true, price: 12, currency: 'USD' }, detail: null }),
+      };
+      const registry = { credentialsFor: jest.fn().mockResolvedValue({ adapter, creds: {}, code: 'gamesdrop' }) };
+      const quotes = { quote: jest.fn().mockRejectedValue(Object.assign(new Error('rate_limited'), { status: 429 })) };
+      const service = new PriceWatchService(prisma, registry as any, setup as any, staff, quotes as any);
+      (service as any).otherQuoteGapMs = 0;
+      return service.run('schedule');
+    })();
+    expect(res).toMatchObject({ uncertain: 1, raised: 0 });
+    expect(prisma.product.update).not.toHaveBeenCalled();
+    expect(staff.notify).not.toHaveBeenCalled();
+  });
+
+  it('sequence: the cheaper link becomes the stored cost, then it times out: GamesDrop is not taken as a rise', async () => {
+    rows = [row({}, [other('fz', '10')])];
+    // التشغيل يحفظ ما يكتبه في الصف كما تفعل القاعدة
+    prisma.product.update.mockImplementation(({ data }: any) => {
+      Object.assign(rows[0].product, data.costPrice !== undefined ? { costPrice: new Prisma.Decimal(data.costPrice) } : {});
+    });
+    await run(11, { fz: { ok: true, cost: 9.5, currency: 'USD' } });
+    expect(rows[0].product.costPrice.toNumber()).toBe(9.5);
+    prisma.product.update.mockClear();
+    const res = await run(11, { fz: { ok: false, reason: 'timeout' } });
+    expect(res).toMatchObject({ uncertain: 1, raised: 0, stopped: 0 });
+    expect(prisma.product.update).not.toHaveBeenCalled();
+    // ثم أجاب: لا رفع ما دام أرخص
+    const again = await run(11, { fz: { ok: true, cost: 9.5, currency: 'USD' } });
+    expect(again).toMatchObject({ uncertain: 0, raised: 0 });
+  });
+
+  it('other link quotes go one at a time per supplier, spaced apart', async () => {
+    rows = [row({}, [other('fz', '10')]), { ...row({}, [other('fz2', '10')]), id: 'link-gd2', providerSku: 'gd2' }];
+    rows[1].product = { ...rows[1].product, id: 'p-m2', sku: 'SKU-M2' };
+    const times: number[] = [];
+    let open = 0;
+    let maxOpen = 0;
+    const quotes = {
+      quote: jest.fn(async () => {
+        open++; maxOpen = Math.max(maxOpen, open); times.push(Date.now());
+        await new Promise((r) => setTimeout(r, 5));
+        open--;
+        return { ok: true, cost: 10, currency: 'USD' };
+      }),
+    };
+    const setup = {
+      usdRates: jest.fn().mockResolvedValue(new Map([['USD', 1]])),
+      quoteWithRetry: jest.fn().mockResolvedValue({ offer: { ok: true, price: 10, currency: 'USD' }, detail: null }),
+    };
+    const registry = { credentialsFor: jest.fn().mockResolvedValue({ adapter, creds: {}, code: 'gamesdrop' }) };
+    const service = new PriceWatchService(prisma, registry as any, setup as any, staff, quotes as any);
+    (service as any).otherQuoteGapMs = 60;
+    await service.run('schedule');
+    expect(quotes.quote).toHaveBeenCalledTimes(2);
+    expect(maxOpen).toBe(1);
+    expect(times[1] - times[0]).toBeGreaterThanOrEqual(60);
+  });
+
+  it('locked: GamesDrop reached the selling price but another link is cheaper, so the product does not stop', async () => {
+    rows = [row(locked, [other('fz', '10')])];
+    const res = await run(11, { fz: { ok: true, cost: 10, currency: 'USD' } });
+    expect(res).toMatchObject({ stopped: 0, raised: 0 });
+    expect(prisma.product.update).not.toHaveBeenCalled();
+    expect(staff.notify).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.locked_stop' }));
+  });
+
+  it('locked: every link reached the selling price, so it stops using the cheapest cost', async () => {
+    rows = [row(locked, [other('fz', '12')])];
+    const res = await run(12, { fz: { ok: true, cost: 11.2, currency: 'USD' } });
+    expect(res).toMatchObject({ stopped: 1 });
+    expect(prisma.product.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ costPrice: 11.2, isActive: false, metadata: expect.objectContaining({ lockedStop: expect.objectContaining({ cost: 11.2 }) }) }),
+    }));
+  });
+});
