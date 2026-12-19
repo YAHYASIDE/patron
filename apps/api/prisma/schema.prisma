@@ -594,6 +594,8 @@ model ProviderCall {
   checks        Int       @default(0)
   checkedAt     DateTime?
   notFoundCount Int       @default(0)
+  // كتبه أو تبنّاه المحرّك الجديد (نية قبل الإرسال): لا تنطبق عليه قاعدة «آخر سطر شراء ناجح مفتوح» القديمة
+  tracked       Boolean   @default(false)
 
   createdAt DateTime @default(now())
 
