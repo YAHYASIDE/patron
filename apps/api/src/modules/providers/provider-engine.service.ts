@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
-import { OrderItemStatus, OrderStatus, Prisma } from '@prisma/client';
+import { OrderItemStatus, OrderStatus, PaymentGateway, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
@@ -30,6 +30,9 @@ import { DeferredAwaitingService } from './deferred-awaiting.service';
 
 // حدّ الشراء في ملفه (يقرؤه أيضًا حساب «بانتظار الرصيد» دون دورة استيراد مع المحرّك)
 export { purchaseCap };
+
+/** وسائل دفع يجوز معها انتظار الرصيد ثم الاسترجاع الآلي إلى المحفظة (التسليم المؤجَّل). */
+export const DEFERRABLE_GATEWAYS: PaymentGateway[] = ['WALLET', 'MANUAL'];
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
 const OPEN_PAID_STATUSES: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
@@ -685,11 +688,20 @@ export class ProviderEngine {
       select: {
         id: true, orderId: true, productId: true, quantity: true, status: true, deferred: true,
         awaitingBalanceAt: true, deferredDeadline: true, deferredRefundId: true,
-        order: { select: { paidAt: true, status: true } },
+        order: {
+          select: {
+            paidAt: true, status: true,
+            payments: { where: { status: { in: ['CAPTURED', 'PARTIALLY_REFUNDED'] } }, select: { gateway: true } },
+          },
+        },
       },
     });
     if (!item || item.status !== 'PENDING' || item.deferredRefundId || !item.order.paidAt) return null;
     if (!OPEN_PAID_STATUSES.includes(item.order.status)) return null;
+    // الاسترجاع الآلي يعود إلى المحفظة: لا ينتظر الرصيد إلا ما دُفع من المحفظة أو بالتحويل اليدوي. ما دُفع ببطاقة
+    // (أو غيرها) يبقى على السلوك القديم (balance_short → فشل يتولاه الموظف)، فلا يتحوّل ماله رصيدًا في المتجر بلا موافقته
+    const gateway = item.order.payments[0]?.gateway;
+    if (!gateway || !DEFERRABLE_GATEWAYS.includes(gateway)) return null;
     // أي طلب شراء ذهب إلى مورّد لهذا البند (مفتوح، غير مؤكد، محرَّر بـ«غير موجود»، أو محسوم): لا تعليم أبدًا. يمضي
     // البند في مسار الشراء العادي بضماناته (لا شراء ثانٍ، ولا انتقال إلى مورّد آخر لطلب مفتوح أو محصور)
     if (await this.prisma.providerCall.count({ where: { orderItemId: item.id, endpoint: 'fulfil' } })) return null;
@@ -705,6 +717,8 @@ export class ProviderEngine {
     const parked = await this.prisma.$transaction(async (tx) => {
       // قفل الطلب كما في الحجز: استرجاع متزامن إمّا يسبق (فلا تعليم) وإمّا ينتظر
       await acquireLocks(tx, [{ rank: LockRank.ORDER, id: item.orderId }]);
+      // تحت القفل مرة أخرى: لا تعليم لبند ذهب طلب شرائه إلى مورّد بين القراءة والقفل
+      if (await tx.providerCall.count({ where: { orderItemId: item.id, endpoint: 'fulfil' } })) return false;
       const { count } = await tx.orderItem.updateMany({
         where: { id: item.id, status: 'PENDING', deferredRefundId: null, order: { is: PAID_ORDER } },
         data: {

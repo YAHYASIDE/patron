@@ -120,7 +120,7 @@ describe('PaymentsService', () => {
     it('التسليم المؤجَّل: بند مؤجَّل في الطلب = لا بطاقة، برسالة عربية', async () => {
       prisma.orderItem.count.mockResolvedValue(1);
       await expect(service.initiate('ord1', 'usr1', 'STRIPE' as any)).rejects.toMatchObject({
-        response: { error: 'DEFERRED_WALLET_OR_TRANSFER', message: 'في طلبك منتج يُسلَّم خلال ساعة؛ ادفعه من المحفظة أو بالتحويل اليدوي' },
+        response: { error: 'DEFERRED_WALLET_OR_TRANSFER', message: 'في طلبك منتج يُجهَّز بعد الدفع؛ ادفعه من المحفظة أو بالتحويل اليدوي' },
       });
       expect(prisma.orderItem.count).toHaveBeenCalledWith({ where: { orderId: 'ord1', deferred: true } });
       expect(prisma.payment.create).not.toHaveBeenCalled();

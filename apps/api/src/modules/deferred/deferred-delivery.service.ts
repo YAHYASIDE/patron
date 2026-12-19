@@ -7,8 +7,8 @@ import { AuditService } from '../../common/audit/audit.service';
 import { DeferredSettingsService } from '../catalog/deferred-settings.service';
 import { DEFERRED_REFUND_REASON } from '../catalog/deferred';
 import { OrdersService } from '../orders/orders.service';
-import { ProviderEngine } from '../providers/provider-engine.service';
-import { AWAITING_WHERE, DeferredAwaitingService } from '../providers/deferred-awaiting.service';
+import { DEFERRABLE_GATEWAYS, ProviderEngine } from '../providers/provider-engine.service';
+import { AWAITING_WHERE, DeferredAwaitingService, staffRefundOrders } from '../providers/deferred-awaiting.service';
 import { RefundsService } from '../refunds/refunds.service';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 
@@ -62,6 +62,12 @@ export class DeferredDeliveryService {
       for (const batch of await this.awaiting.batches(now.getTime())) {
         for (const item of batch.items) {
           try {
+            // استرجاع يدوي في الطلب: لا تسليم ولا استرجاع آلي (قد يكون ثمنه أُعيد)، يتولاه الموظف
+            if (item.staffRefund) {
+              counts.waiting++;
+              await this.handToStaff(item.id, item.orderId, item.orderNumber, item.productNameAr);
+              continue;
+            }
             // كفى الرصيد: يُسلَّم ولو مرّ الموعد بقليل (الزبون يريد المنتج)؛ وإلا بعد الموعد يُسترجع
             if (item.fundedNow) {
               const r = await this.deliver(item.id);
@@ -93,24 +99,25 @@ export class DeferredDeliveryService {
     return { settings, load, batches, now: new Date().toISOString() };
   }
 
-  /** «سلّم الآن»: فقط لبند ينتظر الرصيد وله الآن مورّد مموّل. */
+  /** «سلّم الآن»: فقط لبند ينتظر الرصيد وله الآن مورّد مموّل (المحرّك يعيد فحص الرصيد ولا يسأل أي مورّد إن لم يكفِ). */
   async deliverNow(itemId: string, actorId: string) {
     const item = await this.awaitingItem(itemId);
-    const batch = (await this.awaiting.batches()).flatMap((b) => b.items).find((i) => i.id === itemId);
-    if (!batch?.fundedNow) {
+    await this.assertNoStaffRefund(item.orderId);
+    await this.audit.recordAsync({ actorId, action: 'orders.deferred_deliver_now', entityType: 'OrderItem', entityId: itemId, after: { orderId: item.orderId } });
+    const result = await this.deliver(itemId);
+    if (result.error === 'awaiting_balance') {
       throw new BadRequestException({
         error: 'SUPPLIER_NOT_FUNDED',
         message: 'لا يكفي رصيد أي مورّد لهذا البند بعد؛ اشحن رصيد المورّد أولًا ثم اضغط «سلّم الآن»',
       });
     }
-    await this.audit.recordAsync({ actorId, action: 'orders.deferred_deliver_now', entityType: 'OrderItem', entityId: itemId, after: { orderId: item.orderId } });
-    const result = await this.deliver(itemId);
     return { ...result, orderId: item.orderId };
   }
 
   /** «استرجع الآن إلى المحفظة»: قبل انتهاء المهلة، بقرار الموظف (يُسجَّل باسمه). */
   async refundNow(itemId: string, actorId: string) {
     const item = await this.awaitingItem(itemId);
+    await this.assertNoStaffRefund(item.orderId);
     const outcome = await this.refundItem(itemId, { actorId, force: true });
     if (outcome !== 'refunded') {
       throw new BadRequestException({
@@ -131,11 +138,19 @@ export class DeferredDeliveryService {
       where: { id: itemId, ...AWAITING_WHERE },
       select: {
         id: true, orderId: true, lineTotal: true, deferredDeadline: true, productNameAr: true,
-        order: { select: { total: true, subtotal: true, currency: true, orderNumber: true, items: { select: { id: true, status: true } } } },
+        order: {
+          select: {
+            total: true, subtotal: true, currency: true, orderNumber: true, items: { select: { id: true, status: true } },
+            payments: { where: { status: { in: ['CAPTURED', 'PARTIALLY_REFUNDED'] } }, select: { gateway: true } },
+          },
+        },
       },
     });
     if (!item) return 'skipped';
     if (!opts.force && (!item.deferredDeadline || item.deferredDeadline > now)) return 'skipped';
+    // إلى المحفظة فقط لما دُفع من المحفظة أو بالتحويل (لا يتحوّل مال بطاقة رصيدًا في المتجر)
+    const gateway = item.order.payments[0]?.gateway;
+    if (!gateway || !DEFERRABLE_GATEWAYS.includes(gateway)) return 'skipped';
 
     const amount = await this.amountFor(item);
     try {
@@ -143,6 +158,8 @@ export class DeferredDeliveryService {
         // تحت قفل الطلب، في معاملة الاسترجاع نفسها: لا استرجاع لبند ذهب طلب شرائه إلى مورّد (ولو غير مؤكد)
         const sent = await tx.providerCall.count({ where: { orderItemId: item.id, endpoint: 'fulfil' } });
         if (sent) throw new NotEligible('sent_to_supplier');
+        // استرجاع من موظف في الطلب (غير مرفوض، ومنه طلبه الذي أُنشئ للتو في معاملة أخرى): لا استرجاع آلي فوقه
+        if ((await staffRefundOrders(tx, [item.orderId], refundId)).size) throw new NotEligible('staff_refund');
         const { count } = await tx.orderItem.updateMany({
           where: {
             id: item.id, status: 'PENDING', deferredRefundId: null, awaitingBalanceAt: { not: null },
@@ -154,6 +171,8 @@ export class DeferredDeliveryService {
       });
     } catch (err) {
       if (err instanceof NotEligible) return 'skipped';
+      // خاسر السباق: سبقه استرجاع آخر استنفد ما بقي من الطلب، فلا شيء يُعاد (ليس عطلًا يستحق تنبيهًا)
+      if (/Refund amount must be positive/.test((err as Error).message)) return 'skipped';
       this.logger.error(`deferred refund for item ${item.id} failed: ${(err as Error).message}`);
       await this.staff?.notify({
         type: 'deferred.refund_failed',
@@ -186,8 +205,12 @@ export class DeferredDeliveryService {
     await this.staff?.notify({
       type: 'deferred.refunded',
       priority: 'NORMAL',
-      title: `استرجاع تلقائي إلى المحفظة: ${item.order.orderNumber}`,
-      body: `لم يُشحن رصيد المورّد خلال المهلة، فأعدنا ${refund.amount.toString()} ${refund.currency} ثمن «${item.productNameAr}» إلى محفظة الزبون وأخبرناه.`,
+      title: refund.automatic
+        ? `استرجاع تلقائي إلى المحفظة: ${item.order.orderNumber}`
+        : `استرجاع إلى المحفظة قبل الموعد: ${item.order.orderNumber}`,
+      body: refund.automatic
+        ? `لم يُشحن رصيد المورّد خلال المهلة، فأعدنا ${refund.amount.toString()} ${refund.currency} (ما دفعه الزبون لـ«${item.productNameAr}») إلى محفظته وأخبرناه.`
+        : `أعاد موظف ${refund.amount.toString()} ${refund.currency} (ما دفعه الزبون لـ«${item.productNameAr}») إلى محفظته قبل انتهاء المهلة، وأخبرناه.`,
       link: `/orders/${item.orderId}`,
       entityType: 'OrderItem',
       entityId: itemId,
@@ -229,6 +252,29 @@ export class DeferredDeliveryService {
     const currency = await this.prisma.currency.findUnique({ where: { code: item.order.currency }, select: { decimals: true } });
     const share = item.order.subtotal.gt(0) ? item.lineTotal.mul(item.order.total).div(item.order.subtotal) : item.lineTotal;
     return share.toDecimalPlaces(currency?.decimals ?? 2, Prisma.Decimal.ROUND_DOWN);
+  }
+
+  /** بند في طلب فيه استرجاع يدوي: تنبيه واحد للموظف، ولا تسليم ولا استرجاع آلي. */
+  private async handToStaff(itemId: string, orderId: string, orderNumber: string, name: string) {
+    await this.staff?.notify({
+      type: 'deferred.staff_refund',
+      priority: 'HIGH',
+      title: `بند مؤجَّل في طلب استُرجع منه يدويًا: ${orderNumber}`,
+      body: `«${name}» ينتظر رصيد المورّد، لكن في الطلب استرجاع من موظف غير مربوط بالبند. لن يُسلَّم ولن يُسترجع آليًا حتى لا يُدفع مرتين: سلّمه يدويًا، أو استرجع ما بقي له من صفحة الطلب.`,
+      link: `/orders/${orderId}`,
+      entityType: 'OrderItem',
+      entityId: itemId,
+      dedupeKey: `deferred.staff_refund:${itemId}`,
+    });
+  }
+
+  private async assertNoStaffRefund(orderId: string) {
+    if ((await staffRefundOrders(this.prisma, [orderId])).size) {
+      throw new BadRequestException({
+        error: 'ORDER_HAS_STAFF_REFUND',
+        message: 'في هذا الطلب استرجاع يدوي سابق؛ سلّم البند أو استرجعه من صفحة الطلب حتى لا يُدفع مرتين',
+      });
+    }
   }
 
   private async deliver(itemId: string) {

@@ -85,7 +85,7 @@ export class PaymentsService {
     if (gatewayCode !== 'WALLET' && gatewayCode !== 'MANUAL'
       && (await this.prisma.orderItem.count({ where: { orderId, deferred: true } })) > 0) {
       throw new BadRequestException({
-        message: 'في طلبك منتج يُسلَّم خلال ساعة؛ ادفعه من المحفظة أو بالتحويل اليدوي',
+        message: 'في طلبك منتج يُجهَّز بعد الدفع؛ ادفعه من المحفظة أو بالتحويل اليدوي',
         error: 'DEFERRED_WALLET_OR_TRANSFER',
       });
     }

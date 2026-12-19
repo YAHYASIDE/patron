@@ -102,7 +102,7 @@ describe('التوفّر: فوري / مؤجَّل / غير متوفر', () => {
     const map = await availabilityDetails(prisma, [auto({ id: 'rich' }), auto({ id: 'poor' }), auto({ id: 'none' })]);
     expect(Object.fromEntries(map)).toEqual({
       rich: { available: true, deferred: false },
-      poor: { available: true, deferred: true },
+      poor: { available: true, deferred: true, deferredMinutes: 60 },
       none: { available: false, deferred: false },
     });
     resetDeferredGate();
@@ -187,7 +187,8 @@ describe('ProviderEngine: بند بلا مورّد مموّل ينتظر الر�
   const paidAt = new Date('2026-12-19T10:00:00Z');
   const item = (over: Partial<any> = {}) => ({
     id: 'item-1', orderId: 'o-1', productId: 'p1', quantity: 1, status: 'PENDING', deferred: true,
-    awaitingBalanceAt: null, deferredDeadline: null, deferredRefundId: null, order: { paidAt, status: 'PAID' }, ...over,
+    awaitingBalanceAt: null, deferredDeadline: null, deferredRefundId: null,
+    order: { paidAt, status: 'PAID', payments: [{ gateway: 'WALLET' }] }, ...over,
   });
   const poor = () => [{ providerId: 'prov-be', providerSku: 'a', providerCost: '9', priority: 0, provider: { code: 'bulkepin', balance: 1, balanceCurrency: 'USD', balanceAt: fresh() } }];
 
@@ -223,6 +224,20 @@ describe('ProviderEngine: بند بلا مورّد مموّل ينتظر الر�
     expect(call.data.deferredDeadline.toISOString()).toBe('2026-12-19T11:00:00.000Z');
     expect(call.data.awaitingBalanceAt).toBeInstanceOf(Date);
     expect(awaiting.notifyOwner).toHaveBeenCalledWith('item-1');
+  });
+
+  it('دُفع ببطاقة (STRIPE): لا انتظار للرصيد ولا استرجاع آلي إلى المحفظة؛ السلوك القديم (فشل للموظف)', async () => {
+    prisma.orderItem.findUnique.mockResolvedValue(item({ order: { paidAt, status: 'PAID', payments: [{ gateway: 'STRIPE' }] } }));
+    const spy = jest.spyOn(engine as any, 'claim').mockResolvedValue(null);
+    await engine.fulfilItem('item-1');
+    expect(spy).toHaveBeenCalled();
+    expect(prisma.orderItem.updateMany).not.toHaveBeenCalled();
+    expect(awaiting.notifyOwner).not.toHaveBeenCalled();
+  });
+
+  it('التحويل اليدوي ينتظر الرصيد كالمحفظة', async () => {
+    prisma.orderItem.findUnique.mockResolvedValue(item({ order: { paidAt, status: 'PAID', payments: [{ gateway: 'MANUAL' }] } }));
+    await expect(engine.fulfilItem('item-1')).resolves.toMatchObject({ error: 'awaiting_balance' });
   });
 
   it('بند ينتظر أصلًا: الموعد لا يتغيّر، ولا إشعار ثانٍ', async () => {
@@ -310,6 +325,7 @@ describe('بانتظار الرصيد: المبلغ الناقص والإشعا�
         ]),
       },
       staffNotification: { findMany: jest.fn().mockResolvedValue([]) },
+      refund: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const staff = { notify: jest.fn().mockResolvedValue(null), resolve: jest.fn().mockResolvedValue(undefined) };
     return { now, prisma, staff, service: new DeferredAwaitingService(prisma, staff as any) };
@@ -321,6 +337,23 @@ describe('بانتظار الرصيد: المبلغ الناقص والإشعا�
     expect(b).toMatchObject({ providerId: 'be', code: 'bulkepin', balanceUsd: 5, needUsd: 40, saleUsd: 45, shortUsd: 35 });
     expect(b.items.map((i) => i.id)).toEqual(['i1', 'i2']);
     expect(b.items.every((i) => !i.fundedNow)).toBe(true);
+  });
+
+  it('«قابل للتسليم» تراكميًا: رصيد يكفي بندًا واحدًا لا يجعل البندين قابلين', async () => {
+    const { now, prisma, service } = setup();
+    // رصيد Bulk Epin 25: يكفي i1 (2×10=20) ولا يبقى ما يكفي i2 (20)
+    for (const l of await prisma.productProvider.findMany()) if (l.providerId === 'be') l.provider.balance = D(25);
+    const items = (await service.batches(now.getTime())).flatMap((b) => b.items);
+    expect(items.map((i) => [i.id, i.fundedNow])).toEqual([['i1', true], ['i2', false]]);
+  });
+
+  it('استرجاع يدوي غير مربوط بالبند في الطلب: البند للموظف (لا تسليم ولا مبلغ ناقص)', async () => {
+    const { now, prisma, service } = setup();
+    prisma.refund.findMany.mockResolvedValue([{ id: 'r1', orderId: 'o2' }]);
+    const [b] = await service.batches(now.getTime());
+    const i2 = b.items.find((i) => i.id === 'i2')!;
+    expect(i2).toMatchObject({ staffRefund: true, fundedNow: false, needUsd: 0 });
+    expect(b.needUsd).toBe(20);
   });
 
   it('إشعار عاجل واحد بمفتاح المورّد، بالمبلغ والدقائق المتبقية', async () => {
@@ -344,5 +377,28 @@ describe('بانتظار الرصيد: المبلغ الناقص والإشعا�
     await service.resolveCleared([{ providerId: 'be', shortUsd: 35 } as any]);
     expect(staff.resolve).toHaveBeenCalledTimes(1);
     expect(staff.resolve).toHaveBeenCalledWith('deferred.awaiting_balance:gone');
+  });
+});
+
+describe('DeferredDeliveryService.refundItem: خاسر السباق', () => {
+  it('«Refund amount must be positive» (سبقه استرجاع استنفد الطلب) = تخطٍّ، بلا تنبيه «تعذّر»', async () => {
+    const { DeferredDeliveryService } = await import('../../src/modules/deferred/deferred-delivery.service');
+    const prisma: any = {
+      orderItem: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'i1', orderId: 'o1', lineTotal: D(10), deferredDeadline: new Date(Date.now() - 1000), productNameAr: 'أ',
+          order: { total: D(10), subtotal: D(10), currency: 'USD', orderNumber: 'PT-1', items: [{ id: 'i1', status: 'PENDING' }], payments: [{ gateway: 'WALLET' }] },
+        }),
+      },
+    };
+    const refunds = { request: jest.fn().mockRejectedValue(new BadRequestException('Refund amount must be positive')) };
+    const staff = { notify: jest.fn() };
+    const service = new DeferredDeliveryService(prisma, {} as any, refunds as any, {} as any, {} as any, {} as any, {} as any, staff as any);
+    await expect(service.refundItem('i1', { actorId: null, force: false })).resolves.toBe('skipped');
+    expect(staff.notify).not.toHaveBeenCalled();
+    // وعطل حقيقي يبقى خطأً بتنبيه واحد
+    refunds.request.mockRejectedValue(new Error('db down'));
+    await expect(service.refundItem('i1', { actorId: null, force: false })).resolves.toBe('error');
+    expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'deferred.refund_failed', dedupeKey: 'deferred.refund_failed:i1' }));
   });
 });

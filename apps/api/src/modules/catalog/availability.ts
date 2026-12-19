@@ -2,7 +2,7 @@ import { DeliveryMode } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { funded, type BalanceSnapshot } from '../providers/supplier-balance';
-import { deferredGateOpen } from './deferred';
+import { deferredGate } from './deferred';
 
 /**
  * Whether a customer can order a product — the one rule the catalogue (list
@@ -47,7 +47,7 @@ export interface DeliverySources {
 export const NO_SOURCES: DeliverySources = { codes: 0, routes: 0, linkedRoutes: 0, suppliers: 0 };
 
 /** طريقة التسليم كما يراها الزبون: فوري، أو مؤجَّل (لا مورّد رصيده يكفي الآن)، أو غير متوفر. */
-export type Availability = { available: boolean; deferred: boolean };
+export type Availability = { available: boolean; deferred: boolean; deferredMinutes?: number };
 
 /** The delivery half of the rule, without the `stockQty` cap. */
 export function hasDeliverySource(product: AvailabilityProduct, sources: DeliverySources): boolean {
@@ -163,8 +163,12 @@ export async function availabilityDetails(prisma: PrismaService, products: Avail
     const s = sources.get(p.id) ?? NO_SOURCES;
     return p.delivery === DeliveryMode.AUTO_PROVIDER && s.routes === 0 && (s.linkedRoutes ?? 0) > 0;
   });
-  const open = needsGate ? await deferredGateOpen(prisma) : false;
-  return new Map(products.map((p) => [p.id, availabilityOf(p, sources.get(p.id) ?? NO_SOURCES, open)]));
+  const gate = needsGate ? await deferredGate(prisma) : { open: false, timeoutMinutes: 0 };
+  return new Map(products.map((p) => {
+    const a = availabilityOf(p, sources.get(p.id) ?? NO_SOURCES, gate.open);
+    // المهلة المعلنة للزبون مع المؤجَّل وحده
+    return [p.id, a.deferred ? { ...a, deferredMinutes: gate.timeoutMinutes } : a];
+  }));
 }
 
 /** product id → orderable (فوريًا أو مؤجَّلًا), for a page of products. */

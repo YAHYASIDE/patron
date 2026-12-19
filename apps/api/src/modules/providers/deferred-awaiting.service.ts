@@ -17,6 +17,26 @@ export const AWAITING_WHERE: Prisma.OrderItemWhereInput = {
   order: { is: { paidAt: { not: null }, status: { in: AWAITING_ORDER_STATUSES } } },
 };
 
+/**
+ * الطلبات (من `orderIds`) التي فيها استرجاع من موظف غير مرفوض وغير مربوط ببند مؤجَّل (deferredRefundId): استرجاع يدوي
+ * لا يُعرف أي بند غطّى، فلا يُسلَّم بند مؤجَّل منها ولا يُسترجع آليًا. `exceptRefundId`: استرجاع يُنشأ الآن.
+ */
+export async function staffRefundOrders(
+  db: Pick<PrismaService, 'refund' | 'orderItem'> | Prisma.TransactionClient,
+  orderIds: string[],
+  exceptRefundId?: string,
+): Promise<Set<string>> {
+  if (!orderIds.length) return new Set();
+  const rows = await db.refund.findMany({
+    where: { orderId: { in: orderIds }, automatic: false, status: { not: 'REJECTED' }, ...(exceptRefundId && { id: { not: exceptRefundId } }) },
+    select: { id: true, orderId: true },
+  });
+  if (!rows.length) return new Set();
+  const linked = await db.orderItem.findMany({ where: { deferredRefundId: { in: rows.map((r) => r.id) } }, select: { deferredRefundId: true } });
+  const tied = new Set(linked.map((l) => l.deferredRefundId));
+  return new Set(rows.filter((r) => !tied.has(r.id)).map((r) => r.orderId));
+}
+
 /** نوع إشعار المالك ومفتاحه لكل مورّد (إشعار واحد لكل دفعة مورّد، يُحدَّث ولا يتكرر). */
 export const AWAITING_NOTICE_TYPE = 'deferred.awaiting_balance';
 export const awaitingNoticeKey = (providerId: string) => `${AWAITING_NOTICE_TYPE}:${providerId}`;
@@ -37,8 +57,16 @@ export interface AwaitingItem {
   needUsd: number;
   deadline: Date | null;
   awaitingSince: Date | null;
-  /** له الآن مورّد مموّل: تسلّمه الدورة التالية. */
+  /**
+   * له الآن مورّد مموّل، محسوبًا تراكميًا: رصيد المورّد يُخصم منه ما خُصّص لبنود أسبق (الأقرب موعدًا)، فرصيد يكفي
+   * بندًا واحدًا لا يجعل كل البنود «قابلة للتسليم».
+   */
   fundedNow: boolean;
+  /**
+   * في طلبه استرجاع من موظف (غير مرفوض): لا يُسلَّم ولا يُسترجع آليًا، فالاسترجاع اليدوي غير مربوط بالبند وقد يكون
+   * ثمنه أُعيد فعلًا. يتولاه الموظف.
+   */
+  staffRefund: boolean;
   providerId: string | null;
 }
 
@@ -106,6 +134,26 @@ export class DeferredAwaitingService {
     });
     const byProduct = new Map<string, LinkRow[]>();
     for (const l of links) byProduct.set(l.productId, [...(byProduct.get(l.productId) ?? []), l]);
+    const refundedOrders = await staffRefundOrders(this.prisma, [...new Set(items.map((i) => i.orderId))]);
+    // ما بقي من رصيد كل مورّد معروف الرصيد بعد ما خُصّص لبنود أسبق
+    const remaining = new Map<string, number>();
+    const fundable = (own: LinkRow[], quantity: number) => {
+      for (const l of [...own].sort((a, b) => Number(a.providerCost) - Number(b.providerCost))) {
+        const need = Number(l.providerCost) * quantity;
+        const verdict = balanceVerdict(l.provider, 0, now);
+        if (verdict === 'unknown') {
+          // رصيد مجهول عند مورّد غير صارم يُعدّ كافيًا (supplier-balance.ts)، بلا تخصيص
+          if (funded(l.provider, need, now)) return true;
+          continue;
+        }
+        const left = remaining.get(l.providerId) ?? Number(l.provider.balance);
+        if (need <= left + 1e-9) {
+          remaining.set(l.providerId, left - need);
+          return true;
+        }
+      }
+      return false;
+    };
 
     const groups = new Map<string, AwaitingBatch>();
     for (const i of items) {
@@ -118,9 +166,13 @@ export class DeferredAwaitingService {
         saleUsd: rate > 0 ? Number(i.lineTotal) / rate : 0,
         needUsd: chosen ? purchaseCap({ unitPrice: i.unitPrice, order: i.order }, chosen.providerCost).maxUnitCost * i.quantity : 0,
         deadline: i.deferredDeadline, awaitingSince: i.awaitingBalanceAt,
-        fundedNow: own.some((l) => funded(l.provider, Number(l.providerCost) * i.quantity, now)),
+        staffRefund: refundedOrders.has(i.orderId),
+        fundedNow: false,
         providerId: chosen?.providerId ?? null,
       };
+      // بند يتولاه الموظف لا يُخصَّص له رصيد ولا يُحسب في المبلغ الناقص
+      if (!row.staffRefund) row.fundedNow = fundable(own, i.quantity);
+      else row.needUsd = 0;
       const key = chosen?.providerId ?? 'none';
       let g = groups.get(key);
       if (!g) {

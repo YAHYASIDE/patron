@@ -185,6 +185,7 @@ export class ProductsService {
           inStock: stock.get(product.id)?.available === true,
           // «⏱ يُسلَّم خلال ساعة»: لا مورّد رصيده يكفي الآن (عام لكل الزبائن، لا يكسر ذاكرة الكتالوج)
           deferredDelivery: stock.get(product.id)?.deferred === true,
+          ...(stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
         };
       }),
     );
@@ -216,6 +217,7 @@ export class ProductsService {
       priceIsOverride: price.isOverride,
       inStock: stock.get(product.id)?.available === true,
       deferredDelivery: stock.get(product.id)?.deferred === true,
+      ...(stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
     };
   }
 

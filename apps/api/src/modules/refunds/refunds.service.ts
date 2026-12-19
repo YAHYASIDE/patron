@@ -88,6 +88,14 @@ export class RefundsService {
       if (alreadyRefunded.plus(requested).gte(order.total)) assertNothingInFlight(order.items);
       // wallet money can only go back to the wallet
       if (payment.gateway === 'WALLET') toWallet = true;
+      // الاسترجاع الآلي (بلا موظف) يعود إلى المحفظة فقط، ولا يجوز إلا لما دُفع من المحفظة أو بالتحويل اليدوي: مال بطاقة
+      // لا يتحوّل رصيدًا في المتجر بلا موافقة الزبون (حارس ثانٍ بعد المحرّك)
+      if (requestedById === null && (!toWallet || !['WALLET', 'MANUAL'].includes(payment.gateway))) {
+        throw new BadRequestException({
+          message: 'لا استرجاع آلي إلى المحفظة لطلب دُفع بغير المحفظة أو التحويل؛ يتولاه موظف',
+          error: 'AUTOMATIC_REFUND_NOT_ALLOWED',
+        });
+      }
 
       const refund = await tx.refund.create({
         data: {
@@ -306,8 +314,12 @@ export class RefundsService {
   }
 
   async reject(refundId: string, processedById: string, reason: string) {
-    const head = await this.prisma.refund.findUnique({ where: { id: refundId }, select: { orderId: true } });
+    const head = await this.prisma.refund.findUnique({ where: { id: refundId }, select: { orderId: true, automatic: true } });
     if (!head) throw new NotFoundException('Refund not found');
+    // الاسترجاع الآلي (انتهاء مهلة التسليم المؤجَّل) حقّ للزبون وبنده أُغلق معه: لا يُرفض، تُكمله الدورة التالية
+    if (head.automatic) {
+      throw new BadRequestException({ message: 'لا يُرفض استرجاع آلي؛ يُنفَّذ وحده خلال دقيقة', error: 'AUTOMATIC_REFUND_NOT_REJECTABLE' });
+    }
     const rejected = await this.prisma.$transaction(async (tx) => {
       // القفل نفسه الذي يأخذه process(): رفض واسترجاع متزامنان لا ينجحان معًا
       await acquireLocks(tx, [

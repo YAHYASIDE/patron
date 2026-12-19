@@ -29,3 +29,7 @@ ALTER TABLE "refunds"
 ALTER TABLE "refunds"
   ADD CONSTRAINT "refunds_requested_has_actor"
   CHECK ("requestedById" IS NOT NULL OR "automatic");
+-- الاسترجاع الآلي يعود إلى المحفظة فقط، أبدًا إلى بطاقة أو بتحويل
+ALTER TABLE "refunds"
+  ADD CONSTRAINT "refunds_automatic_to_wallet"
+  CHECK (NOT "automatic" OR "toWallet");

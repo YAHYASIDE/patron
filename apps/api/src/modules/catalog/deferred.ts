@@ -52,6 +52,11 @@ export function readDeferred(value: unknown): DeferredSettings {
 export interface DeferredLoad {
   items: number;
   valueUsd: number;
+  /**
+   * منها: بنود بيعت فورية (كان للمورّد رصيد عند التسعير) ثم أوقفها المحرّك لنفاد الرصيد عند الشراء. تُحسب في الحدّين
+   * عن قصد: هي مال زبائن ينتظر الرصيد مثل غيرها، والحدّان يقيسان ما ينتظر فعلًا. تُعرض منفصلة في اللوحة.
+   */
+  pausedItems?: number;
 }
 
 export type DeferredRefusal = 'disabled' | 'cap_items' | 'cap_value';
@@ -88,12 +93,13 @@ export const OPEN_ORDER_STATUSES = ['PENDING_PAYMENT', 'PAID', 'PROCESSING', 'PA
  * يُسترجع ثمنها. القيمة بسعر البيع بالدولار (سعر البند ÷ سعر صرف الطلب). استعلام تجميعي واحد.
  */
 export async function openDeferredLoad(prisma: Pick<PrismaService, '$queryRaw'>): Promise<DeferredLoad> {
-  const rows = await prisma.$queryRaw<Array<{ items: number; value: Prisma.Decimal | null }>>`
-    SELECT count(*)::int AS items, COALESCE(sum(i."lineTotal" / NULLIF(o."fxRate", 0)), 0) AS value
+  const rows = await prisma.$queryRaw<Array<{ items: number; value: Prisma.Decimal | null; paused: number }>>`
+    SELECT count(*)::int AS items, COALESCE(sum(i."lineTotal" / NULLIF(o."fxRate", 0)), 0) AS value,
+      count(*) FILTER (WHERE NOT i.deferred)::int AS paused
     FROM order_items i JOIN orders o ON o.id = i."orderId"
     WHERE i.status = 'PENDING' AND (i.deferred OR i."awaitingBalanceAt" IS NOT NULL) AND i."deferredRefundId" IS NULL
       AND o.status::text IN (${Prisma.join([...OPEN_ORDER_STATUSES])})`;
-  return { items: Number(rows[0]?.items ?? 0), valueUsd: Number(rows[0]?.value ?? 0) };
+  return { items: Number(rows[0]?.items ?? 0), valueUsd: Number(rows[0]?.value ?? 0), pausedItems: Number(rows[0]?.paused ?? 0) };
 }
 
 export async function loadDeferredSettings(prisma: Pick<PrismaService, 'systemSetting'>): Promise<DeferredSettings> {
@@ -103,7 +109,7 @@ export async function loadDeferredSettings(prisma: Pick<PrismaService, 'systemSe
 
 /** بوابة الكتالوج تُقرأ مرة كل 15 ثانية على الأكثر: قراءة واحدة للإعداد واستعلام تجميعي واحد. */
 const GATE_MS = 15_000;
-let gateCache: { open: boolean; until: number } | null = null;
+let gateCache: { open: boolean; timeoutMinutes: number; until: number } | null = null;
 
 /** يُفرغ الذاكرة (بعد تعديل الإعداد، وفي الاختبارات). */
 export function resetDeferredGate() {
@@ -115,16 +121,23 @@ export function resetDeferredGate() {
  * «غير متوفر حاليًا»)، فلا يُعرض للبيع ما قد يرفضه عرض السعر.
  */
 export async function deferredGateOpen(prisma: Pick<PrismaService, 'systemSetting' | '$queryRaw'>): Promise<boolean> {
-  if (gateCache && gateCache.until > Date.now()) return gateCache.open;
+  return (await deferredGate(prisma)).open;
+}
+
+/** البوابة ومهلة التسليم المعلنة للزبون («يُسلَّم خلال ساعة» يتبع المهلة التي ضبطها المالك). */
+export async function deferredGate(prisma: Pick<PrismaService, 'systemSetting' | '$queryRaw'>): Promise<{ open: boolean; timeoutMinutes: number }> {
+  if (gateCache && gateCache.until > Date.now()) return { open: gateCache.open, timeoutMinutes: gateCache.timeoutMinutes };
   let open = false;
+  let timeoutMinutes = DEFERRED_DEFAULTS.timeoutMinutes;
   try {
     const settings = await loadDeferredSettings(prisma);
+    timeoutMinutes = settings.timeoutMinutes;
     open = settings.enabled && admits(settings, await openDeferredLoad(prisma)) === null;
   } catch {
     open = false;
   }
-  gateCache = { open, until: Date.now() + GATE_MS };
-  return open;
+  gateCache = { open, timeoutMinutes, until: Date.now() + GATE_MS };
+  return { open, timeoutMinutes };
 }
 
 /** آخر موعد للتسليم: وقت الدفع + المهلة. */
