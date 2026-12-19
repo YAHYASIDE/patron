@@ -209,6 +209,25 @@ describe('Deferred delivery (التسليم المؤجَّل) on a real database
       expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PROCESSING');
     });
 
+    it('never parks an item that already has a supplier purchase row (open, unconfirmed, released or settled) — #87 guarantees stay', async () => {
+      const order = await paidOrder();
+      const [item] = order.items;
+      await prisma.providerCall.create({
+        data: {
+          providerId, orderItemId: item.id, endpoint: 'fulfil', httpMethod: 'POST', requestBody: { idempotencyKey: 'k1' },
+          responseBody: { order_id: 'unconfirmed:k1' }, success: true, attemptNo: 1,
+        },
+      });
+      await expect((engine as any).parkIfUnfunded(item.id)).resolves.toBeNull();
+      const after = await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } });
+      expect(after.awaitingBalanceAt).toBeNull();
+      expect(await prisma.staffNotification.count({ where: { type: 'deferred.awaiting_balance' } })).toBe(0);
+      // ولا يسترجعه الزبون آليًا ولو أُرجع موعده
+      await prisma.orderItem.update({ where: { id: item.id }, data: { awaitingBalanceAt: new Date(), deferredDeadline: new Date(Date.now() - 1_000) } });
+      await expect(service.refundItem(item.id, { actorId: null, force: false })).resolves.toBe('skipped');
+      expect(await prisma.refund.count()).toBe(0);
+    });
+
     it('a funded product is bought as before (no awaiting mark)', async () => {
       await setBalance(50);
       const order = await paidOrder();

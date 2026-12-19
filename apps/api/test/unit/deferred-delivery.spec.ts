@@ -276,8 +276,8 @@ describe('ProviderEngine: بند بلا مورّد مموّل ينتظر الر�
     expect(prisma.orderItem.updateMany).not.toHaveBeenCalled();
   });
 
-  it('طلب مفتوح عند مورّد: لا تعليم (يُسأل المورّد نفسه كالمعتاد)', async () => {
-    prisma.providerCall.findFirst.mockResolvedValue({ providerId: 'prov-be', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: {} });
+  it('أي طلب شراء ذهب إلى مورّد (مفتوح، غير مؤكد، محرَّر، أو محسوم): لا تعليم، فيبقى البند في مسار ضمانات الشراء', async () => {
+    prisma.providerCall.count.mockResolvedValue(1);
     const spy = jest.spyOn(engine as any, 'claim').mockResolvedValue(null);
     await engine.fulfilItem('item-1');
     expect(spy).toHaveBeenCalled();
