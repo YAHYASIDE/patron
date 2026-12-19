@@ -2,6 +2,7 @@ import { ProviderEngine } from '../../src/modules/providers/provider-engine.serv
 import { LiveQuoteService } from '../../src/modules/providers/live-quote.service';
 import { ReloadlyAdapter } from '../../src/modules/providers/adapters/reloadly.adapter';
 import { FulfilOutcome } from '../../src/modules/providers/adapters/provider-adapter.interface';
+import { callUpdates, supplierOrderMocks } from './support/supplier-order-mocks';
 
 /**
  * بطاقة هدايا مربوطة بـ GamesDrop وReloadly بالأولوية نفسها: المحرّك يسأل الاثنين ويشتري من الأرخص الآن،
@@ -80,6 +81,7 @@ describe('ProviderEngine: بطاقة بين GamesDrop وReloadly', () => {
     };
     const tracing = { withSpan: (_n: string, _a: unknown, fn: (s: any) => Promise<unknown>) => fn({ setAttribute: jest.fn() }) };
     const crypto = { sha256: (v: string) => `h(${v})`, encrypt: (v: string) => v, decrypt: (v: string) => v };
+    supplierOrderMocks(prisma);
     engine = new ProviderEngine(prisma, registry as any, crypto as any, metrics as any, tracing as any, new LiveQuoteService(registry as any));
   });
   afterEach(() => {
@@ -128,9 +130,13 @@ describe('ProviderEngine: بطاقة بين GamesDrop وReloadly', () => {
     const r = await engine.fulfilItem('item-1');
     expect(r).toMatchObject({ status: 'DELIVERED', providerId: 'prov-gd' });
     expect(gd.fulfil).toHaveBeenCalledTimes(1);
+    // نية شراء لكل مورّد قبل إرساله، ثم يُغلق طلب Reloadly برفضه الصريح
     const [rlCall, gdCall] = prisma.providerCall.create.mock.calls.map(([a]: any) => a.data);
-    expect(rlCall).toMatchObject({ providerId: 'prov-rl', success: false, errorCode: 'insufficient_balance' });
-    expect(gdCall).toMatchObject({ providerId: 'prov-gd', success: true });
+    expect(rlCall).toMatchObject({ providerId: 'prov-rl', openOrder: true });
+    expect(gdCall).toMatchObject({ providerId: 'prov-gd', openOrder: true });
+    expect(callUpdates(prisma)).toContainEqual(expect.objectContaining({
+      where: { id: 'call-1' }, data: expect.objectContaining({ openOrder: false, success: false, errorCode: 'insufficient_balance' }),
+    }));
   });
 
   it('سعر Reloadly ارتفع بين المقارنة والشراء: price_above_cost لا يوقف السلسلة، فيشتري GamesDrop', async () => {

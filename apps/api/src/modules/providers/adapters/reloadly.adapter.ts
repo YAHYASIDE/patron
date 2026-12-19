@@ -431,13 +431,24 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
   }
 
   /** رموز بطاقات عملية ناجحة: كلها أو «قيد الانتظار» (لا تسليم ناقص ولا تسليم بإيصال وحده). */
-  private async giftCards(id: string, quantity: number, creds: ProviderCredentials, raw: Record<string, unknown>): Promise<FulfilOutcome> {
+  private async giftCards(
+    id: string, quantity: number, creds: ProviderCredentials, raw: Record<string, unknown>, statusUnknown = false,
+  ): Promise<FulfilOutcome> {
     const ref = giftRef(id, quantity);
     let cards: GiftCard[];
     try {
       cards = pageRows(await this.call<GiftCard[] | Paged<GiftCard>>(creds, `/orders/transactions/${id}/cards`, {}, 'giftcards'));
     } catch (err) {
-      return { status: 'PENDING', providerRef: ref, raw: { ...raw, order_id: ref, note: `cards_not_ready: ${(err as Error)?.message ?? ''}`.slice(0, 200) } };
+      return {
+        status: 'PENDING',
+        providerRef: ref,
+        raw: {
+          ...raw,
+          order_id: ref,
+          ...(statusUnknown && { lookupFailed: true }),
+          note: `cards_not_ready: ${(err as Error)?.message ?? ''}`.slice(0, 200),
+        },
+      };
     }
     const usable = cards.filter((c) => clean(c?.cardNumber) || clean(c?.pinCode));
     if (usable.length < quantity) {
@@ -466,7 +477,8 @@ export class ReloadlyAdapter extends BaseHttpAdapter implements ProviderAdapter 
     }
     const raw = { order_id: providerRef, status: tx?.status ?? null, kind: 'giftcard', quantity: ref.quantity };
     if (tx?.status) return this.giftOutcome({ ...tx, transactionId: ref.id }, ref.quantity, creds, null);
-    return this.giftCards(ref.id, ref.quantity, creds, raw);
+    // لا حالة من التقرير: إن تعذّر سؤال الرموز أيضًا فهو تعذّر سؤال، لا ظهورٌ للطلب (lookupFailed يقرؤه المحرّك)
+    return this.giftCards(ref.id, ref.quantity, creds, raw, true);
   }
 
   /** البحث بالمفتاح في تقرير عمليات البطاقات؛ لا يُقبل إلا صف يحمل مفتاحنا نفسه. */

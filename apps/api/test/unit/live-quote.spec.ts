@@ -7,6 +7,7 @@ import { SupplyFeasibilityService } from '../../src/modules/providers/supply-fea
 import { SupplyLine } from '../../src/modules/orders/supply-check';
 import { ProviderEngine } from '../../src/modules/providers/provider-engine.service';
 import { FulfilOutcome, SupplierQuote } from '../../src/modules/providers/adapters/provider-adapter.interface';
+import { supplierOrderMocks } from './support/supplier-order-mocks';
 
 const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
 const ok = (cost: number): SupplierQuote => ({ ok: true, cost, currency: 'USD' });
@@ -209,6 +210,7 @@ describe('ProviderEngine + مقارنة الأسعار اللحظية', () => {
     };
     const tracing = { withSpan: (_n: string, _a: unknown, fn: (s: any) => Promise<unknown>) => fn({ setAttribute: jest.fn() }) };
     const crypto = { sha256: (v: string) => `h(${v})`, encrypt: (v: string) => v, decrypt: (v: string) => v };
+    supplierOrderMocks(prisma);
     engine = new ProviderEngine(prisma, registry, crypto as any, metrics as any, tracing as any, live);
   });
 
@@ -297,14 +299,23 @@ describe('ProviderEngine + مقارنة الأسعار اللحظية', () => {
     expect(submitted()[0].requestBody.liveQuotes).toBeUndefined();
   });
 
-  it('طلب مفتوح عند مورّد: يُسأل هو وحده بالمفتاح نفسه، بلا مقارنة', async () => {
-    prisma.providerCall.findFirst.mockResolvedValue({ providerId: 'prov-gd', endpoint: 'fulfil', success: true, idempotencyKey: 'k-open', requestBody: {} });
-    prisma.productProvider.findMany.mockResolvedValue([candidates[0]]);
+  it('طلب مفتوح عند مورّد: يُسأل هو وحده بالمفتاح نفسه، بلا مقارنة ولا شراء جديد', async () => {
+    prisma.providerCall.findFirst.mockResolvedValue({
+      id: 'call-open', providerId: 'prov-gd', endpoint: 'fulfil', success: true, idempotencyKey: 'k-open', requestBody: {},
+      responseBody: null, createdAt: new Date(Date.now() - 30 * 60_000), checks: 0, notFoundCount: 0, openOrder: true, tracked: true,
+    });
+    prisma.orderItem.findUniqueOrThrow.mockResolvedValue({
+      id: 'item-1', orderId: 'o-1', productId: 'p1', quantity: 1, attemptCount: 1, inputs: [], unitPrice: '10', order: { fxRate: '1' }, status: 'PROCESSING',
+    });
+    prisma.productProvider.findFirst = jest.fn().mockResolvedValue({ ...candidates[0], isActive: true, provider: { isActive: true } });
     rl.quote.mockResolvedValue(ok(1));
-    await expect(engine.fulfilItem('item-1')).resolves.toMatchObject({ providerId: 'prov-gd' });
+    await expect(engine.fulfilItem('item-1')).resolves.toMatchObject({ status: 'DELIVERED' });
     expect(gd.quote).not.toHaveBeenCalled();
     expect(rl.quote).not.toHaveBeenCalled();
+    expect(rl.fulfil).not.toHaveBeenCalled();
     expect(gd.fulfil.mock.calls[0][0].idempotencyKey).toBe('k-open');
+    // لا نية شراء ثانية
+    expect(prisma.providerCall.create.mock.calls.every((c: any[]) => c[0].data.endpoint !== 'fulfil' || !c[0].data.openOrder)).toBe(true);
   });
 });
 

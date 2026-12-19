@@ -70,6 +70,12 @@ describe('Orders controllers', () => {
     });
   });
 
+  it('revealing held supplier codes is never cached and is rate limited', () => {
+    const handler = OrdersAdminController.prototype.revealHeldResults;
+    expect(Reflect.getMetadata('__headers__', handler)).toEqual([{ name: 'Cache-Control', value: 'private, no-store' }]);
+    expect(Reflect.getMetadata('THROTTLER:LIMITdefault', handler)).toBe(20);
+  });
+
   describe('OrdersAdminController', () => {
     let controller: OrdersAdminController;
     beforeEach(() => { controller = new OrdersAdminController(orders); });
@@ -98,6 +104,11 @@ describe('Orders controllers', () => {
     it('close-supplier-order passes the item, the acting staff member and the note', async () => {
       await controller.closeSupplierOrder('o1', 'i1', 'admin1', 'أكّد المورّد');
       expect(orders.closeSupplierOrder).toHaveBeenCalledWith('o1', 'i1', 'admin1', 'أكّد المورّد');
+    });
+
+    it('deliver-closing-supplier-order passes the codes, the actor and the trimmed note', async () => {
+      await controller.deliverClosingSupplierOrder('o1', 'i1', { values: ['CODE-1'], note: '  نفّذه المورّد  ' }, 'admin1');
+      expect(orders.deliverManually).toHaveBeenCalledWith('o1', 'i1', { values: ['CODE-1'] }, 'admin1', { note: 'نفّذه المورّد' });
     });
 
     it('cancel passes the supplied reason and actor', async () => {

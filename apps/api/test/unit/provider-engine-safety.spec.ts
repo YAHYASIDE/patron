@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { ProviderEngine } from '../../src/modules/providers/provider-engine.service';
 import { FulfilOutcome } from '../../src/modules/providers/adapters/provider-adapter.interface';
+import { supplierOrderMocks } from './support/supplier-order-mocks';
 
 /**
  * حماية المال بعد قبول الطلب (مراجعة الدفع، PR #80): خصم فوق الحد يوقف الربط وينبّه المالك، رفض المفتاح أو
@@ -49,6 +50,8 @@ describe('ProviderEngine: حماية ما بعد الشراء', () => {
       $queryRawUnsafe: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(prisma)),
     };
+    // نية الشراء قبل الإرسال (الأمر 002)
+    supplierOrderMocks(prisma);
     registry = {
       candidatesFor: jest.fn().mockResolvedValue([
         { providerId: 'prov-1', providerSku: 'topups:a:b', providerCost: '8', priority: 0 },
@@ -58,7 +61,10 @@ describe('ProviderEngine: حماية ما بعد الشراء', () => {
         ? { adapter: primary, creds: {}, code: 'bulkepin' }
         : { adapter: secondary, creds: {}, code: 'gamesdrop' })),
     };
-    staff = { notify: jest.fn((n: { dedupeKey: string }) => { notices.add(n.dedupeKey); return Promise.resolve({}); }) };
+    staff = {
+      notify: jest.fn((n: { dedupeKey: string }) => { notices.add(n.dedupeKey); return Promise.resolve({}); }),
+      resolve: jest.fn().mockResolvedValue(0),
+    };
     const crypto = { sha256: (v: string) => `h(${v})`, encrypt: (v: string) => `enc(${v})`, decrypt: (v: string) => v };
     const metrics = {
       providerCalls: { inc: jest.fn() },
@@ -151,6 +157,11 @@ describe('ProviderEngine: حماية ما بعد الشراء', () => {
       providerCalls: [{ responseBody: { order_id: 'ord_1' } }], order: { fxRate: '1' },
     });
     primary.checkStatus.mockResolvedValue(stuck);
+    // الطلب المفتوح عند المورّد بمرجعه
+    prisma.providerCall.findFirst.mockResolvedValue({
+      id: 'call-1', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+      responseBody: { order_id: 'ord_1' }, createdAt: new Date(), checks: 0, notFoundCount: 0, openOrder: true,
+    });
     await engine.pollItem('item-1');
     await engine.pollItem('item-1');
 

@@ -6,6 +6,7 @@
 import { Prisma } from '@prisma/client';
 import { CENSUS_KEY } from './catalog-census';
 import { RELOADLY_CENSUS_KEY, type Pair } from './reloadly-census';
+import { CLOSED_STAFF_DELIVERED_CODE } from './supplier-order';
 
 export const BULK_SETTING_KEY = 'supplier.bulk_catalog';
 export const AIRTIME_SETTING_KEY = 'supplier.intl_airtime';
@@ -15,6 +16,12 @@ export const IMPORT_SETTING_KEY = 'supplier.catalog_import';
 export const CALL_COST_SQL = Prisma.sql`(
   COALESCE((c."responseBody"->>'unitPrice')::numeric, (c."requestBody"->>'maxUnitCost')::numeric, 0)
   * COALESCE((c."requestBody"->>'quantity')::numeric, 1))`;
+
+/**
+ * نداء شراء يُحسب صرفًا بشرط ProviderEngine.spentToday نفسه: ناجح ولم يُغلق بـ«غير موجود» أو بإغلاق الموظف
+ * (التسليم اليدوي مع الإغلاق يُحسب، فقد يكون المورّد نفّذه). وإلا عرضت اللوحة صرفًا غير الذي يطبّقه الحد اليومي.
+ */
+export const SPENT_CALL_SQL = Prisma.sql`(c.success AND (c."errorCode" IS NULL OR c."errorCode" = ${CLOSED_STAFF_DELIVERED_CODE}))`;
 
 // ─── أسباب توقف المنتج ───
 

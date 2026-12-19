@@ -34,7 +34,10 @@ export class SensitiveInputsService {
       WHERE oi."orderItemId" = it.id AND oi."isSensitive" = true AND oi.value <> ${PURGED_VALUE}
         AND (it.status IN ('DELIVERED', 'REFUNDED', 'CANCELLED')
           OR o.status IN ('FAILED', 'REFUNDED', 'CANCELLED')
-          OR oi."createdAt" < now() - make_interval(days => ${SENSITIVE_TTL_DAYS}::int))`;
+          OR oi."createdAt" < now() - make_interval(days => ${SENSITIVE_TTL_DAYS}::int))
+        -- طلب ما زال مفتوحًا عند المورّد: يحتاج المسوّي البيانات ليمحوها من ردوده، فتبقى حتى مهلتها القصوى
+        AND (oi."createdAt" < now() - make_interval(days => ${SENSITIVE_TTL_DAYS}::int)
+          OR NOT EXISTS (SELECT 1 FROM provider_calls pc WHERE pc."orderItemId" = it.id AND pc."openOrder" = true))`;
     // عرض السعر نُسخ إلى الطلب أو انتهى: لا حاجة لنسخته
     const quotes = await this.prisma.$executeRaw`
       UPDATE quote_item_inputs qi SET value = ${PURGED_VALUE}

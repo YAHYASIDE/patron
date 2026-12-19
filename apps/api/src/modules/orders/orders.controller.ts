@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Ip, Param, ParseUUIDPipe, Post, Query, Req, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Ip, Param, ParseUUIDPipe, Post, Query, Req, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Request } from 'express';
@@ -9,7 +9,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { Idempotent } from '../../common/idempotency/idempotent.decorator';
 import { IdempotencyInterceptor } from '../../common/idempotency/idempotency.interceptor';
-import { CreateOrderDto, CreateQuoteDto, QueryOrdersDto, ManualFulfilDto } from './dto/order.dto';
+import { CreateOrderDto, CreateQuoteDto, QueryOrdersDto, ManualFulfilDto, DeliverClosingSupplierDto } from './dto/order.dto';
 
 @ApiBearerAuth()
 @ApiTags('checkout')
@@ -130,6 +130,21 @@ export class OrdersAdminController {
     return this.orders.deliverManually(id, itemId, dto, actorId);
   }
 
+  /**
+   * «سلّم يدويًا وأغلق طلب المورّد»: المورّد نفّذ الطلب لكن أكواده ناقصة أو عالقة، فيسلّم الموظف بنفسه ويُغلق
+   * الطلب المفتوح بسبب مكتوب مدقَّق. بلا طلب مفتوح يعمل كالتسليم اليدوي العادي. التسليم اليدوي العادي يبقى 409.
+   */
+  @RequirePermissions('orders.retry', 'orders.fulfil_manual') @HttpCode(200) @Post(':id/items/:itemId/deliver-closing-supplier-order')
+  deliverClosingSupplierOrder(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Body() dto: DeliverClosingSupplierDto,
+    @CurrentUser('id') actorId: string,
+  ) {
+    const { note, ...delivery } = dto;
+    return this.orders.deliverManually(id, itemId, delivery, actorId, { note: note.trim() });
+  }
+
   /** Codes stocked after the order was paid: hand them out now. */
   @RequirePermissions('orders.fulfil_manual') @HttpCode(200) @Post(':id/deliver-from-stock')
   async deliverFromStock(@Param('id', ParseUUIDPipe) id: string, @CurrentUser('id') actorId: string) {
@@ -149,6 +164,21 @@ export class OrdersAdminController {
     @Body('note') note?: string,
   ) {
     return this.orders.closeSupplierOrder(id, itemId, actorId, typeof note === 'string' ? note : undefined);
+  }
+
+  /**
+   * أكواد مورّد محجوزة: وصلت بعد أن سُلّم البند أو استُرجع (اشتباه دفع مزدوج). كشفها مدقَّق، ويحتاج
+   * صلاحيتي «التسليم اليدوي» و«مخزون الأكواد» معًا.
+   */
+  // يعيد أكوادًا مفكوكة: لا تُخزَّن في أي ذاكرة وسيطة، ومعدّل محدود كنقطة كشف أكواد الزبون
+  @Throttle({ default: { limit: 20, ttl: 60_000 } }) @Header('Cache-Control', 'private, no-store')
+  @RequirePermissions('orders.fulfil_manual', 'codes.manage') @HttpCode(200) @Post(':id/items/:itemId/held-results/reveal')
+  revealHeldResults(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.orders.revealHeldResults(id, itemId, actorId);
   }
 
   @RequirePermissions('orders.cancel') @HttpCode(200) @Post(':id/cancel')

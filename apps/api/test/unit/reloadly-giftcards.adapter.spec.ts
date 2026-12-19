@@ -291,6 +291,20 @@ describe('ReloadlyAdapter — بطاقات الهدايا', () => {
       mockApi({ [AUTH]: [token()], [`${GC}/reports/transactions/9001`]: [resp(order({ status: 'REFUNDED' }))] });
       await expect(adapter.checkStatus('gc:9001', creds())).resolves.toMatchObject({ status: 'FAILED', errorCode: 'supplier_refunded' });
     });
+
+    it('checkStatus: تعذّر التقرير والرموز معًا تعذّرُ سؤال (lookupFailed)، لا ظهورٌ للطلب', async () => {
+      mockApi({ [AUTH]: [token()], [`${GC}/reports/transactions/9001`]: [resp({}, 503)], [`${GC}/orders/transactions/9001/cards`]: [resp({}, 500)] });
+      await expect(adapter.checkStatus('gc:9001', creds())).resolves.toMatchObject({
+        status: 'PENDING', providerRef: 'gc:9001', raw: expect.objectContaining({ lookupFailed: true }),
+      });
+    });
+
+    it('checkStatus: الحالة معروفة من التقرير والرموز لم تُقرأ: الطلب موجود فعلًا (بلا lookupFailed)', async () => {
+      mockApi({ [AUTH]: [token()], [`${GC}/reports/transactions/9001`]: [resp(order())], [`${GC}/orders/transactions/9001/cards`]: [resp({}, 500)] });
+      const out = await adapter.checkStatus('gc:9001', creds());
+      expect(out).toMatchObject({ status: 'PENDING', providerRef: 'gc:9001' });
+      expect(out.raw).not.toHaveProperty('lookupFailed');
+    });
   });
 
   describe('quote (مقارنة المورّدين، قراءة فقط)', () => {

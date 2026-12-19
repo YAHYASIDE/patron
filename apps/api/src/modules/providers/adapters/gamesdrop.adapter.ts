@@ -87,6 +87,12 @@ interface GdOrder {
 export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter, ProviderAdapterCatalog {
   readonly code = 'gamesdrop';
   readonly quotesLivePrice = true;
+  /**
+   * order-status بـ transactionId يبحث في طلبات المتجر مباشرة، لكن طلبًا انقطع الاتصال أثناء إنشائه قد
+   * يظهر متأخرًا. لذلك «غير موجود» لا يحرّر البند إلا بعد 15 دقيقة من الإرسال وثلاث إجابات متتالية
+   * (كان يحرّره بعد أول إجابة، بعد 20 ثانية فقط).
+   */
+  readonly notFoundFinalAfterMs = 15 * 60_000;
 
   private headers(creds: ProviderCredentials) {
     return { authorization: creds.apiKey };
@@ -290,14 +296,15 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
       const order = await this.post<GdOrder>(creds, '/api/v1/offers/order-status', body);
       const code = errorCode(order);
       if (code === 'ORDER_NOT_FOUND' && providerRef.startsWith(TX_PREFIX)) {
-        // never accepted: safe to report as failed (nothing was charged)
+        // لا طلب بهذا المفتاح الآن: لا يثبت وحده أنه لن يظهر؛ المحرّك يحرّره بعد نافذة آمنة وإجابات متتالية
         return fail('order_not_found', 'GamesDrop has no order for this transaction', true, order);
       }
-      if (code) return { status: 'PENDING', providerRef, raw: { order_id: providerRef, error: code } };
+      // رمز خطأ من order-status لا يقول شيئًا عن الطلب نفسه: تعذّر السؤال
+      if (code) return { status: 'PENDING', providerRef, raw: { order_id: providerRef, error: code, lookupFailed: true } };
       return this.toOutcome(order, order.isReturnDataForCustomer);
     } catch (err) {
       // a failed lookup proves nothing: keep waiting
-      return { status: 'PENDING', providerRef, raw: { order_id: providerRef, note: (err as Error).message } };
+      return { status: 'PENDING', providerRef, raw: { order_id: providerRef, lookupFailed: true, note: (err as Error).message } };
     }
   }
 

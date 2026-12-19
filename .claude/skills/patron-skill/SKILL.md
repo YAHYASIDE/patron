@@ -123,6 +123,65 @@ second purchase. Test offer 999 proves the token without real stock.
 **Supplier automation (Dec 2026, owner's rules):**
 - A paid AUTO_PROVIDER item is bought after payment approval. Accepted-but-pending
   supplier orders are polled every minute (`JOBS.POLL_PENDING`).
+- **One open supplier order per item (P0-1, order 002, 19 Dec 2026):** before any send the engine
+  writes an intent row in `provider_calls` with `openOrder=true` in its own committed transaction,
+  under the ORDER lock, after re-reading the item (PROCESSING, same `attemptCount`, order paid).
+  The partial unique index `provider_calls_one_open_per_item` (migration
+  `20261219000000_supplier_open_order`) refuses a second open row at any supplier. Helpers in
+  `providers/supplier-order.ts` (`findOpenSupplierOrder`; older rows: last row `fulfil`+success =
+  open). While open: no other supplier (retry with another → 409 `SUPPLIER_ORDER_OPEN`), no
+  manual delivery (409 `SUPPLIER_ORDER_OPEN`), no stock delivery, no full refund (`ITEM_IN_FLIGHT`).
+  Closed by delivery, a definitive refusal (row `success=false`), «المورّد أكّد عدم التنفيذ»
+  (`closeSupplierOrder`), or the GamesDrop not-found rule below.
+- **Reconciler** (`ProviderEngine.dueForReconcile` + `pollItem`, run by poll-pending): an intent
+  with no answer (worker died / timeout) is looked up by the SAME key at the SAME supplier
+  (`lookupByKey`) after 5 min, never bought elsewhere. GamesDrop `ORDER_NOT_FOUND` releases the
+  order only after 3 consecutive answers AND 15 min since the intent (`notFoundFinalAfterMs`);
+  the key is not rotated and the row (`errorCode='order_not_found'`) leaves the daily spend.
+  Reloadly, Bulk Epin and FazerCards have no such window: they stay open until the supplier or staff settles them. A PROCESSING item claimed more than
+  10 min ago with no supplier row is failed (`claim_abandoned`). Every 30 checks without an
+  answer → URGENT `supplier.unresolved:<itemId>`.
+- **Late/duplicate supplier codes** (delivered after a manual/stock delivery, a second success,
+  or on a failed/refunded/closed order) are never given to the customer: stored encrypted in
+  `supplier_held_results` (in the backup), URGENT `supplier.duplicate_purchase:<item>:<ref>`
+  (order number, product, amounts, never codes), revealed only via
+  `POST /admin/orders/:id/items/:itemId/held-results/reveal` (`orders.fulfil_manual` +
+  `codes.manage`, audited by count). FazerCards/FoxReload `raw` carries no codes.
+- **Payment-review follow-ups (same branch):** `provider_calls.tracked` marks rows the new engine
+  wrote or adopted; the older-row rule (last `fulfil`+success = open) applies only to
+  `!tracked && errorCode IS NULL`. A re-send (suppliers without `lookupByKey`) happens only for a
+  PROCESSING item of an open paid order, and within 3 days of the intent; otherwise lookup-only and
+  URGENT `supplier.no_resend:<item>`. A refusal on re-send is not a refusal of the first order:
+  it stays open and asks staff (`needsStaff`). `marksFirstSend` adapters (FazerCards) get
+  `<key>~t<intent ms>` when no reply was stored. After a not-found release the next purchase is
+  pinned to the same supplier for 72 h (retry with another → 409) and the released row is looked
+  up hourly (`dueForReconcile().watch` → `watchReleased`): if it appears, codes are held
+  (`after_release`) + URGENT. A supplier accepting an intent staff had already closed reopens it +
+  URGENT. `claimedAt` is cleared whenever an item leaves PROCESSING. `supplier.unresolved` is
+  resolved on every settle. «سلّم يدويًا وأغلق طلب المورّد»:
+  `POST /admin/orders/:id/items/:itemId/deliver-closing-supplier-order` (`orders.fulfil_manual`,
+  `{values, resultType?, note}`; status row `supplier_order_closed_staff_delivered`, audited).
+  `closeSupplierOrder` also closes open rows on FAILED/PENDING items. `syncStatus` steps
+  PAID/FAILED → PROCESSING → COMPLETED. `LegacyCodeRedactionService` (once after boot, marker
+  `supplier.legacy_codes_redacted.v1`) copies plain pins from old `provider_calls.responseBody`
+  into `supplier_held_results` (`legacy_log`) and then strips them. Admin order page shows the
+  open supplier order, held codes with «كشف الأكواد المحجوزة», and the deliver-and-close form.
+- **Payment review round 2:** `provider_calls.watchUntil` (migration
+  `20261219020000_provider_call_watch`): every supplier order closed without proof it was not
+  executed (not-found release, `closeSupplierOrder`, deliver-and-close) is looked up hourly for 72 h
+  (`dueForReconcile().watch` → `watchReleased`, lookup only, never a re-send); if it appears its
+  codes are held (`after_release` / `after_staff_close` / `after_manual`) + URGENT, once per ref.
+  `retry()` is 409 `SUPPLIER_ORDER_OPEN` whenever an open order exists (any item status), and
+  `fulfilItem` never submits when one exists: it follows it like the reconciler (`followOpen`).
+  Every intent is written `tracked=true`. Deliver-and-close needs `orders.retry` +
+  `orders.fulfil_manual`, 10 min since the intent (`ITEM_TOO_RECENT`), and raises URGENT
+  `supplier.closed_by_manual_delivery`. The not-found pin respects provider/link `isActive`
+  (else `pinned_supplier_unavailable`, left for staff); `closeSupplierOrder` on a FAILED item with a
+  pin clears it (`order_not_found_unpinned`, audited `orders.clear_supplier_pin`, same key), and
+  closes an open row on a REFUNDED/CANCELLED item without changing it. `supplier.no_resend` is raised
+  once per open row and reason; re-sends never go to a disabled supplier/link. Legacy redaction
+  uses `providerRef = legacy:<provider_calls.id>`, strips a row only when every missing code was
+  stored, and sends one owner notice `supplier.legacy_codes_held` with counts.
 - «أظهر وفعّل» (`activateAvailable`, owner-triggered): a supplier price above `providerCost`
   or above our price **raises our selling price** (never lowers it) to cost
   +10% after discount, and fixed MRU prices to the same floor. It sets
@@ -621,6 +680,10 @@ real frontend, or publish an Artifact preview — and say plainly which one it i
 
 ## 7. Debugging recipes (learned the hard way)
 
+- **409 `SUPPLIER_ORDER_OPEN` on manual delivery or retry:** the item has an open supplier
+  order (`provider_calls."openOrder"`). Wait for the reconciler, or if the supplier confirms it
+  did not execute, use «المورّد أكّد عدم التنفيذ» first; if it did execute and the codes came
+  another way, use «سلّم يدويًا وأغلق طلب المورّد». Do not clear the flag by hand in SQL.
 - **`health` returns 500 but server responds:** the DB/Redis connection
   dropped (usually a container recycle). The error *envelope* proves the API
   stack is alive. Restart Postgres/Redis, re-`migrate deploy`.

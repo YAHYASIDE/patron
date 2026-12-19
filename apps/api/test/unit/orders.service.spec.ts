@@ -81,6 +81,12 @@ describe('OrdersService', () => {
       // acquireLocks (SELECT … FOR UPDATE) والزيادة الشرطية للكوبون
       $queryRawUnsafe: jest.fn().mockResolvedValue([]),
       $executeRaw: jest.fn().mockResolvedValue(1),
+      // لا طلب شراء مفتوح عند المورّد افتراضيًا
+      providerCall: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        create: jest.fn().mockResolvedValue({}),
+      },
     };
     prisma = {
       checkoutQuote: { findUnique: jest.fn(), update: jest.fn().mockResolvedValue({}) },
@@ -140,7 +146,7 @@ describe('OrdersService', () => {
       prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote({ priceTier: 'WHOLESALE' }));
       prisma.checkoutQuote.updateMany = jest.fn().mockResolvedValue({ count: 1 });
       const wholesale = { termsFor: jest.fn().mockResolvedValue(null) };
-      const svc = new OrdersService(prisma, crypto, outbox, audit, reference, wholesale as any);
+      const svc = new OrdersService(prisma, crypto, outbox, audit, reference, undefined, wholesale as any);
       await expect(svc.createFromQuote('u1', 'q1', meta)).rejects.toMatchObject({ response: { error: 'WHOLESALE_NOT_ELIGIBLE' } });
       expect(tx.order.create).not.toHaveBeenCalled();
       expect(prisma.checkoutQuote.updateMany.mock.calls[0][0].data).toEqual({ status: 'EXPIRED' });
@@ -154,7 +160,7 @@ describe('OrdersService', () => {
     it('a retail quote never asks for wholesale eligibility', async () => {
       prisma.checkoutQuote.findUnique.mockResolvedValue(makeQuote());
       const wholesale = { termsFor: jest.fn() };
-      await new OrdersService(prisma, crypto, outbox, audit, reference, wholesale as any).createFromQuote('u1', 'q1', meta);
+      await new OrdersService(prisma, crypto, outbox, audit, reference, undefined, wholesale as any).createFromQuote('u1', 'q1', meta);
       expect(wholesale.termsFor).not.toHaveBeenCalled();
     });
 
@@ -431,6 +437,18 @@ describe('OrdersService', () => {
       expect(outbox.emit).toHaveBeenCalledWith(tx, expect.objectContaining({ eventType: 'order.completed' }));
     });
 
+    it.each([
+      ['PAID', ['DELIVERED'], 'COMPLETED'],
+      ['FAILED', ['DELIVERED'], 'COMPLETED'],
+      ['FAILED', ['DELIVERED', 'FAILED'], 'PARTIALLY_COMPLETED'],
+    ])('steps %s through PROCESSING when the reconciler delivers (%j → %s), instead of throwing', async (from, items, to) => {
+      tx.order.findUniqueOrThrow.mockResolvedValue({ id: 'o1', userId: 'u1', status: from, items: items.map((status) => ({ status })) });
+      tx.order.update.mockResolvedValue({ id: 'o1', status: to });
+      await service.syncStatus('o1');
+      expect(tx.order.update.mock.calls.map((c: any[]) => c[0].data.status)).toEqual(['PROCESSING', to]);
+      expect(outbox.emit).toHaveBeenCalledWith(tx, expect.objectContaining({ eventType: `order.${to.toLowerCase()}` }));
+    });
+
     it('locks the order and re-reads it before deriving its status', async () => {
       tx.order.findUniqueOrThrow.mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ status: 'PENDING' }] });
       await service.syncStatus('o1');
@@ -450,7 +468,7 @@ describe('OrdersService', () => {
     it('rejects an illegal derived transition', async () => {
       // PAID cannot derive to COMPLETED directly (PAID -> PROCESSING/REFUNDED/CANCELLED)
       tx.order.findUniqueOrThrow.mockResolvedValue({
-        id: 'o1', userId: 'u1', status: 'PAID', items: [{ status: 'DELIVERED' }],
+        id: 'o1', userId: 'u1', status: 'COMPLETED', items: [{ status: 'FAILED' }],
       });
       await expect(service.syncStatus('o1')).rejects.toBeInstanceOf(BadRequestException);
     });
@@ -579,7 +597,8 @@ describe('OrdersService', () => {
     beforeEach(() => {
       tx.order.findUnique = jest.fn().mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ id: 'i1', status: 'PROCESSING', attemptCount: 2, fulfilledByProviderId: 'prov-1', updatedAt: hourAgo() }] });
       tx.providerCall = {
-        findFirst: jest.fn().mockResolvedValue({ providerId: 'prov-1', endpoint: 'fulfil', success: true }),
+        findFirst: jest.fn().mockResolvedValue({ id: 'call-1', providerId: 'prov-1', endpoint: 'fulfil', success: true, createdAt: hourAgo() }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         create: jest.fn().mockResolvedValue({}),
       };
       jest.spyOn(service, 'syncStatus').mockResolvedValue({} as any);
@@ -598,12 +617,22 @@ describe('OrdersService', () => {
       });
       expect(tx.orderItem.updateMany).toHaveBeenCalledWith({
         where: { id: 'i1', status: 'PROCESSING' },
-        data: { status: 'FAILED', lastError: 'supplier_closed_by_staff: أكّد المورّد' },
+        data: { status: 'FAILED', claimedAt: null, lastError: 'supplier_closed_by_staff: أكّد المورّد' },
       });
       expect(audit.record).toHaveBeenCalledWith(tx, expect.objectContaining({
         actorId: 'admin1', action: 'orders.close_supplier_order', entityType: 'OrderItem', entityId: 'i1',
       }));
+      expect(tx.providerCall.updateMany).toHaveBeenCalledWith({ where: { orderItemId: 'i1', openOrder: true }, data: { openOrder: false } });
       expect(service.syncStatus).toHaveBeenCalledWith('o1');
+    });
+
+    it('closes the open supplier order row and records the close against its supplier, not the last row\'s', async () => {
+      tx.providerCall.findFirst.mockImplementation((args: any) => Promise.resolve(args.where.openOrder
+        ? { id: 'call-open', providerId: 'prov-open', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null, responseBody: null, createdAt: hourAgo(), checks: 0, notFoundCount: 0 }
+        : { providerId: 'prov-last', endpoint: 'status', success: true }));
+      await service.closeSupplierOrder('o1', 'i1', 'admin1');
+      expect(tx.providerCall.updateMany).toHaveBeenCalledWith({ where: { orderItemId: 'i1', openOrder: true }, data: { openOrder: false } });
+      expect(tx.providerCall.create.mock.calls[0][0].data.providerId).toBe('prov-open');
     });
 
     it('with no supplier call on record (worker crashed after the claim) it only fails the item', async () => {
@@ -611,7 +640,7 @@ describe('OrdersService', () => {
       tx.providerCall.findFirst.mockResolvedValue(null);
       await service.closeSupplierOrder('o1', 'i1', 'admin1');
       expect(tx.providerCall.create).not.toHaveBeenCalled();
-      expect(tx.orderItem.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'FAILED', lastError: 'supplier_closed_by_staff' } }));
+      expect(tx.orderItem.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'FAILED', claimedAt: null, lastError: 'supplier_closed_by_staff' } }));
     });
 
     it('refuses (409 ITEM_TOO_RECENT) an item sent to the supplier less than 10 minutes ago: it may still answer', async () => {
@@ -628,8 +657,58 @@ describe('OrdersService', () => {
       expect(audit.record).not.toHaveBeenCalled();
     });
 
+    it('closes an open supplier order left on a FAILED item without touching the item, once it is old enough', async () => {
+      const openRow = (createdAt: Date) => ({
+        id: 'call-open', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+        responseBody: null, createdAt, checks: 0, notFoundCount: 0, openOrder: true, tracked: true, errorCode: null,
+      });
+      tx.order.findUnique.mockResolvedValue({ id: 'o1', status: 'FAILED', items: [{ id: 'i1', status: 'FAILED', attemptCount: 1, updatedAt: new Date() }] });
+      tx.providerCall.findFirst.mockResolvedValue(openRow(new Date(Date.now() - 2 * 60_000)));
+      await expect(service.closeSupplierOrder('o1', 'i1', 'admin1')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'ITEM_TOO_RECENT' }) });
+
+      tx.providerCall.findFirst.mockResolvedValue(openRow(hourAgo()));
+      await service.closeSupplierOrder('o1', 'i1', 'admin1');
+      expect(tx.providerCall.updateMany).toHaveBeenCalledWith({ where: { orderItemId: 'i1', openOrder: true }, data: { openOrder: false } });
+      expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('puts the closed supplier order under a 72-hour watch', async () => {
+      await service.closeSupplierOrder('o1', 'i1', 'admin1');
+      const watched = tx.providerCall.updateMany.mock.calls.find((c: any[]) => c[0].where.id === 'call-1');
+      expect(watched[0].data).toMatchObject({ tracked: true, watchUntil: expect.any(Date) });
+      // «المورّد أكّد عدم التنفيذ» لا يوسم سطر الشراء: بقاء طلبه «قيد التنفيذ» تنبيه عاجل في المراقبة
+      expect(watched[0].data).not.toHaveProperty('errorCode');
+    });
+
+    it('closes an open order left on a REFUNDED item (close only, the item keeps its state), so it stops being polled', async () => {
+      tx.order.findUnique.mockResolvedValue({ id: 'o1', status: 'REFUNDED', items: [{ id: 'i1', status: 'REFUNDED', attemptCount: 1, updatedAt: new Date() }] });
+      tx.providerCall.findFirst.mockResolvedValue({
+        id: 'call-open', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+        responseBody: null, createdAt: hourAgo(), checks: 0, notFoundCount: 0, openOrder: true, tracked: true, errorCode: null,
+      });
+      await service.closeSupplierOrder('o1', 'i1', 'admin1');
+      expect(tx.providerCall.updateMany).toHaveBeenCalledWith({ where: { orderItemId: 'i1', openOrder: true }, data: { openOrder: false } });
+      expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('clears the "order not found" pin of a FAILED item, keeping the same key and the watch', async () => {
+      tx.order.findUnique.mockResolvedValue({ id: 'o1', status: 'FAILED', items: [{ id: 'i1', status: 'FAILED', attemptCount: 2, updatedAt: new Date() }] });
+      // لا طلب مفتوح؛ آخر طلب حرّره «غير موجود» وما زال تحت المراقبة
+      tx.providerCall.findFirst.mockImplementation((args: any) => Promise.resolve(
+        args.where.errorCode === 'order_not_found' ? { id: 'call-rel', providerId: 'prov-1' } : null,
+      ));
+      await service.closeSupplierOrder('o1', 'i1', 'admin1', 'أكّد المورّد');
+      expect(tx.providerCall.updateMany).toHaveBeenCalledWith({ where: { id: 'call-rel' }, data: { errorCode: 'order_not_found_unpinned' } });
+      expect(tx.providerCall.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+        endpoint: 'status', success: true, errorCode: 'supplier_pin_cleared_by_staff',
+      }) });
+      expect(audit.record).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'orders.clear_supplier_pin' }));
+      expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
+    });
+
     it('refuses an item that is not with the supplier, and an unknown order or item', async () => {
       tx.order.findUnique.mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ id: 'i1', status: 'FAILED' }] });
+      tx.providerCall.findFirst.mockResolvedValue(null);
       await expect(service.closeSupplierOrder('o1', 'i1', 'admin1')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'ITEM_NOT_IN_FLIGHT' }) });
       await expect(service.closeSupplierOrder('o1', 'nope', 'admin1')).rejects.toBeInstanceOf(NotFoundException);
       tx.order.findUnique.mockResolvedValue(null);
@@ -678,12 +757,147 @@ describe('OrdersService', () => {
       expect(tx.orderResult.createMany).not.toHaveBeenCalled();
     });
 
+    it('refuses (409 SUPPLIER_ORDER_OPEN) while a supplier order for the item is open, and writes nothing', async () => {
+      tx.providerCall.findFirst.mockResolvedValue({
+        id: 'call-1', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+        responseBody: null, createdAt: new Date(), checks: 0, notFoundCount: 0, openOrder: true,
+      });
+      await expect(service.deliverManually('o1', 'i1', { values: ['X'] }, 'a')).rejects.toMatchObject({
+        status: 409, response: expect.objectContaining({ error: 'SUPPLIER_ORDER_OPEN' }),
+      });
+      // تحت قفل الطلب
+      expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'o1');
+      expect(tx.orderResult.createMany).not.toHaveBeenCalled();
+      expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
+    });
+
+    it('deliver-and-close: closes the open supplier order without a new key, records the decision and the note, then delivers', async () => {
+      tx.providerCall.findFirst.mockResolvedValue({
+        id: 'call-1', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+        responseBody: { order_id: 'GD-9' }, createdAt: new Date(Date.now() - 20 * 60_000), checks: 2, notFoundCount: 0, openOrder: true, tracked: true, errorCode: null,
+      });
+      tx.staffNotification = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
+
+      await service.deliverManually('o1', 'i1', { values: ['CODE-1'] }, 'admin1', { note: 'المورّد سلّم الكود عبر الدعم' });
+
+      expect(tx.providerCall.updateMany).toHaveBeenCalledWith({ where: { orderItemId: 'i1', openOrder: true }, data: { openOrder: false } });
+      // يبقى تحت المراقبة 72 ساعة: إن سلّم المورّد بعدُ تُحجز أكواده
+      const watched = tx.providerCall.updateMany.mock.calls.find((c: any[]) => c[0].where.id === 'call-1')[0];
+      // موسوم «سلّم وأغلق»: المراقبة لا تعدّ بقاء طلبه نفسه «قيد التنفيذ» شراءً ثانيًا
+      expect(watched.data).toMatchObject({ tracked: true, watchUntil: expect.any(Date), errorCode: 'closed_staff_delivered' });
+      expect(watched.data.watchUntil.getTime() - Date.now()).toBeGreaterThan(71 * 3_600_000);
+      // لا success:false (لا تجديد للمفتاح): نفّذ المورّد الطلب
+      expect(tx.providerCall.updateMany.mock.calls.some((c: any[]) => c[0].data.success === false)).toBe(false);
+      expect(tx.providerCall.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+        orderItemId: 'i1', endpoint: 'status', success: true, errorCode: 'supplier_order_closed_staff_delivered',
+        requestBody: expect.objectContaining({ closedBy: 'admin1', note: 'المورّد سلّم الكود عبر الدعم', ref: 'GD-9' }),
+      }) });
+      const actions = audit.record.mock.calls.map((c: any[]) => c[1].action);
+      expect(actions).toEqual(['orders.close_supplier_order_and_deliver', 'orders.fulfil_manual']);
+      expect(JSON.stringify(audit.record.mock.calls)).not.toContain('CODE-1');
+      // تنبيه «طلب مورّد لم يُحسم» يُغلق
+      expect(tx.staffNotification.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ dedupeKey: 'supplier.unresolved:i1' }),
+      }));
+      expect(tx.orderItem.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ status: 'DELIVERED', claimedAt: null }),
+      }));
+      expect(tx.orderResult.createMany).toHaveBeenCalled();
+    });
+
+    it('deliver-and-close is refused (409 ITEM_TOO_RECENT) within 10 minutes of the purchase intent, and writes nothing', async () => {
+      tx.providerCall.findFirst.mockResolvedValue({
+        id: 'call-1', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+        responseBody: null, createdAt: new Date(Date.now() - 3 * 60_000), checks: 0, notFoundCount: 0, openOrder: true, tracked: true, errorCode: null,
+      });
+      await expect(service.deliverManually('o1', 'i1', { values: ['X'] }, 'a', { note: 'نفّذه المورّد' })).rejects.toMatchObject({
+        status: 409, response: expect.objectContaining({ error: 'ITEM_TOO_RECENT' }),
+      });
+      expect(tx.providerCall.updateMany).not.toHaveBeenCalled();
+      expect(tx.orderResult.createMany).not.toHaveBeenCalled();
+    });
+
+    it('every deliver-and-close raises an urgent owner notice (no codes in it)', async () => {
+      const staff = { notify: jest.fn().mockResolvedValue(null) };
+      service = new OrdersService(prisma, crypto, outbox, audit, reference, staff as any);
+      jest.spyOn(service, 'syncStatus').mockResolvedValue({} as any);
+      jest.spyOn(service, 'findOneAdmin').mockResolvedValue({ id: 'o1' } as any);
+      tx.order.findUnique.mockResolvedValue(paidOrder({ orderNumber: 'PTN-7', items: [{ id: 'i1', status: 'FAILED', productNameAr: 'بطاقة', quantity: 1, attemptCount: 1 }] }));
+      tx.providerCall.findFirst.mockResolvedValue({
+        id: 'call-1', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+        responseBody: { order_id: 'GD-9' }, createdAt: new Date(Date.now() - 20 * 60_000), checks: 0, notFoundCount: 0, openOrder: true, tracked: true, errorCode: null,
+      });
+      prisma.provider = { findUnique: jest.fn().mockResolvedValue({ name: 'GamesDrop', code: 'gamesdrop' }) };
+      prisma.user = { findUnique: jest.fn().mockResolvedValue({ fullName: 'سارة' }) };
+
+      await service.deliverManually('o1', 'i1', { values: ['SECRET-CODE'] }, 'admin1', { note: 'نفّذه المورّد' });
+
+      expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'supplier.closed_by_manual_delivery', priority: 'URGENT', dedupeKey: 'supplier.closed_by_manual_delivery:i1', link: '/orders/o1',
+      }));
+      expect(staff.notify.mock.calls[0][0].title).toContain('PTN-7');
+      expect(staff.notify.mock.calls[0][0].body).toContain('GD-9');
+      expect(JSON.stringify(staff.notify.mock.calls)).not.toContain('SECRET-CODE');
+    });
+
+    it('deliver-and-close without an open supplier order is a plain manual delivery', async () => {
+      await service.deliverManually('o1', 'i1', { values: ['CODE-1'] }, 'admin1', { note: 'لا شيء مفتوح' });
+      expect(tx.providerCall.create).not.toHaveBeenCalled();
+      expect(audit.record.mock.calls.map((c: any[]) => c[1].action)).toEqual(['orders.fulfil_manual']);
+    });
+
+    it('treats a last supplier purchase that was accepted and never settled (older rows) as open too', async () => {
+      tx.providerCall.findFirst.mockImplementation((args: any) => Promise.resolve(args.where.openOrder ? null : {
+        id: 'call-old', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: null,
+        requestBody: { idempotencyKey: 'k' }, responseBody: { order_id: 'GD-1' }, createdAt: new Date(), checks: 0, notFoundCount: 0, openOrder: false,
+      }));
+      await expect(service.deliverManually('o1', 'i1', { values: ['X'] }, 'a')).rejects.toMatchObject({ status: 409 });
+      // سطر حسم بعد الشراء (status): لا طلب مفتوح
+      tx.providerCall.findFirst.mockImplementation((args: any) => Promise.resolve(args.where.openOrder ? null : {
+        id: 'call-st', providerId: 'prov-1', endpoint: 'status', success: false, idempotencyKey: null,
+        requestBody: null, responseBody: null, createdAt: new Date(), checks: 0, notFoundCount: 0, openOrder: false,
+      }));
+      await service.deliverManually('o1', 'i1', { values: ['X'] }, 'a');
+      expect(tx.orderResult.createMany).toHaveBeenCalled();
+    });
+
     it('refuses to deliver the same item twice', async () => {
       tx.order.findUnique.mockResolvedValue(paidOrder({ status: 'PROCESSING' }));
       tx.orderItem.updateMany.mockResolvedValueOnce({ count: 0 });
       await expect(service.deliverManually('o1', 'i1', { values: ['X'] }, 'a')).rejects.toThrow('already delivered');
       expect(tx.orderResult.createMany).not.toHaveBeenCalled();
       expect(tx.order.update).not.toHaveBeenCalled(); // already PROCESSING: no transition
+    });
+  });
+
+  describe('revealHeldResults', () => {
+    const held = [
+      { id: 'h1', resultType: 'code', valueEnc: 'enc:LATE-1', providerRef: 'GD-9', reason: 'after_manual', createdAt: new Date() },
+    ];
+    beforeEach(() => {
+      prisma.orderItem.findFirst = jest.fn().mockResolvedValue({ id: 'i1', heldResults: held });
+      tx.supplierHeldResult = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
+    });
+
+    it('decrypts the held codes for staff, stamps who revealed them and audits the count only', async () => {
+      const out = await service.revealHeldResults('o1', 'i1', 'admin1');
+      expect(out).toEqual([expect.objectContaining({ id: 'h1', value: 'dec:enc:LATE-1', providerRef: 'GD-9', reason: 'after_manual' })]);
+      expect(prisma.orderItem.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'i1', orderId: 'o1' } }));
+      expect(tx.supplierHeldResult.updateMany).toHaveBeenCalledWith({
+        where: { orderItemId: 'i1', revealedAt: null }, data: { revealedAt: expect.any(Date), revealedById: 'admin1' },
+      });
+      const entry = audit.record.mock.calls[0][1];
+      expect(entry).toEqual(expect.objectContaining({ action: 'orders.reveal_held_result', entityId: 'i1', after: { orderId: 'o1', count: 1 } }));
+      expect(JSON.stringify(entry)).not.toContain('LATE-1');
+    });
+
+    it('404s for an item of another order, or one with nothing held', async () => {
+      prisma.orderItem.findFirst.mockResolvedValueOnce(null);
+      await expect(service.revealHeldResults('o1', 'i1', 'a')).rejects.toBeInstanceOf(NotFoundException);
+      prisma.orderItem.findFirst.mockResolvedValueOnce({ id: 'i1', heldResults: [] });
+      await expect(service.revealHeldResults('o1', 'i1', 'a')).rejects.toBeInstanceOf(NotFoundException);
+      expect(audit.record).not.toHaveBeenCalled();
     });
   });
 
@@ -744,6 +958,18 @@ describe('OrdersService', () => {
 
       expect(await service.deliverFromStock('o1')).toBe(0);
       expect(tx.$queryRawUnsafe).toHaveBeenCalledWith(expect.stringContaining('"orders"'), 'o1');
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
+      expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('hands out no stock code to an item whose supplier order is still open', async () => {
+      prisma.order.findUnique.mockResolvedValue(order([item()]));
+      tx.providerCall.findFirst.mockResolvedValue({
+        id: 'call-1', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+        responseBody: null, createdAt: new Date(), checks: 0, notFoundCount: 0, openOrder: true,
+      });
+
+      expect(await service.deliverFromStock('o1')).toBe(0);
       expect(tx.$queryRaw).not.toHaveBeenCalled();
       expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
     });
@@ -932,6 +1158,30 @@ describe('OrdersService', () => {
       ]);
       expect(res.payments[1].proofs).toEqual([]);
       expect(res.payments.map((p: any) => [p.id, p.hasProof])).toEqual([['p1', true], ['p2', false], ['p3', false]]);
+    });
+
+    it('shows the open supplier order of a waiting item (provider, since, unconfirmed, staff note), never the raw reply', async () => {
+      const since = new Date('2026-12-18T10:00:00Z');
+      prisma.order.findUnique.mockResolvedValue({
+        ...makeOrder(),
+        items: [{ ...makeOrder().items[0], id: 'i1', status: 'PROCESSING' }],
+        payments: [], refunds: [],
+      });
+      prisma.providerCall = {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'call-1', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+          responseBody: null, createdAt: since, checks: 3, notFoundCount: 0, openOrder: true, tracked: true, errorCode: null,
+        }),
+        findUnique: jest.fn().mockResolvedValue({ responseBody: { needsStaff: 'راجع المورّد', pin: 'SECRET-PIN' } }),
+      };
+      prisma.provider = { findUnique: jest.fn().mockResolvedValue({ name: 'GamesDrop', code: 'gamesdrop' }) };
+
+      const res: any = await service.findOneAdmin('o1');
+
+      expect(res.items[0].supplierOrder).toEqual({
+        open: true, provider: 'GamesDrop', since, unconfirmed: true, ref: null, checks: 3, needsStaff: 'راجع المورّد',
+      });
+      expect(JSON.stringify(res)).not.toContain('SECRET-PIN');
     });
 
     it('says how much can still be refunded, after refunds that were not rejected', async () => {

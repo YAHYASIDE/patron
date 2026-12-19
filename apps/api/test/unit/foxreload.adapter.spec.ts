@@ -61,6 +61,13 @@ describe('FoxReloadAdapter', () => {
       });
     });
 
+    it('keeps the pin and serial out of raw, which is stored in provider_calls as plain JSON', async () => {
+      global.fetch = jest.fn().mockResolvedValue(resp({ txn_id: 'T1', status_code: 1, pin: 'PIN-9', serial: 'SER-1' })) as any;
+      const out = await adapter.fulfil(req, creds);
+      expect(out.raw).toEqual(expect.objectContaining({ txn_id: 'T1', hasPin: true, hasSerial: true }));
+      expect(JSON.stringify(out.raw)).not.toMatch(/PIN-9|SER-1/);
+    });
+
     it('falls back to a receipt result when success carries no pin or serial', async () => {
       global.fetch = jest.fn().mockResolvedValue(resp({ txn_id: 'T2', status_code: 1 })) as any;
       const out = await adapter.fulfil(req, creds);

@@ -168,6 +168,8 @@ const TABLES: TableSpec[] = [
     map: (row) => (row.isSensitive ? { ...row, value: '' } : row),
   },
   { model: 'orderResult' },
+  // أكواد مورّد وصلت بعد حسم البند (اشتباه دفع مزدوج): مشفّرة كما هي، بعد البند والمورّد
+  { model: 'supplierHeldResult' },
   { model: 'productCode' },
   { model: 'payment' },
   { model: 'refund' },

@@ -20,6 +20,9 @@ describe('FulfilmentProcessor', () => {
     engine = {
       fulfilItem: jest.fn().mockResolvedValue({ ok: true }),
       pollItem: jest.fn().mockResolvedValue({ polled: true }),
+      dueForReconcile: jest.fn().mockResolvedValue({ open: [], abandoned: [], watch: [] }),
+      releaseAbandonedClaim: jest.fn().mockResolvedValue(false),
+      watchReleased: jest.fn().mockResolvedValue(null),
     };
     orders = { syncStatus: jest.fn().mockResolvedValue(undefined), deliverFromStock: jest.fn().mockResolvedValue(0) };
     tracing = {
@@ -198,21 +201,15 @@ describe('FulfilmentProcessor', () => {
   });
 
   describe('poll-pending', () => {
-    it('asks only about accepted, still-processing items of paid orders, oldest first', async () => {
+    it('asks the engine which supplier orders are due (open orders, legacy ones, abandoned claims)', async () => {
+      const now = Date.now();
       await processor.process(job(JOBS.POLL_PENDING));
-
-      const args = prisma.orderItem.findMany.mock.calls[0][0];
-      expect(args.where.status).toBe('PROCESSING');
-      expect(args.where.fulfilledByProviderId).toEqual({ not: null });
-      expect(args.where.order.is.status.in).toEqual(['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED']);
-      expect(args.where.updatedAt.lt).toBeInstanceOf(Date);
-      expect(args.where.updatedAt.gt).toBeInstanceOf(Date);
-      expect(args.orderBy).toEqual({ updatedAt: 'asc' });
-      expect(args.take).toBe(50);
+      expect(engine.dueForReconcile).toHaveBeenCalledTimes(1);
+      expect((engine.dueForReconcile.mock.calls[0][0] as Date).getTime()).toBeGreaterThanOrEqual(now);
     });
 
     it('polls each item, syncs its order, and counts what the supplier finished', async () => {
-      prisma.orderItem.findMany.mockResolvedValue([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
+      engine.dueForReconcile.mockResolvedValue({ open: ['a', 'b', 'c'], abandoned: [], watch: [] });
       prisma.orderItem.findUniqueOrThrow.mockResolvedValue({ orderId: 'o1' });
       engine.pollItem
         .mockResolvedValueOnce({ status: 'DELIVERED' })
@@ -223,18 +220,46 @@ describe('FulfilmentProcessor', () => {
 
       expect(engine.pollItem.mock.calls.map((c: unknown[]) => c[0])).toEqual(['a', 'b', 'c']);
       expect(orders.syncStatus).toHaveBeenCalledTimes(3);
-      expect(result).toEqual({ checked: 3, delivered: 1, failed: 1 });
+      expect(result).toEqual({ checked: 3, delivered: 1, failed: 1, released: 0, watched: 0 });
     });
 
     it('keeps going when one item cannot be checked', async () => {
-      prisma.orderItem.findMany.mockResolvedValue([{ id: 'a' }, { id: 'b' }]);
+      engine.dueForReconcile.mockResolvedValue({ open: ['a', 'b'], abandoned: [], watch: [] });
       prisma.orderItem.findUniqueOrThrow.mockResolvedValue({ orderId: 'o1' });
       engine.pollItem.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ status: 'DELIVERED' });
 
       const result = await processor.process(job(JOBS.POLL_PENDING));
 
       expect(engine.pollItem).toHaveBeenCalledTimes(2);
-      expect(result).toEqual({ checked: 2, delivered: 1, failed: 0 });
+      expect(result).toEqual({ checked: 2, delivered: 1, failed: 0, released: 0, watched: 0 });
+    });
+
+    it('releases claims whose worker stopped before any purchase intent, and syncs their orders', async () => {
+      engine.dueForReconcile.mockResolvedValue({ open: [], abandoned: ['x', 'y', 'z'], watch: [] });
+      engine.releaseAbandonedClaim.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('db'));
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue({ orderId: 'o9' });
+
+      const result = await processor.process(job(JOBS.POLL_PENDING));
+
+      expect(engine.releaseAbandonedClaim).toHaveBeenCalledTimes(3);
+      expect(orders.syncStatus).toHaveBeenCalledTimes(1);
+      expect(orders.syncStatus).toHaveBeenCalledWith('o9');
+      expect(result).toEqual({ checked: 0, delivered: 0, failed: 0, released: 1, watched: 0 });
+    });
+  });
+
+  describe('poll-pending: orders released as «not found»', () => {
+    it('watches each released order and re-derives the order status only when something appeared', async () => {
+      engine.dueForReconcile.mockResolvedValue({ open: [], abandoned: [], watch: ['c1', 'c2', 'c3'] });
+      engine.watchReleased.mockResolvedValueOnce('item-9').mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('supplier down'));
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue({ orderId: 'o9' });
+
+      const result = await processor.process(job(JOBS.POLL_PENDING));
+
+      expect(engine.watchReleased.mock.calls.map((c: unknown[]) => c[0])).toEqual(['c1', 'c2', 'c3']);
+      expect(orders.syncStatus).toHaveBeenCalledTimes(1);
+      expect(orders.syncStatus).toHaveBeenCalledWith('o9');
+      expect(result).toEqual({ checked: 0, delivered: 0, failed: 0, released: 0, watched: 3 });
     });
   });
 

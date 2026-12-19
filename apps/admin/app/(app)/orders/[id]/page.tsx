@@ -7,6 +7,7 @@ import { useFetch } from '@/lib/hooks';
 import { moneyIn, dateTime, statusChip, paymentChip, GATEWAY_LABEL } from '@/lib/format';
 import Receipt from '@/components/Receipt';
 import { ConfirmDialog } from '@/components/IntelBits';
+import { useStaffCan } from '@/lib/intelligence';
 
 type Transfer = {
   method: string;
@@ -48,6 +49,45 @@ type Item = {
   results: { id: string; resultType: string; revealed: boolean; deliveredAt: string }[];
   /** Staff-only: why the supplier purchase failed (e.g. "all_providers_failed: …"). */
   lastError?: string | null;
+  /** طلب شراء مفتوح عند المورّد لم يُحسم (غائب في واجهة أقدم). */
+  supplierOrder?: SupplierOrder | null;
+  /** أكواد مورّد وصلت بعد حسم البند بطريق آخر: بيانات وصفية فقط، والقيم بالكشف المدقَّق (غائب في واجهة أقدم). */
+  heldResults?: HeldResult[];
+  /** الشراء محصور عند مورّد بعد «غير موجود» (72 ساعة)؛ يحرّره الموظف بعد تأكيد المورّد (غائب في واجهة أقدم). */
+  supplierPin?: { provider: string | null } | null;
+};
+type SupplierOrder = {
+  open: boolean;
+  provider: string | null;
+  since: string;
+  /** أُرسل ولم يؤكّد المورّد استلامه بعد (انقطاع، مهلة). */
+  unconfirmed: boolean;
+  ref: string | null;
+  checks: number;
+  needsStaff: string | null;
+};
+type HeldResult = {
+  id: string;
+  providerRef: string;
+  reason: string;
+  resultType: string;
+  createdAt: string;
+  revealedAt: string | null;
+};
+type RevealedResult = { id: string; resultType: string; value: string; providerRef: string; reason: string };
+
+/** لماذا حُجزت أكواد المورّد ولم تصل للزبون. */
+const HELD_REASON: Record<string, string> = {
+  after_manual: 'وصلت بعد أن سُلّم البند يدويًا',
+  after_stock: 'وصلت بعد أن سُلّم البند من المخزون',
+  second_delivery: 'تسليم ثانٍ لبند سُلّم من المورّد قبلُ',
+  after_failed: 'وصلت بعد أن صار البند فاشلًا',
+  after_refunded: 'وصلت بعد استرجاع مبلغ الطلب',
+  after_cancelled: 'وصلت بعد إلغاء الطلب',
+  after_completed: 'وصلت بعد اكتمال الطلب',
+  after_release: 'ظهر الطلب عند المورّد بعد أن قال إنه غير موجود',
+  after_staff_close: 'ظهر الطلب عند المورّد بعد أن أُغلق في اللوحة',
+  legacy_log: 'وُجدت في سجل المورّد القديم ولم تكن بين ما سُلّم',
 };
 
 /** The supplier's failure in words the owner can act on; the raw reason is shown under it. */
@@ -158,6 +198,9 @@ function friendly(err: unknown): string {
   if (/transfer number/i.test(m)) return 'أرسل المبلغ للزبون أولًا، ثم اكتب رقم العملية.';
   if (/Insufficient wallet balance/i.test(m)) return 'رصيد المحفظة لا يكفي.';
   if (err.status === 403) return 'ليست لديك صلاحية لهذا الإجراء.';
+  if (/SUPPLIER_ORDER_OPEN|طلب شراء مفتوح/.test(m))
+    return `${m} وإن نفّذه المورّد فعلًا فاستخدم «سلّم يدويًا وأغلق طلب المورّد».`;
+  if (/ITEM_TOO_RECENT/.test(m)) return 'أُرسل إلى المورّد للتو وربما ما زال يجيب. انتظر بضع دقائق ثم أعد المحاولة.';
   return m;
 }
 
@@ -166,6 +209,8 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
   const { data: order, loading, error, reload } = useFetch<Order>(`/admin/orders/${id}`);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  // إخفاء الأزرار مجاملة فقط: الخادم يفرض الصلاحيات
+  const { can } = useStaffCan();
 
   async function act(key: string, fn: () => Promise<unknown>) {
     setBusy(key);
@@ -229,7 +274,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
               canDeliver={canDeliver && DELIVERABLE_ITEM.includes(it.status)}
               orderPaid={canDeliver}
               // طلب مسترجَع وبند بقي عند المورّد: يغلقه المالك بعد تأكيد المورّد
-              canCloseSupplier={canDeliver || order.status === 'REFUNDED'}
+              canCloseSupplier={canDeliver || order.status === 'REFUNDED' || order.status === 'CANCELLED'}
               busy={busy === `deliver-${it.id}` || busy === `supplier-${it.id}` || busy === `close-${it.id}` || busy === 'stock'}
               onDeliver={(values, resultType) =>
                 act(`deliver-${it.id}`, () =>
@@ -240,6 +285,20 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
               onSupplier={() => act(`supplier-${it.id}`, () => api.post(`/admin/providers/fulfil/${it.id}`, {}))}
               onCloseSupplier={() =>
                 act(`close-${it.id}`, () => api.post(`/admin/orders/${order.id}/items/${it.id}/close-supplier-order`, {}))
+              }
+              canDeliverClosing={can('orders.retry') && can('orders.fulfil_manual')}
+              onDeliverClosing={(values, resultType, note) =>
+                act(`deliver-${it.id}`, () =>
+                  api.post(`/admin/orders/${order.id}/items/${it.id}/deliver-closing-supplier-order`, {
+                    values,
+                    resultType,
+                    note,
+                  }),
+                )
+              }
+              canRevealHeld={can('orders.fulfil_manual') && can('codes.manage')}
+              onRevealHeld={() =>
+                api.post<RevealedResult[]>(`/admin/orders/${order.id}/items/${it.id}/held-results/reveal`, {})
               }
               whatsapp={(codes) => deliveryMessage(order, it, codes)}
             />
@@ -774,6 +833,10 @@ function ItemCard({
   onFromStock,
   onSupplier,
   onCloseSupplier,
+  canDeliverClosing,
+  onDeliverClosing,
+  canRevealHeld,
+  onRevealHeld,
   whatsapp,
 }: {
   item: Item;
@@ -785,6 +848,10 @@ function ItemCard({
   onFromStock: () => void;
   onSupplier: () => void;
   onCloseSupplier: () => void;
+  canDeliverClosing: boolean;
+  onDeliverClosing: (values: string[], resultType: 'code' | 'message', note: string) => void;
+  canRevealHeld: boolean;
+  onRevealHeld: () => Promise<RevealedResult[]>;
   whatsapp: (codes: string[]) => string | null;
 }) {
   const [text, setText] = useState('');
@@ -804,9 +871,33 @@ function ItemCard({
   // بند تلقائي قيد الشراء: لا يُعرض التسليم اليدوي إلا إن طلبه المالك صراحة
   const supplierBusy = orderPaid && item.product?.delivery === 'AUTO_PROVIDER' && ['PENDING', 'PROCESSING'].includes(item.status);
   const [manualAnyway, setManualAnyway] = useState(false);
-  // بند أُرسل إلى المورّد للتو: ربما ما زال يجيب، فلا يُغلق شراؤه بعد
-  const sentMinutes = item.updatedAt ? (Date.now() - new Date(item.updatedAt).getTime()) / 60_000 : Infinity;
+  // طلب شراء مفتوح عند المورّد: التسليم اليدوي العادي مرفوض (409)، والمتاح «سلّم يدويًا وأغلق طلب المورّد»
+  const supplierOrder = item.supplierOrder?.open ? item.supplierOrder : null;
+  const [note, setNote] = useState('');
+  const [askDeliverClose, setAskDeliverClose] = useState(false);
+  const held = item.heldResults ?? [];
+  const [askReveal, setAskReveal] = useState(false);
+  const [revealing, setRevealing] = useState(false);
+  const [revealed, setRevealed] = useState<RevealedResult[] | null>(null);
+  const [revealError, setRevealError] = useState<string | null>(null);
+  // بند أُرسل إلى المورّد للتو: ربما ما زال يجيب، فلا يُغلق شراؤه بعد (لبند فاشل أو معلّق: وقت الطلب المفتوح)
+  const sentAt = item.status === 'PROCESSING' ? item.updatedAt : supplierOrder?.since;
+  const sentMinutes = sentAt ? (Date.now() - new Date(sentAt).getTime()) / 60_000 : Infinity;
   const tooRecent = sentMinutes < CLOSE_SUPPLIER_MIN_MINUTES;
+  const noteOk = note.trim().length >= 3 && note.trim().length <= 300;
+
+  async function reveal() {
+    setAskReveal(false);
+    setRevealing(true);
+    setRevealError(null);
+    try {
+      setRevealed(await onRevealHeld());
+    } catch (err) {
+      setRevealError(friendly(err));
+    } finally {
+      setRevealing(false);
+    }
+  }
 
   return (
     <section className="surface rounded-2xl p-5 shadow-card">
@@ -845,8 +936,68 @@ function ItemCard({
         </p>
       )}
 
+      {item.supplierPin && !supplierOrder && (
+        <div className="mt-3 rounded-xl border border-warn/40 bg-warn/10 px-3.5 py-3 text-sm">
+          <p className="font-bold text-warn">الشراء محصور عند {item.supplierPin.provider ?? 'المورّد'}</p>
+          <p className="mt-1 text-xs text-muted">
+            قال المورّد إن الطلب السابق «غير موجود»، فالشراء التالي عنده وحده (بالمفتاح نفسه) مدة 72 ساعة، ويسأل المتجر عن
+            الطلب السابق كل ساعة. إن أكّد لك المورّد أنه لم ينفّذه فحرّر الحصر ليُشترى من مورّد آخر.
+          </p>
+          {canCloseSupplier && (
+            <button
+              type="button"
+              onClick={() => setAskClose(true)}
+              disabled={busy}
+              className="mt-2 w-full rounded-xl border border-bad/40 py-2.5 text-sm font-bold text-bad transition hover:bg-bad/10 disabled:opacity-60"
+            >
+              {busy ? 'جارٍ…' : 'المورّد أكّد عدم التنفيذ: حرّر الحصر'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {supplierOrder && (
+        <div className="mt-3 rounded-xl border border-warn/40 bg-warn/10 px-3.5 py-3 text-sm">
+          <p className="font-bold text-warn">طلب شراء مفتوح عند المورّد لم يُحسم بعد</p>
+          <dl className="mt-2 flex flex-col gap-1 text-xs">
+            <div className="flex justify-between gap-3">
+              <dt className="text-muted">المورّد</dt>
+              <dd className="font-semibold">{supplierOrder.provider ?? '—'}</dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-muted">أُرسل</dt>
+              <dd className="font-semibold">{dateTime(supplierOrder.since)}</dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-muted">حالته عند المورّد</dt>
+              <dd className="font-semibold">
+                {supplierOrder.unconfirmed ? 'لم يؤكّد المورّد استلامه (انقطاع أو مهلة)' : 'قبله المورّد وينفّذه'}
+              </dd>
+            </div>
+            {supplierOrder.ref && (
+              <div className="flex justify-between gap-3">
+                <dt className="text-muted">رقم الطلب عند المورّد</dt>
+                <dd className="font-mono font-semibold select-all" dir="ltr">
+                  {supplierOrder.ref}
+                </dd>
+              </div>
+            )}
+            <div className="flex justify-between gap-3">
+              <dt className="text-muted">مرات السؤال عنه</dt>
+              <dd className="tnum font-semibold">{supplierOrder.checks}</dd>
+            </div>
+          </dl>
+          {supplierOrder.needsStaff && <p className="mt-2 font-semibold text-bad">{supplierOrder.needsStaff}</p>}
+          <p className="mt-2 text-xs text-muted">
+            لا يُشترى هذا البند من مورّد آخر ولا يُسلَّم يدويًا تسليمًا عاديًا حتى يُحسم، حتى لا تدفع مرتين. يسأل المتجر المورّد
+            عنه تلقائيًا. إن أكّد لك المورّد أنه لم ينفّذه فأغلقه بالزر أدناه، وإن نفّذه ولم تصل الأكواد فسلّمها يدويًا مع إغلاق
+            الطلب.
+          </p>
+        </div>
+      )}
+
       {/* شراء بقي معلّقًا عند المورّد (مهلة لم تُحسم أو توقف): يُغلقه المالك بعد تأكيد المورّد */}
-      {canCloseSupplier && item.status === 'PROCESSING' && (
+      {canCloseSupplier && (item.status === 'PROCESSING' || !!supplierOrder) && (
         <>
           <button
             type="button"
@@ -866,13 +1017,17 @@ function ItemCard({
       )}
       {askClose && (
         <ConfirmDialog
-          title="إغلاق الشراء المعلّق عند المورّد؟"
+          title={supplierOrder || item.status === 'PROCESSING' ? 'إغلاق الشراء المعلّق عند المورّد؟' : 'تحرير حصر الشراء عند المورّد؟'}
           tone="bad"
           body={
             <>
               افعل هذا فقط بعد أن يؤكد لك المورّد نفسه أنه لم ينفّذ طلب «{item.productNameAr}» ×{item.quantity} ولم يخصم من
-              رصيدك. سيصير البند «فاشلًا»، ثم يمكنك إعادة الشراء أو التسليم اليدوي أو استرجاع المبلغ للزبون. إن كان المورّد قد
-              نفّذه فعلًا فلا تغلقه، وإلا قد تدفع مرتين.
+              رصيدك.{' '}
+              {supplierOrder || item.status === 'PROCESSING'
+                ? 'يُغلق طلب المورّد (ويصير البند «فاشلًا» إن كان قيد المعالجة)، ثم يمكنك إعادة الشراء أو التسليم اليدوي أو استرجاع المبلغ للزبون.'
+                : 'بعده يجوز الشراء من مورّد آخر.'}{' '}
+              يراقب المتجر الطلب 72 ساعة، وإن ظهر مُنفَّذًا تُحجز أكواده وتُنبَّه. إن كان المورّد قد نفّذه فعلًا فلا تفعل هذا،
+              وإلا قد تدفع مرتين.
             </>
           }
           confirmLabel="نعم، أكّد المورّد عدم التنفيذ"
@@ -920,6 +1075,63 @@ function ItemCard({
         />
       )}
 
+      {held.length > 0 && (
+        <div className="mt-3 rounded-xl border border-bad/30 bg-bad/10 px-3.5 py-3 text-sm">
+          <p className="font-bold text-bad">
+            أكواد محجوزة من المورّد ({held.length}): اشتباه دفع مزدوج
+          </p>
+          <p className="mt-1 text-xs text-muted">
+            وصلت من المورّد بعد أن حُسم البند بطريق آخر، فلم تُسلَّم للزبون وحُفظت مشفّرة. راجع المورّد لإلغائها أو استردادها،
+            أو استعملها إن احتجت.
+          </p>
+          <ul className="mt-2 flex flex-col gap-1.5 text-xs">
+            {held.map((h) => (
+              <li key={h.id} className="surface-2 flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2">
+                <span className="font-semibold">{HELD_REASON[h.reason] ?? h.reason}</span>
+                <span className="text-muted">
+                  <span className="font-mono" dir="ltr">
+                    {h.providerRef}
+                  </span>{' '}
+                  · {dateTime(h.createdAt)}
+                  {h.revealedAt ? ` · كُشف ${dateTime(h.revealedAt)}` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {revealed && (
+            <ul className="mt-2 flex flex-col gap-1">
+              {revealed.map((r) => (
+                <li key={r.id} className="surface-2 rounded-lg px-3 py-2 font-mono text-sm select-all" dir="ltr">
+                  {r.value}
+                </li>
+              ))}
+            </ul>
+          )}
+          {revealError && <p className="mt-2 text-xs font-semibold text-bad">{revealError}</p>}
+          {canRevealHeld && !revealed && (
+            <button
+              type="button"
+              onClick={() => setAskReveal(true)}
+              disabled={revealing}
+              className="mt-3 w-full rounded-xl border border-bad/40 py-2.5 text-sm font-bold text-bad transition hover:bg-bad/10 disabled:opacity-60"
+            >
+              {revealing ? 'جارٍ…' : 'كشف الأكواد المحجوزة'}
+            </button>
+          )}
+        </div>
+      )}
+      {askReveal && (
+        <ConfirmDialog
+          title="كشف الأكواد المحجوزة؟"
+          tone="bad"
+          body={<>ستظهر الأكواد على شاشتك، ويُسجَّل في سجل التدقيق أنك كشفتها ومتى. لا تصل إلى الزبون بهذا الكشف.</>}
+          confirmLabel="نعم، اكشفها"
+          busy={revealing}
+          onConfirm={() => void reveal()}
+          onCancel={() => setAskReveal(false)}
+        />
+      )}
+
       {item.results.length > 0 && (
         <div className="mt-3 flex flex-col gap-2.5">
           <p className="text-sm text-ok">
@@ -953,7 +1165,7 @@ function ItemCard({
         </button>
       )}
 
-      {canDeliver && supplierBusy && !manualAnyway && (
+      {canDeliver && supplierBusy && !supplierOrder && !manualAnyway && (
         <button
           type="button"
           onClick={() => setManualAnyway(true)}
@@ -963,7 +1175,24 @@ function ItemCard({
         </button>
       )}
 
-      {canDeliver && (!supplierBusy || manualAnyway) && (
+      {/* طلب مفتوح عند المورّد: التسليم اليدوي مع إغلاقه بسبب مكتوب (صلاحية التسليم اليدوي) */}
+      {canDeliver && supplierOrder && !manualAnyway && (
+        canDeliverClosing ? (
+          <button
+            type="button"
+            onClick={() => setManualAnyway(true)}
+            className="mt-3 w-full rounded-xl border border-[rgb(var(--line))] py-2.5 text-sm font-bold transition hover:bg-[rgb(var(--line))]/40"
+          >
+            سلّم يدويًا وأغلق طلب المورّد
+          </button>
+        ) : (
+          <p className="mt-3 text-xs text-muted">
+            التسليم اليدوي مع إغلاق طلب المورّد يحتاج صلاحيتي إعادة الشراء والتسليم اليدوي.
+          </p>
+        )
+      )}
+
+      {canDeliver && (supplierOrder ? manualAnyway && canDeliverClosing : !supplierBusy || manualAnyway) && (
         <div className="mt-4 flex flex-col gap-2.5 border-t border-[rgb(var(--line))] pt-4">
           <label className="text-sm font-semibold">
             {type === 'code'
@@ -988,8 +1217,12 @@ function ItemCard({
               <option value="message">رسالة (شحن مباشر للحساب)</option>
             </select>
             <button
-              disabled={busy || values.length === 0}
+              disabled={busy || values.length === 0 || (!!supplierOrder && (!noteOk || tooRecent))}
               onClick={() => {
+                if (supplierOrder) {
+                  setAskDeliverClose(true);
+                  return;
+                }
                 if (
                   type === 'code' &&
                   values.length !== item.quantity &&
@@ -1003,11 +1236,58 @@ function ItemCard({
               }}
               className="ms-auto rounded-xl bg-teal px-5 py-2.5 text-sm font-bold text-white transition hover:bg-teal-deep disabled:opacity-50"
             >
-              {busy ? 'جارٍ التسليم…' : 'تسليم للزبون'}
+              {busy ? 'جارٍ التسليم…' : supplierOrder ? 'سلّم وأغلق طلب المورّد' : 'تسليم للزبون'}
             </button>
           </div>
+          {supplierOrder && (
+            <>
+              <label className="text-sm font-semibold" htmlFor={`close-note-${item.id}`}>
+                سبب الإغلاق (إلزامي، يُحفظ في سجل التدقيق)
+              </label>
+              <input
+                id={`close-note-${item.id}`}
+                value={note}
+                maxLength={300}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="مثال: نفّذه المورّد وأرسل الكود عبر الدعم"
+                className="surface-2 hairline w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none focus:border-teal"
+              />
+              {tooRecent && (
+                <p className="text-xs text-muted">
+                  أُرسل إلى المورّد منذ أقل من {CLOSE_SUPPLIER_MIN_MINUTES} دقائق وربما ما زال يجيب. يُتاح هذا بعد مرور{' '}
+                  {CLOSE_SUPPLIER_MIN_MINUTES} دقائق على إرساله.
+                </p>
+              )}
+              <p className="text-xs text-muted">
+                يُبلَّغ المالك بكل استعمال، ويراقب المتجر طلب المورّد 72 ساعة: إن سلّم بعدُ تُحجز أكواده ولا تصل للزبون.
+              </p>
+            </>
+          )}
           <p className="text-xs text-muted">يُحفظ مشفّرًا، ويظهر للزبون في صفحة طلبه بزرّ «إظهار الكود».</p>
         </div>
+      )}
+      {askDeliverClose && (
+        <ConfirmDialog
+          title="تسليم يدوي مع إغلاق طلب المورّد؟"
+          tone="bad"
+          body={
+            <>
+              افعل هذا فقط إن نفّذ المورّد طلب «{item.productNameAr}» ×{item.quantity} فعلًا (خصم من رصيدك) وأعطاك الأكواد بطريق
+              آخر. يُغلق طلب المورّد ويُسجَّل سببك في سجل التدقيق، ثم يُسلَّم للزبون ما كتبته. إن لم ينفّذه المورّد فاستعمل
+              «المورّد أكّد عدم التنفيذ» بدلًا من هذا.
+            </>
+          }
+          confirmLabel="نعم، سلّم وأغلق طلب المورّد"
+          busy={busy}
+          onConfirm={() => {
+            setAskDeliverClose(false);
+            const delivered = type === 'message' ? [text.trim()] : values;
+            setSent(delivered);
+            setSentType(type);
+            onDeliverClosing(delivered, type, note.trim());
+          }}
+          onCancel={() => setAskDeliverClose(false)}
+        />
       )}
 
       {!orderPaid && !item.results.length && manual && (

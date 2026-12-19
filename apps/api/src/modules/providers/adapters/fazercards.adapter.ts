@@ -126,6 +126,8 @@ const SEARCH_CATEGORIES_PER_PAGE = 6;
 export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapter, ProviderAdapterCatalog {
   readonly code = 'fazercards';
   readonly quotesLivePrice = true;
+  // يفهم لاحقة وقت الإرسال الأول (~t<ms>) في المفتاح: المحرّك يضيفها لنية شراء لم يصل ردّها
+  readonly marksFirstSend = true;
 
   private readonly categoryCache = new Map<FazerKind, { at: number; apiKey: string; rows: FazerCategory[] }>();
 
