@@ -647,7 +647,10 @@ model Order {
   commission Commission?
 
   /// سعر الجملة: يُدفع من المحفظة فقط ولا عمولة عليه.
-  priceTier PriceTier @default(RETAIL)
+  priceTier                 PriceTier @default(RETAIL)
+  /// سعر الجملة فقط (من العرض): حدّ الشراء = سعر القطعة ÷ (الصرف × fxMarkup) ÷ (1 + wholesaleMinMarginPercent%).
+  fxMarkup                  Decimal?  @db.Decimal(10, 6)
+  wholesaleMinMarginPercent Decimal?  @db.Decimal(6, 2)
 
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -1133,7 +1136,10 @@ model CheckoutQuote {
   coupon   Coupon? @relation(fields: [couponId], references: [id], onDelete: SetNull)
 
   /// شريحة السعر المجمّدة: سعر الزبون أو سعر الجملة للمندوب.
-  priceTier PriceTier @default(RETAIL)
+  priceTier                 PriceTier @default(RETAIL)
+  /// سعر الجملة فقط: هامش الصرف والحد الأدنى للهامش المجمّدان، لحدّ الشراء من المورّد (purchaseCap).
+  fxMarkup                  Decimal?  @db.Decimal(10, 6)
+  wholesaleMinMarginPercent Decimal?  @db.Decimal(6, 2)
 
   expiresAt  DateTime
   consumedAt DateTime?

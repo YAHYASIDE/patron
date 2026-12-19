@@ -79,14 +79,20 @@ export class QuotesService {
     const currency = wanted ?? fallback;
     const currencyRow = await this.pricing.assertSupported(currency);
 
-    // مندوب نشط مفعّل له سعر الجملة والإعداد العام مشغّل → عرض بسعر الجملة (يُدفع من المحفظة فقط، بلا كوبون ولا عمولة)
+    // مندوب نشط مفعّل له سعر الجملة والإعداد العام مشغّل → يُسعَّر بالجملة. العرض «جملة» (محفظة فقط، بلا كوبون
+    // ولا عمولة) فقط إن نزل بند واحد على الأقل فعلًا تحت سعر الزبون؛ وإلا فهو عرض زبون عادي بكل وسائل الدفع.
     const wholesale = (await this.wholesale?.quoteContext(userId, currency)) ?? null;
-    const priceTier = wholesale ? PriceTier.WHOLESALE : PriceTier.RETAIL;
-    if (wholesale && dto.couponCode) {
+    const pricedLines = await Promise.all(dto.items.map((item) => this.priceItem(item, currency, wholesale)));
+    const isWholesale = !!wholesale && pricedLines.some((p) => p.wholesaleApplied);
+    const priced = isWholesale ? pricedLines : pricedLines.map((p) => ({ ...p, listUnitPrice: null }));
+    const priceTier = isWholesale ? PriceTier.WHOLESALE : PriceTier.RETAIL;
+    if (isWholesale && dto.couponCode) {
       throw new BadRequestException({ message: 'لا تُستعمل القسائم مع سعر الجملة', error: 'COUPON_NOT_FOR_WHOLESALE' });
     }
-
-    const priced = await Promise.all(dto.items.map((item) => this.priceItem(item, currency, wholesale)));
+    // يُجمَّدان مع العرض والطلب: حدّ الشراء في المحرّك لطلب الجملة = سعر القطعة ÷ (الصرف × هامش الصرف) ÷ (1 + الحد الأدنى)
+    const capTerms = isWholesale && wholesale
+      ? { fxMarkup: wholesale.ctx.markup, wholesaleMinMarginPercent: wholesale.terms.minMarginPercent }
+      : { fxMarkup: null, wholesaleMinMarginPercent: null };
 
     const subtotal = sum(priced.map((p) => p.lineTotal));
     const totalCostBase = sum(priced.map((p) => p.unitCostBase.mul(p.quantity)));
@@ -119,7 +125,7 @@ export class QuotesService {
     if (this.supply) {
       await this.supply.assertFeasible(
         priced.map((p) => ({ productId: p.productId, productNameAr: p.productNameAr, delivery: p.delivery, quantity: p.quantity, unitPrice: p.unitPrice })),
-        { fxRate: rate },
+        { fxRate: rate, ...capTerms },
       );
     }
 
@@ -141,6 +147,7 @@ export class QuotesService {
           totalCostBase,
           couponId: coupon?.id,
           priceTier,
+          ...capTerms,
           ipAddress: ip,
           expiresAt: new Date(Date.now() + QUOTE_TTL_MINUTES * 60_000),
           items: {
@@ -285,12 +292,17 @@ export class QuotesService {
     let unitPrice = price.amount;
     let unitPriceBase = price.baseAmount;
     let listUnitPrice: Prisma.Decimal | null = null;
-    if (wholesale) {
-      const w = this.wholesale!.unitPrice(wholesale, { retailAmount: price.amount, unitCostBase, costPrice: product.costPrice });
+    let wholesaleApplied = false;
+    if (wholesale && this.wholesale) {
+      // التكلفة: أغلى رابط نشط قد يشتري منه المحرّك، لا الرابط المخطّط وحده
+      const costBase = await this.wholesale.costBase(product.id, product.costPrice);
+      const w = this.wholesale.unitPrice(wholesale, { retailAmount: price.amount, unitCostBase: costBase });
       listUnitPrice = price.amount;
       if (w.applied) {
+        wholesaleApplied = true;
         unitPrice = w.amount;
-        unitPriceBase = w.amount.div(wholesale.ctx.rate.mul(wholesale.ctx.markup)).toDecimalPlaces(4);
+        // بسعر الصرف نفسه الذي يُحسب به totalBase (total ÷ fxRate)، فتتطابق التقارير
+        unitPriceBase = w.amount.div(wholesale.ctx.rate).toDecimalPlaces(4);
       }
     }
 
@@ -303,6 +315,7 @@ export class QuotesService {
       unitPriceBase,
       unitCostBase,
       listUnitPrice,
+      wholesaleApplied,
       lineTotal: unitPrice.mul(item.quantity),
       plannedProviderId: planned?.providerId ?? null,
       delivery: product.delivery,
@@ -447,8 +460,8 @@ export class QuotesService {
 
   private present<T extends PresentableQuote>(quote: T) {
     const secondsRemaining = Math.max(0, Math.floor((quote.expiresAt.getTime() - Date.now()) / 1000));
-    // التكلفة وتوجيه المورّد للموظفين فقط: لا تصل إلى الزبون ولا إلى المندوب (سعر الجملة مبنيّ عليها)
-    const shown = withoutKeys(quote, ['totalCostBase']);
+    // التكلفة وتوجيه المورّد وحدود الشراء وحقول الموظفين: لا تصل إلى الزبون ولا إلى المندوب (سعر الجملة مبنيّ عليها)
+    const shown = withoutKeys(quote, ['totalCostBase', 'ipAddress', 'fxRateId', 'couponId', 'fxMarkup', 'wholesaleMinMarginPercent']);
     return {
       ...shown,
       items: quote.items?.map((row) => {

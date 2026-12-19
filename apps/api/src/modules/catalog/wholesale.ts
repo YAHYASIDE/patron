@@ -5,10 +5,11 @@ import { RoundingRules } from './pricing.service';
 /**
  * سعر الجملة للمندوبين — حساب خالص بلا قاعدة بيانات، لكل قطعة وبعملة الأساس (USD).
  *
- * - الأرضية: التكلفة المخطّطة (providerCost لرابط المورّد المختار، وهي ≥ التكلفة الحقيقية) × (1 + الحد الأدنى)،
- *   ولا تقلّ عن التكلفة + سنت واحد، فيبقى حدّ الشراء في المحرّك (purchaseCap = سعر القطعة ÷ الصرف − سنت)
- *   مساويًا لتكلفة الرابط ولا يمنع الشراء.
- * - الهدف: سعر التكلفة في الكتالوج × (1 + هامش المندوب).
+ * - التكلفة: أعلى providerCost بين كل روابط المورّدين النشطة للمنتج (لا الرابط المخطّط وحده)، لأن المحرّك قد
+ *   ينتقل إلى رابط أغلى؛ وبلا روابط: سعر التكلفة في الكتالوج.
+ * - الأرضية: التكلفة × (1 + الحد الأدنى)، ولا تقلّ عن التكلفة + سنت واحد. فحدّ الشراء الخاص بطلبات الجملة في
+ *   المحرّك (purchaseCap: سعر القطعة ÷ (الصرف × هامش الصرف) ÷ (1 + الحد الأدنى)) لا يقلّ عن أي رابط نشط.
+ * - الهدف: التكلفة نفسها × (1 + هامش المندوب)، فالهامش فوق أغلى ما قد ندفعه فعلًا.
  * - سعر الجملة = الأكبر منهما، يُحوَّل إلى عملة الطلب ويُقرَّب إلى الأعلى بقواعد تلك العملة
  *   (الأوقية أعداد صحيحة)، ولا يتجاوز سعر الزبون أبدًا.
  * - يبقى سعر الزبون إن كانت التكلفة مجهولة أو صفرًا، أو كان سعر الزبون لا يزيد على الأرضية.
@@ -45,10 +46,8 @@ export function readWholesale(raw: unknown): WholesaleSettings {
 export interface WholesaleInput {
   /** سعر الزبون للقطعة بعملة الطلب (بعد خصم المنتج إن وُجد). */
   retailAmount: Prisma.Decimal;
-  /** التكلفة المخطّطة بعملة الأساس: providerCost لرابط المورّد المختار، وإلا costPrice. */
+  /** أعلى تكلفة ممكنة بعملة الأساس: أعلى providerCost بين الروابط النشطة، وإلا costPrice (wholesaleCostBase). */
   unitCostBase: Prisma.Decimal;
-  /** سعر التكلفة المرجعي في الكتالوج بعملة الأساس (قد يكون صفرًا). */
-  costPrice: Prisma.Decimal | null;
   /** هامش المندوب (بالمئة). */
   marginPercent: Prisma.Decimal.Value;
   /** الحد الأدنى للهامش (بالمئة). */
@@ -82,9 +81,8 @@ export function wholesaleUnitPrice(input: WholesaleInput): WholesaleResult {
   const minFactor = new Prisma.Decimal(1).plus(new Prisma.Decimal(input.minMarginPercent).div(hundred));
   const floorBase = Prisma.Decimal.max(cost.mul(minFactor), cost.plus(MIN_STEP_BASE));
 
-  const reference = input.costPrice && input.costPrice.gt(0) ? input.costPrice : cost;
   const marginFactor = new Prisma.Decimal(1).plus(new Prisma.Decimal(input.marginPercent).div(hundred));
-  const targetBase = reference.mul(marginFactor);
+  const targetBase = cost.mul(marginFactor);
 
   const floor = roundUp(floorBase.mul(input.rate), input.currency);
   // سعر الزبون لا يزيد على الأرضية: لا مجال لسعر جملة، يبقى سعر الزبون
@@ -94,3 +92,15 @@ export function wholesaleUnitPrice(input: WholesaleInput): WholesaleResult {
   if (wholesale.gte(input.retailAmount)) return retail;
   return { amount: wholesale, applied: true };
 }
+
+/**
+ * التكلفة التي يُبنى عليها سعر الجملة: أعلى providerCost بين روابط المورّدين النشطة (رابط نشط ومورّد نشط، سليمًا
+ * كان أو لا، فقد يعود سليمًا ويختاره المحرّك)؛ fallback (costPrice) يُمرَّر فقط حين لا روابط.
+ */
+export function wholesaleCostBase(activeLinkCosts: Prisma.Decimal[], fallback: Prisma.Decimal | null): Prisma.Decimal {
+  const candidates = [...activeLinkCosts, ...(fallback ? [fallback] : [])];
+  return candidates.length ? Prisma.Decimal.max(...candidates) : new Prisma.Decimal(0);
+}
+
+/** شرط روابط المورّدين التي قد يشتري منها المحرّك (لتكلفة الجملة). */
+export const ACTIVE_LINKS_WHERE = { isActive: true, provider: { isActive: true } } as const;

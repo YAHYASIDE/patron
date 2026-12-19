@@ -6,7 +6,7 @@ import { AuditService } from '../../common/audit/audit.service';
 import { PricingContext, PricingService } from './pricing.service';
 import { TrialModeService } from './trial-mode.service';
 import { visibleWhere } from './trial-mode';
-import { WHOLESALE_KEY, WholesaleSettings, readWholesale, wholesaleUnitPrice } from './wholesale';
+import { ACTIVE_LINKS_WHERE, WHOLESALE_KEY, WholesaleSettings, readWholesale, wholesaleCostBase, wholesaleUnitPrice } from './wholesale';
 
 /** مدة حفظ الإعداد في الذاكرة: كل عرض سعر يسأل عنه. */
 const CACHE_MS = 10_000;
@@ -85,11 +85,14 @@ export class WholesaleService {
     return { terms, ctx: await this.pricing.pricingContext(currency) };
   }
 
-  /** سعر قطعة بالجملة من سعر الزبون والتكلفة. */
-  unitPrice(
-    w: WholesaleQuoteContext,
-    line: { retailAmount: Prisma.Decimal; unitCostBase: Prisma.Decimal; costPrice: Prisma.Decimal | null },
-  ) {
+  /** أعلى تكلفة ممكنة للقطعة (لسعر الجملة): أعلى providerCost بين الروابط النشطة، وبلا روابط: costPrice. */
+  async costBase(productId: string, costPrice: Prisma.Decimal | null): Promise<Prisma.Decimal> {
+    const links = await this.prisma.productProvider.findMany({ where: { productId, ...ACTIVE_LINKS_WHERE }, select: { providerCost: true } });
+    return wholesaleCostBase(links.map((l) => l.providerCost), links.length ? null : costPrice);
+  }
+
+  /** سعر قطعة بالجملة من سعر الزبون وأعلى تكلفة ممكنة (costBase). */
+  unitPrice(w: WholesaleQuoteContext, line: { retailAmount: Prisma.Decimal; unitCostBase: Prisma.Decimal }) {
     return wholesaleUnitPrice({
       ...line,
       marginPercent: w.terms.marginPercent,
@@ -114,20 +117,15 @@ export class WholesaleService {
       select: {
         id: true, sellPrice: true, discountPercent: true, costPrice: true,
         prices: { where: { currencyCode: currency, isActive: true }, select: { currencyCode: true, sellPrice: true, isActive: true } },
-        // الرابط نفسه الذي يختاره عرض السعر (QuotesService.priceItemOrThrow)
-        providers: {
-          where: { isActive: true, provider: { isActive: true, isHealthy: true } },
-          orderBy: { priority: 'asc' },
-          take: 1,
-          select: { providerCost: true },
-        },
+        // كل الروابط التي قد يشتري منها المحرّك: التكلفة هي أغلاها (كما في عرض السعر)
+        providers: { where: ACTIVE_LINKS_WHERE, select: { providerCost: true } },
       },
     });
     return Promise.all(
       products.map(async (p) => {
         const retail = await this.pricing.priceLoadedProduct(p, currency, w.ctx);
-        const unitCostBase = p.providers[0]?.providerCost ?? p.costPrice;
-        const { amount } = this.unitPrice(w, { retailAmount: retail.amount, unitCostBase, costPrice: p.costPrice });
+        const unitCostBase = wholesaleCostBase(p.providers.map((l) => l.providerCost), p.providers.length ? null : p.costPrice);
+        const { amount } = this.unitPrice(w, { retailAmount: retail.amount, unitCostBase });
         return {
           productId: p.id,
           currency,

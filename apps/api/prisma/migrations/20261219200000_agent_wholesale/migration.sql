@@ -10,13 +10,17 @@ ALTER TABLE "agents" ADD COLUMN     "wholesaleEnabled" BOOLEAN NOT NULL DEFAULT 
 ADD COLUMN     "wholesaleMarginPercent" DECIMAL(6,2);
 
 -- AlterTable
-ALTER TABLE "checkout_quotes" ADD COLUMN     "priceTier" "PriceTier" NOT NULL DEFAULT 'RETAIL';
+ALTER TABLE "checkout_quotes" ADD COLUMN     "fxMarkup" DECIMAL(10,6),
+ADD COLUMN     "priceTier" "PriceTier" NOT NULL DEFAULT 'RETAIL',
+ADD COLUMN     "wholesaleMinMarginPercent" DECIMAL(6,2);
 
 -- AlterTable
 ALTER TABLE "quote_items" ADD COLUMN     "listUnitPrice" DECIMAL(14,4);
 
 -- AlterTable
-ALTER TABLE "orders" ADD COLUMN     "priceTier" "PriceTier" NOT NULL DEFAULT 'RETAIL';
+ALTER TABLE "orders" ADD COLUMN     "fxMarkup" DECIMAL(10,6),
+ADD COLUMN     "priceTier" "PriceTier" NOT NULL DEFAULT 'RETAIL',
+ADD COLUMN     "wholesaleMinMarginPercent" DECIMAL(6,2);
 
 -- AlterTable
 ALTER TABLE "order_items" ADD COLUMN     "listUnitPrice" DECIMAL(14,4);
