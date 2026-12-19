@@ -337,6 +337,16 @@ describe('RefundsService', () => {
       expect(staffEvents.refundedWithItemInFlight).toHaveBeenCalledWith({ refundId: 'ref1', orderId: 'ord1', orderNumber: 'ORD-1000' });
     });
 
+    it('warns the owner after a card refund when a FAILED item still has an open supplier order', async () => {
+      const staffEvents = { refundedWithItemInFlight: jest.fn().mockResolvedValue(undefined), refundRequested: jest.fn(), refundClosed: jest.fn() };
+      const withStaff = new RefundsService(prisma, wallet, gateways, outbox, staffEvents as any);
+      prisma.refund.findUnique.mockResolvedValue(cardRefund);
+      tx.order.findUniqueOrThrow.mockResolvedValue({ status: 'FAILED', items: [{ status: 'FAILED', providerCalls: [{ id: 'call-1' }] }] });
+
+      await withStaff.process('ref1', 'admin');
+      expect(staffEvents.refundedWithItemInFlight).toHaveBeenCalledWith({ refundId: 'ref1', orderId: 'ord1', orderNumber: 'ORD-1000' });
+    });
+
     it('raises no in-flight warning for a card refund when nothing was with the supplier', async () => {
       const staffEvents = { refundedWithItemInFlight: jest.fn(), refundRequested: jest.fn(), refundClosed: jest.fn() };
       const withStaff = new RefundsService(prisma, wallet, gateways, outbox, staffEvents as any);

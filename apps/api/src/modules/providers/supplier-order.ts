@@ -14,6 +14,9 @@ import { UNCONFIRMED_REF_PREFIX } from './adapters/provider-adapter.interface';
  */
 export const OPEN_ORDER_INDEX = 'provider_calls_one_open_per_item';
 
+/** حسم الموظف «نفّذه المورّد وسلّمتُه يدويًا»: سطر status بهذا الرمز، لا يجدّد مفتاح المورّد. */
+export const STAFF_DELIVERED_CODE = 'supplier_order_closed_staff_delivered';
+
 export interface OpenSupplierOrder {
   /** سطر provider_calls الذي يمثّل الطلب المفتوح. */
   id: string;
@@ -33,7 +36,7 @@ type Db = Pick<Prisma.TransactionClient, 'providerCall'>;
 
 const OPEN_SELECT = {
   id: true, providerId: true, endpoint: true, success: true, idempotencyKey: true, requestBody: true, responseBody: true,
-  createdAt: true, checks: true, notFoundCount: true, openOrder: true,
+  createdAt: true, checks: true, notFoundCount: true, openOrder: true, tracked: true, errorCode: true,
 } as const;
 
 /**
@@ -48,7 +51,9 @@ export async function findOpenSupplierOrder(db: Db, orderItemId: string): Promis
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: OPEN_SELECT,
   });
-  if (!last || last.endpoint !== 'fulfil' || !last.success) return null;
+  // القاعدة القديمة لسطور الكود السابق فقط: سطرٌ كتبه المحرّك الجديد وأُغلق (تسليم، تحرير «غير موجود»)
+  // لا يُعاد فتحه بها، ولا سطر يحمل رمز حسم
+  if (!last || last.endpoint !== 'fulfil' || !last.success || last.tracked || last.errorCode) return null;
   return toOpen(last, true);
 }
 
@@ -87,6 +92,21 @@ export function refOf(body: Prisma.JsonValue | null | undefined): string | null 
 /** هل ما زال مصير الطلب مجهولًا (نية بلا ردّ، أو مهلة/5xx)؟ */
 export function isUnconfirmed(open: Pick<OpenSupplierOrder, 'ref'>): boolean {
   return open.ref === null || open.ref.startsWith(UNCONFIRMED_REF_PREFIX);
+}
+
+/** مفتاح تنبيه «طلب عند المورّد لم يُحسم» للبند: يُغلق حين يُحسم الطلب بأي طريق. */
+export const unresolvedNoticeKey = (orderItemId: string) => `supplier.unresolved:${orderItemId}`;
+
+/** يغلق تنبيه «لم يُحسم» للبند (داخل معاملة الحسم أو بعدها). لا يرمي. */
+export async function resolveUnresolvedNotice(db: Pick<Prisma.TransactionClient, 'staffNotification'>, orderItemId: string) {
+  try {
+    await db.staffNotification?.updateMany({
+      where: { dedupeKey: unresolvedNoticeKey(orderItemId), resolvedAt: null },
+      data: { resolvedAt: new Date() },
+    });
+  } catch {
+    // التنبيه لا يوقف الحسم
+  }
 }
 
 /** خطأ 409 الموحّد: لا تسليم يدوي ولا شراء من مورّد آخر ما دام طلب المورّد مفتوحًا. */

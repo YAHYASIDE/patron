@@ -76,3 +76,8 @@ export class ManualFulfilDto {
   values!: string[];
   @IsOptional() @IsIn(['code', 'serial', 'message']) resultType?: 'code' | 'serial' | 'message';
 }
+
+/** «سلّم يدويًا وأغلق طلب المورّد»: التسليم نفسه مع سبب مكتوب يُحفظ في سجل التدقيق. */
+export class DeliverClosingSupplierDto extends ManualFulfilDto {
+  @IsString() @Length(3, 300) note!: string;
+}

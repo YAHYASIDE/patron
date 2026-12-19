@@ -100,6 +100,11 @@ describe('Orders controllers', () => {
       expect(orders.closeSupplierOrder).toHaveBeenCalledWith('o1', 'i1', 'admin1', 'أكّد المورّد');
     });
 
+    it('deliver-closing-supplier-order passes the codes, the actor and the trimmed note', async () => {
+      await controller.deliverClosingSupplierOrder('o1', 'i1', { values: ['CODE-1'], note: '  نفّذه المورّد  ' }, 'admin1');
+      expect(orders.deliverManually).toHaveBeenCalledWith('o1', 'i1', { values: ['CODE-1'] }, 'admin1', { note: 'نفّذه المورّد' });
+    });
+
     it('cancel passes the supplied reason and actor', async () => {
       await controller.cancel('o1', 'chargeback', 'admin1');
       expect(orders.cancelUnpaid).toHaveBeenCalledWith('o1', 'chargeback', 'admin1');

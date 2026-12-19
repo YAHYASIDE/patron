@@ -12,8 +12,14 @@ export function supplierOrderMocks<T extends Record<string, any>>(prisma: T): T 
       const current = await prisma.orderItem.findUniqueOrThrow.getMockImplementation()?.({ where: args.where });
       return { status: 'PROCESSING', attemptCount: current?.attemptCount ?? 1, order: { status: 'PAID' } };
     }
+    // تبنّي طلب قديم تحت القفل: البند ما زال «قيد المعالجة»
+    if (args?.select?.status && !args.select.orderId) return { status: 'PROCESSING' };
     return head ? head(args) : { orderId: 'o-1' };
   });
+  // إعادة الإرسال عند المسوّي تقرأ حالة الطلب
+  const db = prisma as Record<string, any>;
+  db.order ??= {};
+  db.order.findUnique ??= jest.fn().mockResolvedValue({ status: 'PAID' });
   prisma.providerCall.create.mockImplementation(() => Promise.resolve({ id: `call-${++n}` }));
   (prisma.providerCall as Record<string, unknown>).findUnique ??= jest.fn().mockResolvedValue(null);
   (prisma.providerCall as Record<string, unknown>).updateMany ??= jest.fn().mockResolvedValue({ count: 1 });

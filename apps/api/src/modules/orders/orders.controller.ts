@@ -9,7 +9,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { Idempotent } from '../../common/idempotency/idempotent.decorator';
 import { IdempotencyInterceptor } from '../../common/idempotency/idempotency.interceptor';
-import { CreateOrderDto, CreateQuoteDto, QueryOrdersDto, ManualFulfilDto } from './dto/order.dto';
+import { CreateOrderDto, CreateQuoteDto, QueryOrdersDto, ManualFulfilDto, DeliverClosingSupplierDto } from './dto/order.dto';
 
 @ApiBearerAuth()
 @ApiTags('checkout')
@@ -128,6 +128,21 @@ export class OrdersAdminController {
     @CurrentUser('id') actorId: string,
   ) {
     return this.orders.deliverManually(id, itemId, dto, actorId);
+  }
+
+  /**
+   * «سلّم يدويًا وأغلق طلب المورّد»: المورّد نفّذ الطلب لكن أكواده ناقصة أو عالقة، فيسلّم الموظف بنفسه ويُغلق
+   * الطلب المفتوح بسبب مكتوب مدقَّق. بلا طلب مفتوح يعمل كالتسليم اليدوي العادي. التسليم اليدوي العادي يبقى 409.
+   */
+  @RequirePermissions('orders.fulfil_manual') @HttpCode(200) @Post(':id/items/:itemId/deliver-closing-supplier-order')
+  deliverClosingSupplierOrder(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('itemId', ParseUUIDPipe) itemId: string,
+    @Body() dto: DeliverClosingSupplierDto,
+    @CurrentUser('id') actorId: string,
+  ) {
+    const { note, ...delivery } = dto;
+    return this.orders.deliverManually(id, itemId, delivery, actorId, { note: note.trim() });
   }
 
   /** Codes stocked after the order was paid: hand them out now. */

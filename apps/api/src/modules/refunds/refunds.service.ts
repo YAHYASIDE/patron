@@ -15,8 +15,10 @@ import { assertTransition } from '../orders/order-state.machine';
 const IN_FLIGHT_SELECT = { status: true, providerCalls: { where: { openOrder: true }, select: { id: true }, take: 1 } } as const;
 
 /** بند عند المورّد الآن: الاسترجاع الكامل ينتظر نتيجته. */
+const inFlight = (i: { status: OrderItemStatus; providerCalls?: unknown[] }) => i.status === 'PROCESSING' || !!i.providerCalls?.length;
+
 function assertNothingInFlight(items: Array<{ status: OrderItemStatus; providerCalls?: unknown[] }>) {
-  if (items.some((i) => i.status === 'PROCESSING' || !!i.providerCalls?.length)) {
+  if (items.some(inFlight)) {
     throw new BadRequestException({
       message: 'بند من هذا الطلب قيد التسليم عند المورّد؛ انتظر نتيجته قبل الاسترجاع الكامل، أو أغلق الشراء المعلّق إن أكّد لك المورّد أنه لم ينفّذه',
       error: 'ITEM_IN_FLIGHT',
@@ -199,7 +201,8 @@ export class RefundsService {
         if (viaGateway) {
           // البوابة أعادت المال فعلًا ولا رجعة فيه: التراجع هنا يترك مالًا مُعادًا وطلبًا «مدفوعًا»
           // قابلًا للتسليم. نُسوّي الاسترجاع (deliver() يرفض الطلب المسترجَع) ونُنبّه المالك ليحسم البند مع المورّد
-          inFlightAfterGateway = current.items.some((i) => i.status === 'PROCESSING');
+          // ومنه بند «فاشل» بقي له طلب مفتوح عند المورّد
+          inFlightAfterGateway = current.items.some(inFlight);
         } else {
           assertNothingInFlight(current.items);
         }

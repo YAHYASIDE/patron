@@ -9,13 +9,13 @@ import { OutboxService } from '../../common/outbox/outbox.service';
 import { AuditService } from '../../common/audit/audit.service';
 import { ReferenceService } from '../../common/reference/reference.service';
 import { cursorWhere, toCursorPage } from '../../common/dto/cursor.dto';
-import { assertTransition, deriveOrderStatus } from './order-state.machine';
+import { assertTransition, canTransition, deriveOrderStatus } from './order-state.machine';
 import { createdAtRange, ManualFulfilDto, QueryOrdersDto } from './dto/order.dto';
 import { agentForOrder } from '../agents/referrals';
 import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { TRANSFER_UNDER_REVIEW_SQL, transferUnderReview } from '../payments/transfer-review';
 import { STAFF_CLOSED_CODE, UNCONFIRMED_REF_PREFIX } from '../providers/adapters/provider-adapter.interface';
-import { findOpenSupplierOrder, supplierOrderOpen } from '../providers/supplier-order';
+import { STAFF_DELIVERED_CODE, findOpenSupplierOrder, resolveUnresolvedNotice, supplierOrderOpen } from '../providers/supplier-order';
 
 /** حالات طلب مدفوع ما زال ينتظر التسليم. */
 const DELIVERABLE: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
@@ -323,6 +323,30 @@ export class OrdersService {
     });
     if (!order) throw new NotFoundException('Order not found');
     const presented = this.present(order, false);
+    // طلب شراء مفتوح عند المورّد لكل بند ينتظر (بلا ردّ المورّد الخام): يمنع التسليم اليدوي والاسترجاع الكامل
+    const supplierOrders = new Map<string, unknown>();
+    for (const it of order.items) {
+      if (!['PENDING', 'PROCESSING', 'FAILED'].includes(it.status)) continue;
+      const open = await findOpenSupplierOrder(this.prisma, it.id);
+      if (!open) continue;
+      const [provider, row] = await Promise.all([
+        this.prisma.provider.findUnique({ where: { id: open.providerId }, select: { name: true, code: true } }),
+        this.prisma.providerCall.findUnique({ where: { id: open.id }, select: { responseBody: true } }),
+      ]);
+      const needsStaff = (row?.responseBody as { needsStaff?: unknown } | null)?.needsStaff;
+      supplierOrders.set(it.id, {
+        open: true,
+        provider: provider?.name ?? provider?.code ?? null,
+        since: open.createdAt,
+        unconfirmed: open.ref === null || open.ref.startsWith(UNCONFIRMED_REF_PREFIX),
+        ref: open.ref && !open.ref.startsWith(UNCONFIRMED_REF_PREFIX) ? open.ref : null,
+        checks: open.checks,
+        needsStaff: typeof needsStaff === 'string' ? needsStaff : null,
+      });
+    }
+    (presented as { items: Array<{ id: string; supplierOrder?: unknown }> }).items.forEach((it) => {
+      it.supplierOrder = supplierOrders.get(it.id) ?? null;
+    });
     // أي تحويل يدوي أُرفق إيصاله: «إيصال مرفوع دون مرجع» يُراجَع من هذه الصفحة أيضًا.
     // كل إيصالات الدفعة تُعرض (لا يُحذف إيصال أبدًا)، الأحدث أولًا وهو الحالي؛ دون بايتات الصورة
     const manualIds = order.payments.filter((p) => p.gateway === 'MANUAL').map((p) => p.id);
@@ -359,7 +383,14 @@ export class OrdersService {
    * entry records that it happened, never the codes. The order status is then
    * re-derived, so the last delivered item completes the order.
    */
-  async deliverManually(orderId: string, orderItemId: string, dto: ManualFulfilDto, actorId: string) {
+  async deliverManually(
+    orderId: string,
+    orderItemId: string,
+    dto: ManualFulfilDto,
+    actorId: string,
+    /** «سلّم يدويًا وأغلق طلب المورّد»: المورّد نفّذ الطلب (أكواد ناقصة أو عالقة) والموظف يسلّم بملاحظة مدقّقة. */
+    closing?: { note: string },
+  ) {
     await this.prisma.$transaction(async (tx) => {
       // قفل الطلب: استرجاع كامل متزامن إمّا يسبق (فيُرفض التسليم) وإمّا ينتظر
       await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
@@ -374,8 +405,35 @@ export class OrdersService {
       }
       // طلب شراء مفتوح عند المورّد (نية، أو قبول، أو مهلة): التسليم اليدوي الآن قد يدفع ثمن البند مرتين.
       // تحت قفل الطلب نفسه الذي تُكتب تحته نية الشراء، فلا يتسلّل أحدهما بين قراءة الآخر وكتابته.
-      if (['PENDING', 'PROCESSING', 'FAILED'].includes(item.status) && (await findOpenSupplierOrder(tx, orderItemId))) {
-        throw supplierOrderOpen();
+      const open = ['PENDING', 'PROCESSING', 'FAILED'].includes(item.status) ? await findOpenSupplierOrder(tx, orderItemId) : null;
+      if (open && !closing) throw supplierOrderOpen();
+      if (open && closing) {
+        // يُغلق الطلب المفتوح (لا يجدّد المفتاح: نفّذه المورّد) ويُسجَّل الحسم والسبب، ثم يُسلَّم كالعادة
+        await tx.providerCall.updateMany({ where: { orderItemId, openOrder: true }, data: { openOrder: false } });
+        await tx.providerCall.updateMany({ where: { id: open.id }, data: { tracked: true } });
+        await tx.providerCall.create({
+          data: {
+            providerId: open.providerId,
+            orderItemId,
+            endpoint: 'status',
+            httpMethod: 'NONE',
+            requestBody: { closedBy: actorId, note: closing.note, ref: open.ref } as Prisma.InputJsonValue,
+            success: true,
+            errorCode: STAFF_DELIVERED_CODE,
+            errorMessage: 'نفّذ المورّد الطلب وسلّمه الموظف يدويًا',
+            attemptNo: item.attemptCount,
+            durationMs: 0,
+          },
+        });
+        await this.audit.record(tx, {
+          actorId,
+          action: 'orders.close_supplier_order_and_deliver',
+          entityType: 'OrderItem',
+          entityId: orderItemId,
+          before: { status: item.status, supplierOrder: open.ref ?? 'unconfirmed' },
+          after: { orderId, providerId: open.providerId, note: closing.note },
+        });
+        await resolveUnresolvedNotice(tx, orderItemId);
       }
 
       // PAID/FAILED → PROCESSING first: the machine has no direct PAID → COMPLETED.
@@ -387,7 +445,7 @@ export class OrdersService {
       // Conditional, so two staff delivering the same item cannot both succeed.
       const { count } = await tx.orderItem.updateMany({
         where: { id: orderItemId, status: { in: ['PENDING', 'PROCESSING', 'FAILED'] } },
-        data: { status: 'DELIVERED', deliveredAt: new Date(), lastError: null },
+        data: { status: 'DELIVERED', deliveredAt: new Date(), lastError: null, claimedAt: null },
       });
       if (count === 0) throw new BadRequestException('This item was already delivered or cancelled');
 
@@ -426,23 +484,25 @@ export class OrdersService {
       if (!order) throw new NotFoundException('Order not found');
       const item = order.items.find((i) => i.id === orderItemId);
       if (!item) throw new NotFoundException('This item is not part of the order');
-      if (item.status !== 'PROCESSING') {
+      // المورّد صاحب الطلب المفتوح، وإلا صاحب آخر طلب لهذا البند؛ بلا أي طلب مسجّل (توقف العامل قبل
+      // الإرسال) لا شيء يُغلق عنده. بند «فاشل» أو «معلّق» بقي له طلب مفتوح يُغلق كذلك (لا يتغيّر حاله)
+      const open = await findOpenSupplierOrder(tx, orderItemId);
+      const waiting = item.status === 'PROCESSING';
+      if (!waiting && !(open && ['PENDING', 'FAILED'].includes(item.status))) {
         throw new BadRequestException({
           message: 'هذا البند ليس عند المورّد الآن، فلا شراء معلّقًا لإغلاقه',
           error: 'ITEM_NOT_IN_FLIGHT',
         });
       }
-      // آخر تغيير للبند تقريبٌ لوقت إرساله إلى المورّد (كما في قائمة «معلّق عند المورّد»)
-      if (item.updatedAt.getTime() > Date.now() - CLOSE_SUPPLIER_MIN_MINUTES * 60_000) {
+      // آخر تغيير للبند «قيد المعالجة» تقريبٌ لوقت إرساله إلى المورّد؛ لبند فاشل أو معلّق: وقت الطلب المفتوح
+      const sentAt = waiting ? item.updatedAt.getTime() : open!.createdAt.getTime();
+      if (sentAt > Date.now() - CLOSE_SUPPLIER_MIN_MINUTES * 60_000) {
         throw new ConflictException({
           message: `أُرسل هذا البند إلى المورّد منذ أقل من ${CLOSE_SUPPLIER_MIN_MINUTES} دقائق وربما ما زال يجيب؛ انتظر قليلًا ثم أعد المحاولة`,
           error: 'ITEM_TOO_RECENT',
         });
       }
 
-      // المورّد صاحب الطلب المفتوح، وإلا صاحب آخر طلب لهذا البند؛ بلا أي طلب مسجّل (توقف العامل قبل
-      // الإرسال) لا شيء يُغلق عنده
-      const open = await findOpenSupplierOrder(tx, orderItemId);
       const last = await tx.providerCall.findFirst({
         where: { orderItemId },
         orderBy: { createdAt: 'desc' },
@@ -451,6 +511,7 @@ export class OrdersService {
       const providerId = open?.providerId ?? last?.providerId ?? item.fulfilledByProviderId;
       // الطلب المفتوح يُغلق: بعده يجوز التسليم اليدوي أو الاسترجاع أو الشراء من جديد
       await tx.providerCall.updateMany({ where: { orderItemId, openOrder: true }, data: { openOrder: false } });
+      if (open) await tx.providerCall.updateMany({ where: { id: open.id }, data: { tracked: true } });
       if (providerId) {
         await tx.providerCall.create({
           data: {
@@ -468,20 +529,23 @@ export class OrdersService {
         });
       }
 
-      const { count } = await tx.orderItem.updateMany({
-        where: { id: orderItemId, status: 'PROCESSING' },
-        data: { status: 'FAILED', lastError: reason ? `${STAFF_CLOSED_CODE}: ${reason}` : STAFF_CLOSED_CODE },
-      });
-      if (count === 0) throw new BadRequestException({ message: 'تغيّرت حالة البند للتو؛ حدّث الصفحة', error: 'ITEM_NOT_IN_FLIGHT' });
+      if (waiting) {
+        const { count } = await tx.orderItem.updateMany({
+          where: { id: orderItemId, status: 'PROCESSING' },
+          data: { status: 'FAILED', claimedAt: null, lastError: reason ? `${STAFF_CLOSED_CODE}: ${reason}` : STAFF_CLOSED_CODE },
+        });
+        if (count === 0) throw new BadRequestException({ message: 'تغيّرت حالة البند للتو؛ حدّث الصفحة', error: 'ITEM_NOT_IN_FLIGHT' });
+      }
 
       await this.audit.record(tx, {
         actorId,
         action: 'orders.close_supplier_order',
         entityType: 'OrderItem',
         entityId: orderItemId,
-        before: { status: 'PROCESSING' },
-        after: { orderId, status: 'FAILED', providerId: providerId ?? null, note: reason },
+        before: { status: item.status, supplierOrder: open ? open.ref ?? 'unconfirmed' : null },
+        after: { orderId, status: waiting ? 'FAILED' : item.status, providerId: providerId ?? null, note: reason },
       });
+      await resolveUnresolvedNotice(tx, orderItemId);
     });
 
     await this.syncStatus(orderId);
@@ -641,6 +705,12 @@ export class OrdersService {
       const derived = deriveOrderStatus(order.items.map((i) => i.status));
       if (derived === order.status) return order;
 
+      // PAID/FAILED → COMPLETED (أو PARTIALLY_COMPLETED من FAILED) غير مباشر في الآلة: يمرّ بـ«قيد المعالجة»
+      // كما يفعل التسليم اليدوي. يحدث حين يسلّم المسوّي بندًا لطلب لم يُنقل بعدُ إلى «قيد المعالجة».
+      if (!canTransition(order.status, derived) && canTransition(order.status, 'PROCESSING') && canTransition('PROCESSING', derived)) {
+        await tx.order.update({ where: { id: orderId }, data: { status: 'PROCESSING', version: { increment: 1 } } });
+        order.status = 'PROCESSING';
+      }
       assertTransition(order.status, derived);
 
       const updated = await tx.order.update({

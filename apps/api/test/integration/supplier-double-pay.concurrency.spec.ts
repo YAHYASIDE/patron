@@ -16,6 +16,7 @@ import { GamesDropAdapter } from '../../src/modules/providers/adapters/gamesdrop
 import { FazerCardsAdapter } from '../../src/modules/providers/adapters/fazercards.adapter';
 import { FoxReloadAdapter } from '../../src/modules/providers/adapters/foxreload.adapter';
 import { FulfilOutcome } from '../../src/modules/providers/adapters/provider-adapter.interface';
+import { LegacyCodeRedactionService } from '../../src/modules/providers/legacy-code-redaction.service';
 
 /**
  * حماية الدفع المزدوج للمورّدين (الأمر 002، P0-1) على Postgres حقيقي: الأقفال والفهرس الفريد الجزئي
@@ -337,7 +338,9 @@ describe('Supplier double payment guard (Postgres)', () => {
       expect(first.lookupByKey).toHaveBeenCalledWith(intent.idempotencyKey ?? (intent.requestBody as any).idempotencyKey, expect.anything());
       expect(first.fulfil).not.toHaveBeenCalled();
       expect(second.fulfil).not.toHaveBeenCalled();
-      expect((await item(itemId)).status).toBe('DELIVERED');
+      expect(await item(itemId)).toMatchObject({ status: 'DELIVERED', claimedAt: null });
+      // الطلب كان «مدفوعًا» (لم يُنقل إلى «قيد المعالجة»): يكتمل عبرها، لا خطأ انتقال
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).status).toBe('COMPLETED');
     });
 
     it('a claim abandoned before any purchase intent is released for staff; a legacy stuck item is left alone', async () => {
@@ -423,6 +426,56 @@ describe('Supplier double payment guard (Postgres)', () => {
       expect(await openRows(itemId)).toHaveLength(0);
     });
 
+    async function released() {
+      const t = await timedOut();
+      await age(t.itemId, 20);
+      nock(BASE).post('/api/v1/offers/order-status').times(3).reply(200, { error: 'ORDER_NOT_FOUND' });
+      for (let i = 0; i < 3; i++) await reconcile(t.engine);
+      expect((await item(t.itemId)).status).toBe('FAILED');
+      return t;
+    }
+
+    it('after a release the next purchase is pinned to GamesDrop with the same key, even if another supplier now ranks first', async () => {
+      const { engine, itemId, a, b, second } = await released();
+      const [first] = await prisma.providerCall.findMany({ where: { orderItemId: itemId, endpoint: 'fulfil' } });
+      await prisma.productProvider.updateMany({ where: { providerId: b }, data: { priority: -1 } });
+
+      await expect(engine.retry(itemId, b)).rejects.toMatchObject({ status: 409, response: expect.objectContaining({ error: 'SUPPLIER_ORDER_OPEN' }) });
+      let sentKey: string | undefined;
+      nock(BASE).post('/api/v1/offers/find-one').reply(200, { price: 0.4, currency: 'USD' });
+      nock(BASE).post('/api/v1/offers/create-order', (body: { transactionId?: string }) => { sentKey = body.transactionId; return true; })
+        .reply(200, { orderId: 77, status: 'COMPLETED', key: 'GD-PIN-1' });
+      await engine.retry(itemId);
+
+      expect(second.fulfil).not.toHaveBeenCalled();
+      expect((await item(itemId)).status).toBe('DELIVERED');
+      const sentFirst = first.idempotencyKey ?? (first.requestBody as { idempotencyKey: string }).idempotencyKey;
+      expect(sentKey).toBe(sentFirst);
+      expect((await prisma.providerCall.findMany({ where: { orderItemId: itemId, endpoint: 'fulfil' } })).every((c) => c.providerId === a)).toBe(true);
+    });
+
+    it('a released order that appears later, after a manual delivery, is held encrypted with an urgent alert', async () => {
+      const { engine, itemId } = await released();
+      const { orderId } = await prisma.orderItem.findUniqueOrThrow({ where: { id: itemId }, select: { orderId: true } });
+      await orders.deliverManually(orderId, itemId, { values: ['HAND-GD'] }, adminId);
+      // مراقبة كل ساعة
+      await prisma.$executeRaw`UPDATE "provider_calls" SET "checkedAt" = NOW() - INTERVAL '2 hours' WHERE "orderItemId" = ${itemId}::uuid AND "errorCode" = 'order_not_found'`;
+      nock(BASE).post('/api/v1/offers/order-status').reply(200, { orderId: 91, status: 'COMPLETED', key: 'GD-APPEARED' });
+      await reconcile(engine);
+
+      expect((await prisma.orderResult.findMany({ where: { orderItemId: itemId } })).map((r) => r.providerRef)).toEqual(['manual']);
+      const held = await prisma.supplierHeldResult.findMany({ where: { orderItemId: itemId } });
+      expect(held).toHaveLength(1);
+      expect(held[0].reason).toBe('after_manual');
+      expect(crypto.decrypt(held[0].valueEnc)).toBe('GD-APPEARED');
+      expect(await urgent('supplier.duplicate_purchase')).toHaveLength(1);
+      expect(await prisma.providerCall.count({ where: { orderItemId: itemId, errorCode: 'order_appeared_after_release' } })).toBe(1);
+      // لا يُسأل عنه بعد ظهوره
+      await prisma.$executeRaw`UPDATE "provider_calls" SET "checkedAt" = NOW() - INTERVAL '2 hours' WHERE "orderItemId" = ${itemId}::uuid`;
+      await reconcile(engine);
+      expect(nock.pendingMocks()).toHaveLength(0);
+    });
+
     it('found later (executed) is delivered from GamesDrop, never bought elsewhere', async () => {
       const { engine, itemId, second } = await timedOut();
       await age(itemId, 1);
@@ -451,6 +504,7 @@ describe('Supplier double payment guard (Postgres)', () => {
       for (let i = 0; i < 50 && !(await openRows(itemId)).length; i++) await new Promise((r) => setTimeout(r, 20));
       // الموظف أغلق الشراء (بعد 10 دقائق) ثم سلّم يدويًا، ثم ردّ المورّد بالأكواد
       await prisma.$executeRaw`UPDATE "order_items" SET "updatedAt" = NOW() - INTERVAL '20 minutes' WHERE "id" = ${itemId}::uuid`;
+      await age(itemId, 20);
       await orders.closeSupplierOrder(orderId, itemId, adminId, 'المورّد قال لم ينفّذ');
       expect(await openRows(itemId)).toHaveLength(0);
       await orders.deliverManually(orderId, itemId, { values: ['HAND-3'] }, adminId);
@@ -512,6 +566,205 @@ describe('Supplier double payment guard (Postgres)', () => {
       expect(await prisma.orderResult.count({ where: { orderItemId: itemId } })).toBe(1);
       expect(await prisma.supplierHeldResult.count()).toBe(0);
       expect(await urgent('supplier.duplicate_purchase')).toHaveLength(0);
+    });
+  });
+
+  // ─────────── 5ب) ملاحظات مراجعة الدفع (الأمر 002، الجولة الثانية) ───────────
+  describe('payment review follow-ups', () => {
+    const unconfirmedAdapter = (extra: Record<string, unknown> = {}) => ({
+      fulfil: jest.fn((req: { idempotencyKey: string }) => Promise.resolve({
+        status: 'PENDING' as const, providerRef: `unconfirmed:${req.idempotencyKey}`, raw: { order_id: `unconfirmed:${req.idempotencyKey}` },
+      })),
+      checkStatus: jest.fn(),
+      ...extra,
+    });
+
+    it('never re-sends a purchase for a refunded order (no lookup at that supplier): it alerts the owner instead', async () => {
+      const a = await supplier('foxreload', 0);
+      const { orderId, itemId } = await paidOrder();
+      const adapter = unconfirmedAdapter();
+      const engine = engineFor([{ id: a, adapter, code: 'foxreload' }]);
+      await engine.fulfilItem(itemId);
+      // استرجاع عبر البوابة: الطلب «مسترجع» والبند بقي «قيد المعالجة»
+      await prisma.order.update({ where: { id: orderId }, data: { status: 'REFUNDED' } });
+      await age(itemId, 10);
+      await reconcile(engine);
+
+      expect(adapter.fulfil).toHaveBeenCalledTimes(1);
+      expect(await openRows(itemId)).toHaveLength(1);
+      expect(await urgent('supplier.no_resend')).toHaveLength(1);
+    });
+
+    it('never re-sends an open order older than 3 days', async () => {
+      const a = await supplier('foxreload', 0);
+      const { itemId } = await paidOrder();
+      const adapter = unconfirmedAdapter();
+      const engine = engineFor([{ id: a, adapter, code: 'foxreload' }]);
+      await engine.fulfilItem(itemId);
+      await age(itemId, 4 * 24 * 60);
+      await reconcile(engine);
+      expect(adapter.fulfil).toHaveBeenCalledTimes(1);
+      expect(await urgent('supplier.no_resend')).toHaveLength(1);
+    });
+
+    it('a crashed intent re-sent to a first-send-aware supplier carries the intent time, and the first unconfirmed ref is kept', async () => {
+      const a = await supplier('fazercards', 0);
+      const { itemId } = await paidOrder();
+      const adapter = unconfirmedAdapter({ marksFirstSend: true });
+      const m = metrics();
+      m.providerDuration.startTimer.mockImplementationOnce(() => { throw new Error('worker killed'); });
+      const engine = engineFor([{ id: a, adapter, code: 'fazercards' }], m);
+      await expect(engine.fulfilItem(itemId)).rejects.toThrow('worker killed');
+      await age(itemId, 10);
+      const [intent] = await openRows(itemId);
+      await reconcile(engine);
+
+      const key = intent.idempotencyKey ?? (intent.requestBody as { idempotencyKey: string }).idempotencyKey;
+      expect(adapter.fulfil).toHaveBeenCalledTimes(1);
+      expect(adapter.fulfil.mock.calls[0][0].idempotencyKey).toBe(`${key}~t${intent.createdAt.getTime()}`);
+      const [row] = await openRows(itemId);
+      expect((row.responseBody as { order_id: string }).order_id).toBe(`unconfirmed:${key}~t${intent.createdAt.getTime()}`);
+      // المحاولة التالية بالمرجع المحفوظ نفسه
+      await reconcile(engine);
+      expect(adapter.fulfil.mock.calls[1][0].idempotencyKey).toBe(`${key}~t${intent.createdAt.getTime()}`);
+    });
+
+    it('a refusal of a re-send is not a refusal of the first order: it stays open, keeps its key, and staff are told once', async () => {
+      const a = await supplier('foxreload', 0);
+      const { itemId } = await paidOrder();
+      const adapter = unconfirmedAdapter();
+      const engine = engineFor([{ id: a, adapter, code: 'foxreload' }]);
+      await engine.fulfilItem(itemId);
+      adapter.fulfil.mockResolvedValue({ status: 'FAILED', errorCode: 'duplicate_request', errorMessage: 'request_id already used', retryable: false, raw: {} } as never);
+      await age(itemId, 10);
+      await reconcile(engine);
+      await reconcile(engine);
+
+      expect((await item(itemId)).status).toBe('PROCESSING');
+      expect(await openRows(itemId)).toHaveLength(1);
+      expect(await prisma.providerCall.count({ where: { orderItemId: itemId, success: false } })).toBe(0);
+      expect(await prisma.staffNotification.count({ where: { type: 'supplier.stuck', dedupeKey: `supplier.stuck:${itemId}` } })).toBe(1);
+    });
+
+    it('a closed row written by the new engine is never read as open by the legacy rule', async () => {
+      const a = await supplier('gamesdrop', 0);
+      const { orderId, itemId } = await paidOrder();
+      await prisma.orderItem.update({ where: { id: itemId }, data: { status: 'FAILED' } });
+      await prisma.providerCall.create({
+        data: { providerId: a, orderItemId: itemId, endpoint: 'fulfil', httpMethod: 'POST', requestBody: { idempotencyKey: randomUUID() }, success: true, tracked: true, attemptNo: 1 },
+      });
+      await expect(orders.deliverManually(orderId, itemId, { values: ['OK-1'] }, adminId)).resolves.toBeDefined();
+
+      // سطر كتبه الكود السابق بالشكل نفسه: مفتوح بالقاعدة القديمة
+      const other = await paidOrder();
+      await prisma.orderItem.update({ where: { id: other.itemId }, data: { status: 'FAILED' } });
+      await prisma.providerCall.create({ data: { providerId: a, orderItemId: other.itemId, endpoint: 'fulfil', httpMethod: 'POST', requestBody: { idempotencyKey: randomUUID() }, success: true, attemptNo: 1 } });
+      await expect(orders.deliverManually(other.orderId, other.itemId, { values: ['X'] }, adminId)).rejects.toMatchObject({ status: 409 });
+    });
+
+    it('staff can close an open order left on a FAILED item; the item stays FAILED and can then be delivered', async () => {
+      const a = await supplier('gamesdrop', 0);
+      const { orderId, itemId } = await paidOrder();
+      await prisma.orderItem.update({ where: { id: itemId }, data: { status: 'FAILED' } });
+      await prisma.providerCall.create({
+        data: { providerId: a, orderItemId: itemId, endpoint: 'fulfil', httpMethod: 'POST', requestBody: { idempotencyKey: randomUUID() }, success: true, openOrder: true, tracked: true, attemptNo: 1 },
+      });
+      await age(itemId, 20);
+      await staff.notify({ type: 'supplier.unresolved', priority: 'URGENT', title: 't', body: 'b', dedupeKey: `supplier.unresolved:${itemId}` });
+
+      await orders.closeSupplierOrder(orderId, itemId, adminId, 'أكّد المورّد');
+      expect(await openRows(itemId)).toHaveLength(0);
+      expect((await item(itemId)).status).toBe('FAILED');
+      expect((await prisma.staffNotification.findUniqueOrThrow({ where: { dedupeKey: `supplier.unresolved:${itemId}` } })).resolvedAt).not.toBeNull();
+      await expect(orders.deliverManually(orderId, itemId, { values: ['OK-2'] }, adminId)).resolves.toBeDefined();
+    });
+
+    it('an open order whose supplier link was removed does not fail the item (that would open the door to a second purchase)', async () => {
+      const a = await supplier('gamesdrop', 0);
+      const { itemId } = await paidOrder();
+      await prisma.orderItem.update({ where: { id: itemId }, data: { status: 'FAILED' } });
+      await prisma.providerCall.create({
+        data: { providerId: a, orderItemId: itemId, endpoint: 'fulfil', httpMethod: 'POST', requestBody: { idempotencyKey: randomUUID() }, success: true, openOrder: true, tracked: true, attemptNo: 1 },
+      });
+      await prisma.productProvider.deleteMany({ where: { providerId: a } });
+      const other = await supplier('reloadly', 0);
+      const second = { fulfil: jest.fn(() => Promise.resolve(delivered('rl-x'))) };
+      await engineFor([{ id: other, adapter: second, code: 'reloadly' }]).fulfilItem(itemId);
+
+      expect((await item(itemId)).status).toBe('PROCESSING');
+      expect(await openRows(itemId)).toHaveLength(1);
+      expect(second.fulfil).not.toHaveBeenCalled();
+    });
+
+    it('a supplier accepting an order staff closed while it was being sent re-opens it and raises an urgent alert', async () => {
+      const a = await supplier('gamesdrop', 0);
+      const { orderId, itemId } = await paidOrder();
+      const g = gate();
+      const adapter = {
+        fulfil: jest.fn(async () => { await g.opened; return { status: 'PENDING' as const, providerRef: 'gd-acc', raw: { order_id: 'gd-acc' } }; }),
+        checkStatus: jest.fn(),
+      };
+      const run = engineFor([{ id: a, adapter, code: 'gamesdrop' }]).fulfilItem(itemId);
+      for (let i = 0; i < 50 && !(await openRows(itemId)).length; i++) await new Promise((r) => setTimeout(r, 20));
+      await prisma.$executeRaw`UPDATE "order_items" SET "updatedAt" = NOW() - INTERVAL '20 minutes' WHERE "id" = ${itemId}::uuid`;
+      await age(itemId, 20);
+      await orders.closeSupplierOrder(orderId, itemId, adminId);
+      g.open();
+      await run;
+
+      const [row] = await openRows(itemId);
+      expect(row).toMatchObject({ providerId: a, responseBody: { order_id: 'gd-acc' } });
+      expect((await item(itemId)).status).toBe('FAILED');
+      expect(await urgent('supplier.duplicate_purchase')).toHaveLength(1);
+      // ما زال مفتوحًا: لا تسليم يدوي عادي
+      await expect(orders.deliverManually(orderId, itemId, { values: ['X'] }, adminId)).rejects.toMatchObject({ status: 409 });
+    });
+
+    it('«سلّم يدويًا وأغلق طلب المورّد»: closes the open order with an audited note, then delivers', async () => {
+      const a = await supplier('bulkepin', 0);
+      const { orderId, itemId } = await paidOrder();
+      const adapter = {
+        fulfil: jest.fn(() => Promise.resolve({
+          status: 'PENDING' as const, providerRef: 'be-7', raw: { order_id: 'be-7', needsStaff: 'أرسل المورّد 0 من 1 رموز' },
+        })),
+        checkStatus: jest.fn(),
+      };
+      await engineFor([{ id: a, adapter, code: 'bulkepin' }]).fulfilItem(itemId);
+      await expect(orders.deliverManually(orderId, itemId, { values: ['X'] }, adminId)).rejects.toMatchObject({ status: 409 });
+
+      const view = await orders.findOneAdmin(orderId);
+      expect((view.items[0] as { supplierOrder?: unknown }).supplierOrder).toMatchObject({ open: true, ref: 'be-7', needsStaff: 'أرسل المورّد 0 من 1 رموز' });
+
+      await orders.deliverManually(orderId, itemId, { values: ['FROM-PANEL'] }, adminId, { note: 'أخذت الرمز من لوحة المورّد' });
+      expect(await item(itemId)).toMatchObject({ status: 'DELIVERED', claimedAt: null });
+      expect(await openRows(itemId)).toHaveLength(0);
+      expect(await prisma.providerCall.count({ where: { orderItemId: itemId, endpoint: 'status', errorCode: 'supplier_order_closed_staff_delivered' } })).toBe(1);
+      const audit = await prisma.auditLog.findFirstOrThrow({ where: { action: 'orders.close_supplier_order_and_deliver', entityId: itemId } });
+      expect(JSON.stringify(audit)).toContain('أخذت الرمز من لوحة المورّد');
+      expect(JSON.stringify(audit)).not.toContain('FROM-PANEL');
+    });
+
+    it('old FoxReload log rows lose their plain pins only after an encrypted copy of any code the customer did not get', async () => {
+      const a = await supplier('foxreload', 0);
+      const { itemId } = await paidOrder();
+      await prisma.orderItem.update({ where: { id: itemId }, data: { status: 'DELIVERED', deliveredAt: new Date() } });
+      await prisma.orderResult.create({ data: { orderItemId: itemId, resultType: 'code', valueEnc: crypto.encrypt('OLD-PIN'), providerRef: 'fx-old' } });
+      const row = await prisma.providerCall.create({
+        data: {
+          providerId: a, orderItemId: itemId, endpoint: 'fulfil', httpMethod: 'POST', requestBody: { idempotencyKey: randomUUID() }, success: true, attemptNo: 1,
+          responseBody: { txn_id: 'fx-old', status_code: 1, pin: 'OLD-PIN', serial: 'OLD-SER' },
+        },
+      });
+      const service = new LegacyCodeRedactionService(prisma, crypto);
+      await service.runOnce();
+
+      const after = await prisma.providerCall.findUniqueOrThrow({ where: { id: row.id } });
+      expect(JSON.stringify(after.responseBody)).not.toMatch(/OLD-PIN|OLD-SER/);
+      expect(after.responseBody).toMatchObject({ txn_id: 'fx-old', redactedCodes: 2 });
+      const held = await prisma.supplierHeldResult.findMany({ where: { orderItemId: itemId } });
+      expect(held.map((h) => [h.resultType, crypto.decrypt(h.valueEnc), h.reason])).toEqual([['serial', 'OLD-SER', 'legacy_log']]);
+      // مرة واحدة: العلامة محفوظة
+      expect(await service.runOnce()).toBeNull();
     });
   });
 

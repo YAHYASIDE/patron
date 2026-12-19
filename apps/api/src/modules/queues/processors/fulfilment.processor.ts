@@ -109,7 +109,7 @@ export class FulfilmentProcessor extends WorkerHost {
   private async pollPending(now = new Date()) {
     const due = await this.engine.dueForReconcile(now);
 
-    const counts = { checked: due.open.length, delivered: 0, failed: 0, released: 0 };
+    const counts = { checked: due.open.length, delivered: 0, failed: 0, released: 0, watched: due.watch.length };
     for (const id of due.open) {
       try {
         const result = await this.pollItem(id);
@@ -128,6 +128,17 @@ export class FulfilmentProcessor extends WorkerHost {
         await this.orders.syncStatus(item.orderId);
       } catch (err) {
         this.logger.error(`Releasing item ${id} failed: ${(err as Error).message}`);
+      }
+    }
+    // طلبات حُرِّرت بـ«غير موجود»: إن ظهرت عند المورّد تُحجز أكوادها ويُنبَّه المالك
+    for (const callId of due.watch) {
+      try {
+        const itemId = await this.engine.watchReleased(callId);
+        if (!itemId) continue;
+        const item = await this.prisma.orderItem.findUniqueOrThrow({ where: { id: itemId }, select: { orderId: true } });
+        await this.orders.syncStatus(item.orderId);
+      } catch (err) {
+        this.logger.error(`Watching released supplier order ${callId} failed: ${(err as Error).message}`);
       }
     }
     return counts;
