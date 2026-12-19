@@ -14,6 +14,8 @@ import { ComparedQuote, LiveQuoteService } from './live-quote.service';
 import { TrialModeService } from '../catalog/trial-mode.service';
 import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
+import { SensitiveInputsService } from './sensitive-inputs.service';
+import { isPurged, scrubSecrets, secretsOf } from './sensitive-inputs';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
@@ -84,6 +86,8 @@ export class ProviderEngine {
     // وضع التجربة يُظهر ما حجبه رصيد المورّد، فيُفحص الرصيد قبل كل شراء ما دام مفعّلًا
     @Optional() private trial?: TrialModeService,
     @Optional() private staff?: StaffNotificationsService,
+    // بيانات دخول الزبون تُمحى فور التسليم
+    @Optional() private sensitive?: SensitiveInputsService,
   ) {}
 
   /**
@@ -243,10 +247,12 @@ export class ProviderEngine {
       return this.replay(item, providerId, supplier, String(ref).slice(UNCONFIRMED_REF_PREFIX.length));
     }
 
-    const outcome = await supplier.adapter.checkStatus(String(ref), supplier.creds);
+    // رد المتابعة يُمحى منه ما يطابق بيانات دخول الزبون قبل أي حفظ أو تنبيه، كرد الشراء
+    const outcome = scrubSecrets(await supplier.adapter.checkStatus(String(ref), supplier.creds), this.secretsFor(item));
 
     if (outcome.status === 'DELIVERED') {
       await this.deliver(item.id, providerId, outcome);
+      await this.sensitive?.purgeItem(item.id);
       return { status: 'DELIVERED', providerId };
     }
     if (outcome.status === 'FAILED') {
@@ -271,6 +277,8 @@ export class ProviderEngine {
     let outcome = byKey
       ? await this.lookup(supplier, idempotencyKey)
       : await this.submit(item, link, supplier, this.decryptInputs(item.inputs), idempotencyKey, false);
+    // البحث بالمفتاح يعيد نص المورّد أيضًا: يُمحى منه ما يطابق بيانات الدخول قبل السجل والحسم والتنبيه
+    outcome = scrubSecrets(outcome, this.secretsFor(item));
     // فشل قابل لإعادة المحاولة (خطأ نقل، 5xx، نفاد مؤقت، سعر تغيّر…) لا يثبت أن الطلب الأول لم يُنفَّذ:
     // يبقى «غير مؤكد» حتى يحسمه المورّد أو الموظف، ولا يُعامل رفضًا
     if (outcome.status === 'FAILED' && (outcome.retryable || outcome.errorCode === 'transport_error' || /^http_\d+$/.test(outcome.errorCode))) {
@@ -396,6 +404,8 @@ export class ProviderEngine {
     } catch (err) {
       outcome = unconfirmed(idempotencyKey, `adapter_exception: ${(err as Error).message}`);
     }
+    // ما يعيده المورّد (رسالة خطأ، رد) لا يحمل بيانات دخول الزبون إلى provider_calls أو السجل أو التنبيهات
+    outcome = scrubSecrets(outcome, this.secretsFor(item));
 
     stopTimer();
     this.metrics.providerCalls.inc({ provider: code, operation: 'fulfil', result: outcome.status.toLowerCase() });
@@ -432,6 +442,7 @@ export class ProviderEngine {
     await this.attention(itemId, providerId, outcome);
     if (outcome.status === 'DELIVERED') {
       await this.deliver(itemId, providerId, outcome);
+      await this.sensitive?.purgeItem(itemId);
       this.metrics.fulfilmentAttempts.inc({ result: 'delivered' });
       return { status: 'DELIVERED', providerId, providerRef: outcome.providerRef };
     }
@@ -540,9 +551,25 @@ export class ProviderEngine {
     });
   }
 
+  /**
+   * القيم الحساسة لهذا البند (مفكوكة، في الذاكرة فقط) لمحوها من كل نص يعيده المورّد في كل مسار: الشراء والمتابعة
+   * والبحث بالمفتاح وإعادة الإرسال. قيمة تعذّر فكّها لا تُحسب (لا تُرسل أصلًا).
+   */
+  private secretsFor(item: { inputs: Array<{ value: string; isSensitive: boolean }> }): string[] {
+    return secretsOf(item.inputs, (v) => {
+      try {
+        return this.crypto.decrypt(v);
+      } catch {
+        return '';
+      }
+    });
+  }
+
+  /** مدخلات الزبون للمورّد: الحساسة تُفكّ هنا فقط؛ الممحوة (بعد التسليم أو 7 أيام) لا تُرسل. */
   private decryptInputs(inputs: Array<{ fieldKey: string; value: string; isSensitive: boolean }>) {
     return Object.fromEntries(
-      inputs.map((i) => [i.fieldKey, i.isSensitive ? this.crypto.decrypt(i.value) : i.value]),
+      inputs.filter((i) => !(i.isSensitive && isPurged(i.value)))
+        .map((i) => [i.fieldKey, i.isSensitive ? this.crypto.decrypt(i.value) : i.value]),
     );
   }
 

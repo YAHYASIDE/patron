@@ -150,7 +150,7 @@ export default function CartPage() {
                   </div>
                   {(it.inputs?.length ?? 0) > 0 && (
                     <p className="mt-0.5 break-all text-xs text-muted">
-                      {it.inputs!.map((i) => i.value).join(' · ')}
+                      {cart.shownInputs(it, t('محجوب'))}
                     </p>
                   )}
                   {change && (

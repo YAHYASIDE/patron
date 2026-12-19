@@ -31,6 +31,8 @@ export const JOBS = {
   TABLE_SIZES: 'table-sizes',
   // كل ساعة: يفحص مساحة قاعدة البيانات إن مرّت 6 ساعات على آخر فحص، وينبّه المالك قبل الامتلاء
   DB_SIZE_CHECK: 'db-size-check',
+  // كل 5 دقائق: محو بيانات دخول الزبون بعد التسليم أو الإلغاء أو الاسترجاع أو 7 أيام
+  PURGE_SENSITIVE: 'purge-sensitive-inputs',
   // مرة في اليوم: فحص أسعار المورّد، رفع سعر البيع عند الغلاء ليحفظ الربح (والمجمّد سعره يتوقف عند بلوغ التكلفة سعر البيع)
   PRICE_WATCH: 'price-watch',
   BULK_CATALOG: 'bulk-catalog',
@@ -39,6 +41,8 @@ export const JOBS = {
   INTL_AIRTIME_GATE: 'intl-airtime-gate',
   // بطاقات Reloadly كمورّد ثانٍ: ربط ما يطابق منتجات GamesDrop وتحديث حدّ الشراء، يوميًا
   RELOADLY_GIFTCARDS: 'reloadly-giftcards',
+  // كل منتجات الشحن من Bulk Epin وFazerCards: إضافة وروابط واختفاء وأسعار، ليلًا (أول تشغيل بزر المالك فقط)
+  SUPPLIER_TOPUPS: 'supplier-topups',
 } as const;
 
 /**

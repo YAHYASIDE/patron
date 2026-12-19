@@ -123,6 +123,7 @@ export class QueuesModule implements OnModuleInit {
       [JOBS.TABLE_SIZES, '0 6 * * *'],
       // نبضة كل ساعة؛ الفحص الفعلي كل 6 ساعات (انظر DbSizeService.tick)
       [JOBS.DB_SIZE_CHECK, '41 * * * *'],
+      [JOBS.PURGE_SENSITIVE, '*/5 * * * *'],
     ];
 
     for (const [name, pattern] of schedule) {

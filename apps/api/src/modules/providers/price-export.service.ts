@@ -23,6 +23,10 @@ import {
   EXPORT_PREFIX, bulkepinRow, exportFileName, gamesdropRow, headerLine, isExportFile, linkKey, PRICE_EXPORT_KEY, reloadlyGiftRows,
   reloadlyOperatorRows, rowLine, storedRow, type ExportRow, type StoredLink,
 } from './price-export';
+import { TOPUPS_LOCK_KEY } from './supplier-topups';
+
+/** قفل استيراد الشحن لم يُجدَّد منذ ساعة = ميت (كما في SupplierTopupsService). */
+const TOPUPS_LOCK_STALE_MS = 60 * 60_000;
 
 /** صفحة GamesDrop: 1000 عرض (الحدّ الذي يقبله searchCatalog)، وحدّ أمان لعدد الصفحات لكل فئة. */
 const GD_PAGE = 1000;
@@ -127,7 +131,12 @@ export class PriceExportService {
   }
 
   /** يبدأ التصدير إن لم يكن جاريًا، ويعيد الحالة. */
-  async start(actorId: string | null): Promise<{ started: boolean; status: ExportStatus | null }> {
+  async start(actorId: string | null): Promise<{ started: boolean; status: ExportStatus | null; reason?: 'supplier_topups' }> {
+    // «كل منتجات الشحن من المورّدين» يقرأ Bulk Epin وFazerCards الآن: حدّ القراءة مشترك، فلا يعمل الاثنان معًا
+    const topups = await this.prisma.systemSetting.findUnique({ where: { key: TOPUPS_LOCK_KEY } });
+    if (topups && Date.now() - topups.updatedAt.getTime() < TOPUPS_LOCK_STALE_MS) {
+      return { started: false, status: await this.status(), reason: 'supplier_topups' };
+    }
     const previous = await this.status();
     const now = new Date();
     const initial: ExportStatus = {

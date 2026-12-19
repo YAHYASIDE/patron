@@ -134,7 +134,7 @@ export type SupplierCard = {
   linkedProducts: number; sellingProducts: number; spentToday: number; failedToday: number;
 };
 
-export type StopFlag = 'priceJumpStop' | 'lockedStop' | 'airtimeGone' | 'airtimeHeld' | 'keyPaused' | 'autoFrozen';
+export type StopFlag = 'priceJumpStop' | 'lockedStop' | 'airtimeGone' | 'airtimeHeld' | 'keyPaused' | 'autoFrozen' | 'supplierGone';
 
 type Counts = Record<string, number>;
 
@@ -288,7 +288,9 @@ export const suppliers = {
     api.post<{ ok: boolean; status: string; providerRef?: string; error?: string; message?: string }>(`/admin/providers/${id}/test-order`),
   products: (q: string) =>
     api.get<{ data: ProductHit[] }>(`/admin/catalog/products?limit=8&search=${encodeURIComponent(q.trim())}`),
-  startPriceExport: () => api.post<{ started: boolean; status: PriceExportStatus | null }>('/admin/providers/price-export'),
+  startPriceExport: () =>
+    api.post<{ started: boolean; status: PriceExportStatus | null; reason?: 'supplier_topups' }>('/admin/providers/price-export'),
+  startTopups: () => api.post<{ started: boolean; running: boolean }>('/admin/providers/supplier-topups'),
   matchSuggestions: (id: string) => api.get<MatchList>(`/admin/providers/${id}/match-suggestions`),
   applyMatches: (id: string, items: Array<{ productId: string; providerSku: string }>) =>
     api.post<MatchApplyResult>(`/admin/providers/${id}/match-suggestions/apply`, { items }),
@@ -316,6 +318,33 @@ export type MatchApplyResult = {
   items: Array<{ productId: string; providerSku: string; linkId: string; providerCost: number; newCost: number }>;
   skipped: Array<{ productId: string; reason: string }>;
 };
+
+/** Contract: apps/api/src/modules/providers/supplier-topups.service.ts (TopupsSummary). */
+export type TopupsSupplierRun = { state: 'done' | 'failed' | 'skipped'; offers: number; complete: boolean; goneApplied: boolean; reason?: string };
+
+export type TopupsSummary = {
+  at: string;
+  finishedAt: string | null;
+  suppliers: Partial<Record<'bulkepin' | 'fazercards', TopupsSupplierRun>>;
+  groups: number;
+  created: number;
+  merged: number;
+  linksAdded: number;
+  existing: number;
+  deletedKept: number;
+  excluded: Record<string, number>;
+  hidden: number;
+  shown: number;
+  linksDisabled: number;
+  linksEnabled: number;
+  raised: number;
+  stopped: number;
+  jumps: number;
+  failed: number;
+  errors: string[];
+};
+
+export type TopupsStatus = { running: boolean; lastRun: TopupsSummary | null; reasons: Record<string, string> };
 
 /** Contract: apps/api/src/modules/providers/price-export.service.ts (ExportStatus). */
 export type PriceExportSupplier = {

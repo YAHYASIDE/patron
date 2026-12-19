@@ -55,6 +55,10 @@ description: >-
 - Production database is never touched by tests. Backups never go to GitHub or any public place
   (.gitignore blocks `*.patronbak`, `patron-backup-*.json`); keys never inside the backup.
 - A new table → add it to TABLES in FK order (or note why it is left out) + the integration test.
+- Left out on purpose (rebuildable, 19 Dec 2026): `supplier_offers` (SupplierOffer, the Bulk Epin + FazerCards
+  top-up snapshot written by `SupplierTopupsService` on every crawl) and the lease rows
+  `supplier.intl_airtime.lock` / `supplier.topups_import.lock` (`TRANSIENT_SETTINGS`). After a restore the next
+  «كل منتجات الشحن من المورّدين» run rebuilds the snapshot; the products and their metadata travel as usual.
 - Codes open only with the same ENCRYPTION_KEY: the owner keeps it separately.
 
 ## Restore test (separate database)

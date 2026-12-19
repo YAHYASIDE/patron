@@ -39,6 +39,7 @@ interface GameInputField {
   /** A fixed choice (e.g. the network a wallet address is on): the value must be one of these. */
   options?: Array<{ value: string }>;
   sensitive?: boolean;
+  type?: string;
 }
 
 /**
@@ -360,6 +361,7 @@ export class QuotesService {
   private validateInputs(schema: GameInputField[] | null, provided?: Array<{ key: string; value: string }>) {
     if (!schema?.length) return [];
     const byKey = new Map((provided ?? []).map((i) => [i.key, i.value]));
+    const loginSchema = schema.some((f) => f.type === 'password' || f.type === 'consent');
 
     return schema.map((field) => {
       const value = byKey.get(field.key);
@@ -378,12 +380,15 @@ export class QuotesService {
           message: `Choose one of the options for ${field.labelEn}`, error: 'INPUT_INVALID', field: field.key, fieldLabelAr: field.labelAr,
         });
       }
+      // كلمة سر، أو بريد حساب في شحن يطلب بيانات الدخول: يُشفّر دائمًا ولو نسي المخطط علامة sensitive. بريد اشتراك
+      // يسلّمه المالك يدويًا (حزمة المنتجات) يبقى ظاهرًا له
+      const sensitive = !!field.sensitive || field.type === 'password' || (field.type === 'email' && loginSchema);
       return {
         fieldKey: field.key,
         fieldLabel: field.labelEn,
         // Sensitive values are encrypted at rest even before the order exists.
-        value: field.sensitive ? this.crypto.encrypt(value ?? '') : (value ?? ''),
-        isSensitive: !!field.sensitive,
+        value: sensitive ? this.crypto.encrypt(value ?? '') : (value ?? ''),
+        isSensitive: sensitive,
       };
     });
   }

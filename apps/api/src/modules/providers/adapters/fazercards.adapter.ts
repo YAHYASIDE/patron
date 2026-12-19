@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { BaseHttpAdapter, ProviderHttpError } from './base-http.adapter';
+import { aliasValue, rawFreeRange, rawManual, topupField } from './topup-fields';
 import {
   CatalogOffer, DeliveredResult, FulfilOutcome, FulfilRequest, ProviderAdapter, ProviderAdapterCatalog,
   ProviderCredentials, SupplierQuote, UNCONFIRMED_REF_PREFIX,
@@ -39,10 +40,6 @@ export function parseFazerSku(sku: string): { kind: FazerKind; category: string;
   }
 }
 
-/** مفاتيح حقول الزبون عندنا التي تحمل معرّف اللاعب أو الخادم (أول قيمة موجودة تُستعمل). */
-const USER_ID_KEYS = ['player_id', 'user_id', 'uid', 'game_user_id', 'gameUserId', 'id', 'bigo_id', 'username'];
-const SERVER_KEYS = ['server', 'zone_id', 'server_id', 'gameServerId'];
-
 /** عرض واحد في فئة، بصيغة واحدة للأنواع الثلاثة. */
 export interface FazerOffer {
   id: string;
@@ -52,6 +49,10 @@ export interface FazerOffer {
   stock?: number;
   min?: number;
   max?: number;
+  /** يُسلَّم يدويًا عند المورّد (من الرد الخام، إن قاله). */
+  manual?: boolean;
+  /** مبلغ يختاره المشتري لا قيمة ثابتة. */
+  freeRange?: boolean;
 }
 
 export interface FazerCategory {
@@ -66,6 +67,9 @@ export interface FazerField {
   key: string;
   label?: string;
   type?: string;
+  /** المورّد لا يذكره غالبًا: كل حقل يُرسل (fieldValues). */
+  required?: boolean;
+  options?: Array<{ value: string; label?: string }>;
 }
 
 export interface FazerOffers {
@@ -151,7 +155,15 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
       const fields = Array.isArray(r?.fields)
         ? (r.fields as Array<Record<string, unknown>>)
           .filter((f) => typeof f?.key === 'string' && f.key)
-          .map((f) => ({ key: String(f.key), label: str(f.label), type: str(f.type) }))
+          .map((f) => {
+            // الخيارات والإلزام إن أعطاها المورّد (قائمة الخوادم مثلًا)، لاستيراد الشحن
+            const extra = topupField(f, true);
+            return {
+              key: String(f.key), label: str(f.label), type: str(f.type),
+              ...(typeof f.required === 'boolean' && { required: f.required }),
+              ...(extra?.options && { options: extra.options }),
+            };
+          })
         : [];
       return { name: str(r?.name), offers: offersOf(r?.offers, 'offer_id'), fields };
     }
@@ -495,6 +507,8 @@ function offersOf(list: unknown, idKey: string): FazerOffer[] {
       ...(stock !== undefined && { stock }),
       ...(min !== undefined && { min }),
       ...(max !== undefined && { max }),
+      ...(rawManual(o) && { manual: true }),
+      ...(rawFreeRange(o) && { freeRange: true }),
     });
   }
   return out;
@@ -544,25 +558,18 @@ function priceCheck(price: number, req: FulfilRequest): FulfilOutcome | null {
   return null;
 }
 
-/** حقول الزبون كما يطلبها المورّد: المفتاح نفسه إن وُجد عندنا، وإلا معرّف اللاعب أو الخادم بأسمائنا المعتادة. */
+/**
+ * حقول الزبون كما يطلبها المورّد: المفتاح نفسه، ثم مرادفه الحقيقي فقط (aliasValue: لا يُملأ role_id برقم
+ * اللاعب). حقل قال المورّد إنه اختياري (required: false) يُترك إن لم يملأه الزبون.
+ */
 function fieldValues(fields: FazerField[], inputs: Record<string, string>): { values: Record<string, string> } | { missing: string } {
   const values: Record<string, string> = {};
   for (const f of fields) {
-    let v: string | undefined = inputs[f.key]?.trim();
-    if (!v && /server|zone/i.test(f.key)) v = pick(inputs, SERVER_KEYS);
-    else if (!v && /(player|user|uid|login|account|^id$|_id$)/i.test(f.key)) v = pick(inputs, USER_ID_KEYS);
-    if (!v) return { missing: f.key };
-    values[f.key] = v;
+    const v = aliasValue(f.key, inputs);
+    if (v) values[f.key] = v;
+    else if (f.required !== false) return { missing: f.key };
   }
   return { values };
-}
-
-function pick(inputs: Record<string, string>, keys: string[]) {
-  for (const k of keys) {
-    const v = inputs[k]?.trim();
-    if (v) return v;
-  }
-  return undefined;
 }
 
 function listOf(v: unknown): unknown[] {

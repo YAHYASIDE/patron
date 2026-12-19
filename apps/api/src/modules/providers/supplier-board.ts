@@ -19,7 +19,7 @@ export const CALL_COST_SQL = Prisma.sql`(
 // ─── أسباب توقف المنتج ───
 
 /** علامات metadata التي توقف منتجًا بلا يد المالك، بترتيب الأهمية عند العرض. */
-export const STOP_FLAGS = ['priceJumpStop', 'lockedStop', 'airtimeGone', 'airtimeHeld', 'keyPaused', 'autoFrozen'] as const;
+export const STOP_FLAGS = ['priceJumpStop', 'lockedStop', 'airtimeGone', 'airtimeHeld', 'keyPaused', 'autoFrozen', 'supplierGone'] as const;
 export type StopFlag = (typeof STOP_FLAGS)[number];
 
 /** سبب توقف منتج من علاماته، أو null إن لم توقفه علامة (أخفاه المالك بنفسه أو هو يعمل). */

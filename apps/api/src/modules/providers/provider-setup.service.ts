@@ -625,6 +625,13 @@ export class ProviderSetupService {
       const provider = await this.prisma.provider.findUnique({ where: { id: row.providerId }, select: { code: true } });
       if (provider?.code === 'reloadly') await rememberUnlinked(this.prisma, row.productId);
     }
+    // ربط حذفه المالك لا يعيده «كل منتجات الشحن من المورّدين» (ولا يُنشئ بديلًا عنه): يُحفظ في المنتج
+    const unlinked = JSON.stringify({ at: new Date().toISOString(), sku: row.providerSku });
+    await this.prisma.$executeRaw`
+      UPDATE products SET metadata = COALESCE(metadata, '{}'::jsonb)
+        || jsonb_build_object('supplierUnlinked', COALESCE(metadata->'supplierUnlinked', '{}'::jsonb) || jsonb_build_object(${row.providerId}::text, ${unlinked}::jsonb)),
+        "updatedAt" = now()
+      WHERE id = ${row.productId}::uuid`;
     await this.prisma.productProvider.delete({ where: { id: linkId } });
     await this.audit(actorId, 'providers.unlink_product', linkId);
     return { ok: true };
@@ -642,6 +649,10 @@ export class ProviderSetupService {
     }
     await this.prisma.$transaction(async (tx) => {
       await tx.productProvider.update({ where: { id: linkId }, data: { isActive: enabled } });
+      // قرار المالك بيده يحسم الرابط: علامة «أوقفه الاستيراد لاختفاء عرضه» تزول، فلا يعيده الاستيراد ولا يوقفه بها
+      await tx.$executeRaw`
+        UPDATE products SET metadata = metadata #- ARRAY['supplierLinkGone'::text, ${row.providerId}::text], "updatedAt" = now()
+        WHERE id = ${row.productId}::uuid AND metadata ? 'supplierLinkGone'`;
       // المالك راجع السعر وأعاد التفعيل: تزول علامة «خُصم أكثر من الحد» لهذا المورّد، ويعود المنتج ظاهرًا
       // إن كانت هذه العلامة وحدها سبب إخفائه
       let reshow = false;

@@ -8,6 +8,7 @@ import { Chip, Empty, Skeleton } from '@/components/IntelBits';
 import { money, SUPPLIER_ABOUT, type SupplierCard } from '@/lib/suppliers';
 import { ConnectCard, PriceWatch, ReloadlyConnect } from '@/components/suppliers/SupplierTools';
 import { PriceExport } from '@/components/suppliers/PriceExport';
+import { SupplierTopups } from '@/components/suppliers/SupplierTopups';
 import { BulkEpinConnect } from '@/components/suppliers/BulkEpinTools';
 import { FazerCardsConnect } from '@/components/suppliers/FazerCards';
 
@@ -48,6 +49,8 @@ export default function SuppliersPage() {
       {data && !has('reloadly') && <ReloadlyConnect onDone={() => reload()} />}
       {data && !has('bulkepin') && <BulkEpinConnect onDone={() => reload()} />}
       {data && !has('fazercards') && <FazerCardsConnect onDone={() => reload()} />}
+
+      <SupplierTopups />
 
       <PriceExport />
 

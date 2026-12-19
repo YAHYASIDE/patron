@@ -1,5 +1,5 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
 
 import { QuotesService } from '../../orders/quotes.service';
@@ -11,6 +11,7 @@ import { IdempotencyService } from '../../../common/idempotency/idempotency.serv
 import { RetentionService } from '../../maintenance/retention.service';
 import { RollupService } from '../../maintenance/rollup.service';
 import { DbSizeService } from '../../maintenance/db-size.service';
+import { SensitiveInputsService } from '../../providers/sensitive-inputs.service';
 import { JOBS, QUEUES } from '../queue.constants';
 
 /**
@@ -35,6 +36,7 @@ export class MaintenanceProcessor extends WorkerHost {
     private readonly rollup: RollupService,
     private readonly retention: RetentionService,
     private readonly dbSize: DbSizeService,
+    @Optional() private readonly sensitive?: SensitiveInputsService,
   ) {
     super();
   }
@@ -93,6 +95,10 @@ export class MaintenanceProcessor extends WorkerHost {
       // يلحق ما فات بعد نوم الخادم: لا يفحص إلا إن مرّت 6 ساعات على آخر فحص
       case JOBS.DB_SIZE_CHECK:
         return this.dbSize.tick();
+
+      // بيانات دخول الزبون لا تبقى بعد حاجتها
+      case JOBS.PURGE_SENSITIVE:
+        return this.sensitive ? this.sensitive.purge() : { skipped: 'unavailable' };
 
       // انتقلتا إلى طابور supplier-catalog؛ نسخة بقيت هنا من الجدولة القديمة لا تُشغَّل مرتين
       case JOBS.PRICE_WATCH:
