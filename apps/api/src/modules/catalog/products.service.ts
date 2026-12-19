@@ -422,7 +422,7 @@ export class ProductsService {
 /** علامات تضعها الأنظمة وحدها (التجميد وإيقافاته): تعديل المنتج العادي لا يمحوها. */
 const INTERNAL_METADATA_KEYS = [
   'priceLocked', 'lockedStop', 'autoFrozen', 'keyPaused', 'keyPruned', 'priceJumpStop', 'airtimeHeld', 'airtimeStopped', 'airtimeGone',
-  OWNER_HIDDEN, 'trialOnly', 'giftGone', 'supplierCapStop', 'supplierGone', 'supplierLinkGone', 'supplierTopup',
+  OWNER_HIDDEN, 'trialOnly', 'giftGone', 'supplierCapStop', 'supplierGone', 'supplierLinkGone', 'supplierTopup', 'supplierUnlinked',
 ] as const;
 /**
  * علامات «أوقفه نظام آليًا وسيعيده»: إن أظهر المالك المنتج أو أخفاه بيده تُمحى، فلا يعكس الفحص قراره لاحقًا.

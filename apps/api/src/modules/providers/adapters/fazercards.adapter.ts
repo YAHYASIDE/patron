@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { BaseHttpAdapter, ProviderHttpError } from './base-http.adapter';
-import { rawFreeRange, rawManual, topupField } from './topup-fields';
+import { aliasValue, rawFreeRange, rawManual, topupField } from './topup-fields';
 import {
   CatalogOffer, DeliveredResult, FulfilOutcome, FulfilRequest, ProviderAdapter, ProviderAdapterCatalog,
   ProviderCredentials, SupplierQuote, UNCONFIRMED_REF_PREFIX,
@@ -39,10 +39,6 @@ export function parseFazerSku(sku: string): { kind: FazerKind; category: string;
     return null;
   }
 }
-
-/** مفاتيح حقول الزبون عندنا التي تحمل معرّف اللاعب أو الخادم (أول قيمة موجودة تُستعمل). */
-const USER_ID_KEYS = ['player_id', 'user_id', 'uid', 'game_user_id', 'gameUserId', 'id', 'bigo_id', 'username'];
-const SERVER_KEYS = ['server', 'zone_id', 'server_id', 'gameServerId'];
 
 /** عرض واحد في فئة، بصيغة واحدة للأنواع الثلاثة. */
 export interface FazerOffer {
@@ -562,25 +558,18 @@ function priceCheck(price: number, req: FulfilRequest): FulfilOutcome | null {
   return null;
 }
 
-/** حقول الزبون كما يطلبها المورّد: المفتاح نفسه إن وُجد عندنا، وإلا معرّف اللاعب أو الخادم بأسمائنا المعتادة. */
+/**
+ * حقول الزبون كما يطلبها المورّد: المفتاح نفسه، ثم مرادفه الحقيقي فقط (aliasValue: لا يُملأ role_id برقم
+ * اللاعب). حقل قال المورّد إنه اختياري (required: false) يُترك إن لم يملأه الزبون.
+ */
 function fieldValues(fields: FazerField[], inputs: Record<string, string>): { values: Record<string, string> } | { missing: string } {
   const values: Record<string, string> = {};
   for (const f of fields) {
-    let v: string | undefined = inputs[f.key]?.trim();
-    if (!v && /server|zone/i.test(f.key)) v = pick(inputs, SERVER_KEYS);
-    else if (!v && /(player|user|uid|login|account|^id$|_id$)/i.test(f.key)) v = pick(inputs, USER_ID_KEYS);
-    if (!v) return { missing: f.key };
-    values[f.key] = v;
+    const v = aliasValue(f.key, inputs);
+    if (v) values[f.key] = v;
+    else if (f.required !== false) return { missing: f.key };
   }
   return { values };
-}
-
-function pick(inputs: Record<string, string>, keys: string[]) {
-  for (const k of keys) {
-    const v = inputs[k]?.trim();
-    if (v) return v;
-  }
-  return undefined;
 }
 
 function listOf(v: unknown): unknown[] {

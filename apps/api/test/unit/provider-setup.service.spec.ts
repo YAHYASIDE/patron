@@ -270,11 +270,23 @@ describe('ProviderSetupService', () => {
   it('re-enabling auto delivery clears the «charged above the cap» stop for that supplier only', async () => {
     prisma.productProvider.findUnique.mockResolvedValue({ id: 'link-1', productId: 'p1', providerId: 'prov-1', provider: { isActive: true } });
     await service.setAuto('link-1', true, 'owner');
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-    expect(prisma.$executeRaw.mock.calls[0].slice(1)).toEqual(['supplierCapStop', 'prov-1', 'p1', 'supplierCapStop']);
+    // الأول: علامة «اختفى» التي وضعها الاستيراد تزول بقرار المالك؛ الثاني: علامة تجاوز الحد
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(prisma.$executeRaw.mock.calls[0].slice(1)).toEqual(['prov-1', 'p1']);
+    expect(prisma.$executeRaw.mock.calls[1].slice(1)).toEqual(['supplierCapStop', 'prov-1', 'p1', 'supplierCapStop']);
     prisma.$executeRaw.mockClear();
     await service.setAuto('link-1', false, 'owner');
-    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.$executeRaw.mock.calls[0][0].join('?')).toContain('supplierLinkGone');
+  });
+
+  it('unlinking remembers the supplier on the product so the top-ups import never relinks it', async () => {
+    prisma.productProvider.findUnique.mockResolvedValue({ id: 'link-1', productId: 'p1', providerId: 'prov-be', providerSku: 'topups:c:o', provider: { isActive: true } });
+    prisma.productProvider.delete = jest.fn().mockResolvedValue({});
+    await service.unlink('link-1', 'owner');
+    const call = prisma.$executeRaw.mock.calls.find((c: unknown[]) => (c[0] as string[]).join('?').includes('supplierUnlinked'));
+    expect(call).toBeDefined();
+    expect(call.slice(1)).toEqual(['prov-be', expect.stringContaining('topups:c:o'), 'p1']);
   });
 
   it('re-enabling shows the product again only when this stop alone hid it', async () => {

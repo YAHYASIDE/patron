@@ -1,9 +1,12 @@
 import {
-  excludeReason, fieldsProblem, gameSlugFor, gameSpec, goneAllowed, goneDecisions, groupKeyOf, inputSchemaOf, linkCap, mruPrice, planGroup,
-  schemaSignature, topupNames, topupSell, topupSku, GONE_FLAG, LINK_GONE_KEY,
-  type CrawledTopup, type GoneProduct, type MergeCandidate, type PlanContext, type SnapshotOffer,
+  CONSENT_FIELD, excludeReason, fieldsProblem, followPlan, gameSlugFor, gameSpec, goneAllowed, goneDecisions, groupKeyOf, inputSchemaOf, linkCap,
+  mruPrice, planGroup, schemaFields, schemaSignature, splitGroup, topupNames, topupSell, topupSku, GONE_FLAG, LINK_GONE_KEY,
+  type CrawledTopup, type FollowInput, type GoneProduct, type MergeCandidate, type PlanContext, type ReadOffer, type SnapshotOffer,
 } from '../../src/modules/providers/supplier-topups';
-import { fieldOptions, rawFreeRange, rawManual, topupField } from '../../src/modules/providers/adapters/topup-fields';
+import {
+  aliasValue, CONSENT_KEY, fieldOptions, fieldsFit, rawFreeRange, rawManual, topupField,
+} from '../../src/modules/providers/adapters/topup-fields';
+import { bulkEpinFieldsCovered } from '../../src/modules/providers/adapters/bulkepin.adapter';
 import { nameTokens } from '../../src/modules/providers/supplier-match';
 
 const BE = 'prov-be';
@@ -31,35 +34,30 @@ const offer = (supplier: 'bulkepin' | 'fazercards', o: Partial<SnapshotOffer> = 
 };
 
 const context = (o: Partial<PlanContext> = {}): PlanContext => ({
-  linked: new Map(), deleted: new Set(), bfSkus: new Map(), productProviders: new Map(), candidates: new Map(), claimed: new Set(), ...o,
+  linked: new Map(), deleted: new Set(), bfSkus: new Map(), productProviders: new Map(), productSchemas: new Map(), unlinked: new Map(),
+  candidates: new Map(), claimed: new Set(), ...o,
 });
+const PLAYER_SCHEMA = [{ key: 'player_id', required: true }];
 
 describe('supplier top-ups: exclusions', () => {
   it('accepts a plain direct top-up with a player id', () => {
     expect(excludeReason(crawled())).toBeNull();
   });
 
-  it('refuses offers asking for an email or a password, even optional ones', () => {
-    expect(excludeReason(crawled({ fields: [{ key: 'email', required: true }, { key: 'password', required: true }] }))).toBe('credentials');
-    expect(excludeReason(crawled({ fields: [{ key: 'player_id', required: true }, { key: 'pass', label: 'Password', required: false }] }))).toBe('credentials');
+  it('accepts login top-ups (email + password): the customer decides (owner, 19 Dec 2026)', () => {
+    expect(excludeReason(crawled({ fields: [{ key: 'email', required: true }, { key: 'password', required: true }] }))).toBeNull();
   });
 
-  it('refuses recipient fields we do not fill, but accepts Bulk Epin aliases', () => {
-    expect(excludeReason(crawled({ fields: [{ key: 'tiktok_user_id', required: true }] }))).toBe('unsupported_field');
-    expect(excludeReason(crawled({ fields: [{ key: 'user_id', required: true }, { key: 'character_name', required: true }] }))).toBe('unsupported_field');
-    expect(excludeReason(crawled({ fields: [{ key: 'bigo_id', required: true }] }))).toBeNull();
-    expect(excludeReason(crawled({ fields: [{ key: 'riot_id', required: true }] }))).toBeNull();
-    // اختياري لا نملؤه: لا يُطلب من الزبون ولا يمنع
-    expect(excludeReason(crawled({ fields: [{ key: 'player_id', required: true }, { key: 'nickname', required: false }] }))).toBeNull();
-  });
-
-  it('refuses a server to choose with no option list, and accepts it with options or as a typed zone id', () => {
-    expect(excludeReason(crawled({ fields: [{ key: 'player_id', required: true }, { key: 'server', required: true }] }))).toBe('server_no_options');
-    expect(excludeReason(crawled({ fields: [{ key: 'player_id', required: true }, { key: 'server_id', type: 'select', required: true }] }))).toBe('server_no_options');
-    expect(excludeReason(crawled({
-      fields: [{ key: 'player_id', required: true }, { key: 'server', required: true, options: [{ value: 'asia' }, { value: 'europe' }] }],
-    }))).toBeNull();
-    expect(excludeReason(crawled({ fields: [{ key: 'player_id', required: true }, { key: 'zone_id', required: true }] }))).toBeNull();
+  it('accepts any field the supplier declares, and refuses only what cannot be shown', () => {
+    expect(excludeReason(crawled({ fields: [{ key: 'tiktok_user_id', required: true }] }))).toBeNull();
+    expect(excludeReason(crawled({ fields: [{ key: 'user_id', required: true }, { key: 'character_name', required: true }] }))).toBeNull();
+    expect(excludeReason(crawled({ fields: [{ key: 'player_id', required: true }, { key: 'server', required: true }] }))).toBeNull();
+    expect(excludeReason(crawled({ fields: [{ key: 'player_id', required: true }, { key: 'server_id', type: 'select', required: true }] })))
+      .toBe('unrepresentable_field');
+    expect(excludeReason(crawled({ fields: [{ key: 'bad key!', required: true }] }))).toBe('unrepresentable_field');
+    expect(excludeReason(crawled({ fields: [{ key: CONSENT_KEY, required: true }] }))).toBe('unrepresentable_field');
+    // اختياري غير مفهوم لا يمنع
+    expect(excludeReason(crawled({ fields: [{ key: 'player_id', required: true }, { key: 'x y', type: 'select', required: false }] }))).toBeNull();
   });
 
   it('refuses manual delivery and free-range amounts', () => {
@@ -81,8 +79,9 @@ describe('supplier top-ups: exclusions', () => {
     expect(excludeReason(crawled({ price: null }))).toBe('out_of_stock');
     expect(excludeReason(crawled({ price: 0.1 }))).toBe('too_cheap');
     expect(excludeReason(crawled({ price: 0.11 }))).toBeNull();
-    expect(excludeReason(crawled({ price: 200 }))).toBeNull();
-    expect(excludeReason(crawled({ price: 200.01 }))).toBe('too_dear');
+    // لا سقف أعلى (قرار المالك): حواجز الشراء تبقى
+    expect(excludeReason(crawled({ price: 200.01 }))).toBeNull();
+    expect(excludeReason(crawled({ price: 950 }))).toBeNull();
   });
 
   it('fieldsProblem passes when nothing is required', () => {
@@ -138,22 +137,41 @@ describe('supplier top-ups: game inputs', () => {
     expect(new RegExp(riot.regex!).test('PlayerOne')).toBe(false);
   });
 
-  it('signs field sets by role: account ids are one role, the server keeps its options', () => {
-    expect(schemaSignature(inputSchemaOf([{ key: 'user_id', required: true }]))).toBe(schemaSignature([{ key: 'player_id', required: true }]));
-    expect(schemaSignature([{ key: 'player_id' }, { key: 'zone_id' }])).toBe('account,server');
-    expect(schemaSignature([{ key: 'player_id' }, { key: 'server', options: [{ value: 'b' }, { value: 'a' }] }])).toBe('account,server[a|b]');
-    expect(schemaSignature([{ key: 'role_id' }])).not.toBe(schemaSignature([{ key: 'player_id' }]));
+  it('signs field sets by exact keys and options (no role merging)', () => {
+    expect(schemaSignature(inputSchemaOf([{ key: 'user_id', required: true }]))).toBe('user_id');
+    expect(schemaSignature([{ key: 'player_id' }, { key: 'zone_id' }])).toBe('player_id,zone_id');
+    expect(schemaSignature([{ key: 'player_id' }, { key: 'server', options: [{ value: 'b' }, { value: 'a' }] }])).toBe('player_id,server[a|b]');
+    expect(schemaSignature([{ key: 'username' }])).not.toBe(schemaSignature([{ key: 'player_id' }]));
+  });
+
+  it('builds any supplier field generically: Arabic label when known, the supplier label otherwise', () => {
+    const [tiktok, custom] = inputSchemaOf([
+      { key: 'tiktok_user_id', required: true }, { key: 'lord_name', label: 'Lord name', required: true },
+    ]);
+    expect(tiktok).toMatchObject({ key: 'tiktok_user_id', labelAr: 'معرّف تيك توك', type: 'text', sensitive: false });
+    expect(custom).toMatchObject({ key: 'lord_name', labelAr: 'Lord name', labelEn: 'Lord name', type: 'text' });
+    expect(new RegExp(custom.regex!).test('King Arthur')).toBe(true);
+  });
+
+  it('login fields are sensitive (password input, encrypted) and add a mandatory consent with the warning', () => {
+    const schema = inputSchemaOf([{ key: 'email', required: true }, { key: 'password', required: true }, { key: 'server', required: true, options: [{ value: 'eu' }] }]);
+    expect(schema.find((f) => f.key === 'email')).toMatchObject({ type: 'email', sensitive: true });
+    expect(schema.find((f) => f.key === 'password')).toMatchObject({ type: 'password', sensitive: true });
+    expect(schema[schema.length - 1]).toEqual(CONSENT_FIELD);
+    expect(CONSENT_FIELD).toMatchObject({ required: true, options: [{ value: 'yes' }] });
+    expect(CONSENT_FIELD.helpAr).toBe('هذا الشحن يتطلب بيانات دخول حسابك. ننصح بتغيير كلمة المرور بعد استلام الشحن.');
+    expect(inputSchemaOf([{ key: 'player_id', required: true }]).some((f) => f.key === CONSENT_KEY)).toBe(false);
   });
 
   it('reuses a brand game only with the same fields, else splits into a suffixed game', () => {
     const spec = gameSpec('pubg_mobile', 'PUBG Mobile (Global)');
     expect(spec).toMatchObject({ baseSlug: 'sup-pubg-mobile', nameAr: 'ببجي موبايل', artSlug: 'sup-pubg-mobile' });
-    expect(gameSlugFor(spec, 'account', new Map())).toBe('sup-pubg-mobile');
-    expect(gameSlugFor(spec, 'account', new Map([['sup-pubg-mobile', 'account']]))).toBe('sup-pubg-mobile');
-    const other = gameSlugFor(spec, 'account,server', new Map([['sup-pubg-mobile', 'account']]));
+    expect(gameSlugFor(spec, 'player_id', new Map())).toBe('sup-pubg-mobile');
+    expect(gameSlugFor(spec, 'player_id', new Map([['sup-pubg-mobile', 'player_id']]))).toBe('sup-pubg-mobile');
+    const other = gameSlugFor(spec, 'user_id', new Map([['sup-pubg-mobile', 'player_id']]));
     expect(other).toMatch(/^sup-pubg-mobile-[0-9a-f]{6}$/);
     // لعبة محذوفة لا تُستعمل
-    expect(gameSlugFor(spec, 'account', new Map([['sup-pubg-mobile', null]]))).toMatch(/^sup-pubg-mobile-/);
+    expect(gameSlugFor(spec, 'player_id', new Map([['sup-pubg-mobile', null]]))).toMatch(/^sup-pubg-mobile-/);
   });
 
   it('gives a brand regional category its own bf- game with the region in Arabic, and unknown brands a bf- game', () => {
@@ -223,8 +241,8 @@ describe('supplier top-ups: grouping and plans', () => {
   });
 
   it('adds nothing for a group with no valid offer, and reports why', () => {
-    const plan = planGroup([offer('bulkepin', { excludeReason: 'credentials' }), offer('fazercards', { excludeReason: 'credentials' })], context(), SUPPLIERS);
-    expect(plan).toEqual({ kind: 'excluded', reasons: ['credentials'] });
+    const plan = planGroup([offer('bulkepin', { excludeReason: 'manual' }), offer('fazercards', { excludeReason: 'manual' })], context(), SUPPLIERS);
+    expect(plan).toEqual({ kind: 'excluded', reasons: ['manual'] });
   });
 
   it('a second run creates nothing: the sku and links already exist', () => {
@@ -242,9 +260,42 @@ describe('supplier top-ups: grouping and plans', () => {
       bfSkus: new Map([[topupSku('pubg_mobile', '60_uc'), { id: 'p1', deleted: false }]]),
       linked: new Map([[`${BE}|topups:pubg_mobile:60_uc`, 'p1']]),
       productProviders: new Map([['p1', new Set([BE])]]),
+      productSchemas: new Map([['p1', PLAYER_SCHEMA]]),
     });
     expect(planGroup([offer('bulkepin'), offer('fazercards')], ctx, SUPPLIERS))
       .toEqual({ kind: 'existing', productId: 'p1', addLinks: [{ providerId: FZ, providerSku: 'tu:pubg_mobile:60_uc', cost: 0.8995 }] });
+  });
+
+  it('never adds a link whose fields the product cannot fill exactly (role_id is not a player id)', () => {
+    const ctx = context({
+      bfSkus: new Map([[topupSku('pubg_mobile', '60_uc'), { id: 'p1', deleted: false }]]),
+      linked: new Map([[`${BE}|topups:pubg_mobile:60_uc`, 'p1']]),
+      productProviders: new Map([['p1', new Set([BE])]]),
+      productSchemas: new Map([['p1', PLAYER_SCHEMA]]),
+    });
+    const plan = planGroup([offer('bulkepin'), offer('fazercards', { fields: [{ key: 'role_id', required: true }] })], ctx, SUPPLIERS);
+    expect(plan).toEqual({ kind: 'existing', productId: 'p1', addLinks: [] });
+  });
+
+  it('never relinks a supplier the owner unlinked', () => {
+    const ctx = context({
+      bfSkus: new Map([[topupSku('pubg_mobile', '60_uc'), { id: 'p1', deleted: false }]]),
+      linked: new Map([[`${BE}|topups:pubg_mobile:60_uc`, 'p1']]),
+      productProviders: new Map([['p1', new Set([BE])]]),
+      productSchemas: new Map([['p1', PLAYER_SCHEMA]]),
+      unlinked: new Map([['p1', new Set([FZ])]]),
+    });
+    expect(planGroup([offer('bulkepin'), offer('fazercards')], ctx, SUPPLIERS)).toEqual({ kind: 'existing', productId: 'p1', addLinks: [] });
+  });
+
+  it('links both suppliers only when server options match exactly', () => {
+    const be = offer('bulkepin', { fields: [{ key: 'player_id', required: true }, { key: 'server', required: true, options: [{ value: '1' }, { value: '2' }] }] });
+    const fzOther = offer('fazercards', { fields: [{ key: 'player_id', required: true }, { key: 'server', required: true, options: [{ value: 'Asia' }, { value: 'Europe' }] }] });
+    const p1 = planGroup([be, fzOther], context(), SUPPLIERS);
+    expect(p1.kind === 'create' && p1.links.map((l) => l.providerId)).toEqual([FZ]);
+    const fzSame = offer('fazercards', { fields: [{ key: 'player_id', required: true }, { key: 'server', required: true, options: [{ value: '2' }, { value: '1' }] }] });
+    const p2 = planGroup([be, fzSame], context(), SUPPLIERS);
+    expect(p2.kind === 'create' && p2.links.map((l) => l.providerId)).toEqual([FZ, BE]);
   });
 
   it('never recreates a product the owner deleted', () => {
@@ -254,21 +305,39 @@ describe('supplier top-ups: grouping and plans', () => {
     expect(planGroup([offer('bulkepin'), offer('fazercards')], linkedToDeleted, SUPPLIERS)).toEqual({ kind: 'deleted', productId: 'gd1' });
   });
 
-  it('skips the dearer supplier whose fields the chosen game cannot fill', () => {
+  it('skips the dearer supplier whose fields the chosen game (from the cheapest offer) cannot fill', () => {
     const plan = planGroup([
-      offer('bulkepin', { price: 0.95 }),
-      offer('fazercards', { fields: [{ key: 'role_id', required: true }] }),
+      offer('bulkepin', { price: 0.95, fields: [{ key: 'role_id', required: true }] }),
+      offer('fazercards'),
     ], context(), SUPPLIERS);
-    expect(plan.kind === 'create' && plan.links.map((l) => l.providerId)).toEqual([BE]);
-    expect(plan.kind === 'create' && plan.cost).toBe(0.95);
+    expect(plan.kind === 'create' && plan.links.map((l) => l.providerId)).toEqual([FZ]);
+    expect(plan.kind === 'create' && plan.fields).toEqual([{ key: 'player_id', required: true }]);
+  });
+
+  it('accepts true synonyms only (user_id ⇔ player_id, server_id ⇔ zone_id)', () => {
+    const plan = planGroup([offer('bulkepin', { price: 0.95 }), offer('fazercards', { fields: [{ key: 'user_id', required: true }] })], context(), SUPPLIERS);
+    expect(plan.kind === 'create' && plan.links.map((l) => l.providerId)).toEqual([FZ, BE]);
+  });
+
+  it('keeps same-id offers apart when names or prices disagree (pre-merge guard)', () => {
+    expect(splitGroup([offer('bulkepin'), offer('fazercards')])).toHaveLength(1);
+    const renamed = splitGroup([offer('bulkepin'), offer('fazercards', { name: '600 UC' })]);
+    expect(renamed).toHaveLength(2);
+    expect(renamed[1][0].variant).toBe('fazercards');
+    expect(splitGroup([offer('bulkepin', { price: 1 }), offer('fazercards', { price: 1.3 })])).toHaveLength(2);
+    expect(splitGroup([offer('bulkepin', { price: 1 }), offer('fazercards', { price: 1.2 })])).toHaveLength(1);
+    const plan = planGroup(renamed[1], context(), SUPPLIERS);
+    expect(plan.kind === 'create' && plan.sku).toBe(topupSku('pubg_mobile', '60_uc', 'fazercards'));
+    expect(plan.kind === 'create' && plan.sku).not.toBe(topupSku('pubg_mobile', '60_uc'));
   });
 });
 
 describe('supplier top-ups: merging into a GamesDrop product', () => {
   const candidate = (o: Partial<MergeCandidate> = {}): MergeCandidate => ({
-    id: 'gd-60', tokens: nameTokens('PUBG Mobile 60 UC', [], 'ours'), inputKeys: ['player_id'], providers: new Set(['prov-gd']), ...o,
+    id: 'gd-60', tokens: nameTokens('PUBG Mobile 60 UC', [], 'ours'), schema: PLAYER_SCHEMA, providers: new Set(['prov-gd']), ...o,
   });
-  const withCandidates = (...cs: MergeCandidate[]) => context({ candidates: new Map([['60', cs]]) });
+  const withCandidates = (...cs: MergeCandidate[]) =>
+    context({ candidates: new Map([['60', cs]]), productSchemas: new Map(cs.map((c) => [c.id, c.schema])) });
 
   it('adds both links to the matching product without a new product or price', () => {
     const plan = planGroup([offer('bulkepin'), offer('fazercards')], withCandidates(candidate()), SUPPLIERS);
@@ -285,6 +354,19 @@ describe('supplier top-ups: merging into a GamesDrop product', () => {
     expect(planGroup(needsServer, withCandidates(candidate()), SUPPLIERS).kind).toBe('create');
     const lite = candidate({ tokens: nameTokens('PUBG Mobile Lite 60 UC', [], 'ours') });
     expect(planGroup([offer('bulkepin')], withCandidates(lite), SUPPLIERS).kind).toBe('create');
+  });
+
+  it('does not merge a username offer into a player-id product, nor with different server options', () => {
+    expect(planGroup([offer('bulkepin', { fields: [{ key: 'username', required: true }] })], withCandidates(candidate()), SUPPLIERS).kind).toBe('create');
+    const gdServer = candidate({ schema: [{ key: 'player_id', required: true }, { key: 'server', required: true, options: [{ value: 'Asia' }] }] });
+    const be = offer('bulkepin', { fields: [{ key: 'player_id', required: true }, { key: 'server', required: true, options: [{ value: '1' }] }] });
+    expect(planGroup([be], withCandidates(gdServer), SUPPLIERS).kind).toBe('create');
+  });
+
+  it('a product the owner unlinked from a supplier gets no new link and no duplicate product', () => {
+    const ctx = withCandidates(candidate());
+    (ctx.unlinked as Map<string, Set<string>>).set('gd-60', new Set([BE, FZ]));
+    expect(planGroup([offer('bulkepin'), offer('fazercards')], ctx, SUPPLIERS)).toEqual({ kind: 'existing', productId: 'gd-60', addLinks: [] });
   });
 
   it('does not merge into a product already linked to one of the new suppliers, or claimed in this run', () => {
@@ -315,7 +397,7 @@ describe('supplier top-ups: gone and back', () => {
 
   it('an incomplete crawl hides nothing (links stay unknown)', () => {
     const d = goneDecisions([product({ links: product().links.map((l) => ({ ...l, seen: 'unknown' as const })) })]);
-    expect(d).toEqual({ disable: [], enable: [], hide: [], show: [], backLocked: [] });
+    expect(d).toEqual({ disable: [], block: [], enable: [], hide: [], show: [], backLocked: [] });
   });
 
   it('gone everywhere: both links stop and the product hides', () => {
@@ -381,5 +463,108 @@ describe('supplier top-ups: gone and back', () => {
     const d = goneDecisions([merged]);
     expect(d.disable.map((x) => x.linkId)).toEqual(['l-be']);
     expect(d.hide).toEqual([]);
+  });
+});
+
+describe('supplier top-ups: link blocked by a new exclusion', () => {
+  it('a link whose offer became manual/free-range/Mauritanian stops and is never re-enabled', () => {
+    const p: GoneProduct = {
+      id: 'p1', isActive: true, metadata: { [LINK_GONE_KEY]: { [BE]: { at: 'x' } } },
+      links: [
+        { id: 'l-be', providerId: BE, providerSku: 'topups:a:b', isActive: true, seen: 'blocked' },
+        { id: 'l-fz', providerId: FZ, providerSku: 'tu:a:b', isActive: false, seen: 'blocked' },
+      ],
+    };
+    const d = goneDecisions([p]);
+    expect(d.block.map((x) => x.linkId)).toEqual(['l-be']);
+    expect(d.enable).toEqual([]);
+    expect(d.hide).toEqual(['p1']);
+  });
+
+  it('supplierCapStop counts as a system stop (not owner-hidden)', () => {
+    const p: GoneProduct = {
+      id: 'p1', isActive: false, metadata: { supplierCapStop: { [BE]: { hidProduct: true } } },
+      links: [{ id: 'l-be', providerId: BE, providerSku: 'topups:a:b', isActive: false, seen: 'gone' }],
+    };
+    expect(goneDecisions([p]).hide).toEqual(['p1']);
+  });
+});
+
+describe('supplier top-ups: filling supplier fields at purchase', () => {
+  it('fills only the same key or a true synonym', () => {
+    expect(aliasValue('user_id', { player_id: '5123' })).toBe('5123');
+    expect(aliasValue('server_id', { zone_id: '2001' })).toBe('2001');
+    expect(aliasValue('role_id', { player_id: '5123' })).toBeUndefined();
+    expect(aliasValue('username', { player_id: '5123' })).toBeUndefined();
+    expect(aliasValue('username', { username: '@ali' })).toBe('ali');
+    expect(aliasValue('bigo_id', { player_id: '1' })).toBeUndefined();
+  });
+
+  it('Bulk Epin coverage follows the same strict rule', () => {
+    expect(bulkEpinFieldsCovered(['username'], ['player_id'])).toBe(false);
+    expect(bulkEpinFieldsCovered(['role_id'], ['player_id'])).toBe(false);
+    expect(bulkEpinFieldsCovered(['user_id'], ['player_id'])).toBe(true);
+  });
+
+  it('fieldsFit compares option sets exactly and ignores the consent field', () => {
+    const schema = [{ key: 'player_id', required: true }, { key: 'server', required: true, options: [{ value: 'a' }, { value: 'b' }] }, { key: CONSENT_KEY, required: true }];
+    expect(fieldsFit([{ key: 'player_id', required: true }, { key: 'server', required: true, options: [{ value: 'b' }, { value: 'a' }] }], schema)).toBe(true);
+    expect(fieldsFit([{ key: 'player_id', required: true }, { key: 'server', required: true, options: [{ value: 'a' }] }], schema)).toBe(false);
+    expect(fieldsFit([{ key: 'player_id', required: true }, { key: 'server', required: true }], schema)).toBe(false);
+    expect(fieldsFit([{ key: 'password', required: true }], schema)).toBe(false);
+    expect(fieldsFit([{ key: 'nickname', required: false }], schema)).toBe(true);
+  });
+
+  it('schemaFields reads a stored game schema', () => {
+    expect(schemaFields([{ key: 'player_id', required: true }, { key: 'x', required: false, options: [{ value: 1 }] }, null])).toEqual([
+      { key: 'player_id', required: true }, { key: 'x', required: false, options: [{ value: '1' }] },
+    ]);
+  });
+});
+
+describe('supplier top-ups: price follow', () => {
+  const ctx = { rates: new Map([['USD', 1]]), steps: new Map<string, number>(), minMarginPercent: 5 };
+  const sup = new Set([BE, FZ]);
+  const product = (o: Partial<FollowInput> = {}): FollowInput => ({
+    id: 'p1', sku: 'BF-TU-AAAAAAAAAA', sellPrice: 1.1, costPrice: 1, discountPercent: null, metadata: {}, fixed: [],
+    links: [
+      { id: 'l-be', providerId: BE, providerSku: 'topups:a:b', providerCost: 1.03, isActive: true },
+      { id: 'l-fz', providerId: FZ, providerSku: 'tu:a:b', providerCost: 1.03, isActive: true },
+    ],
+    ...o,
+  });
+  const read = (entries: Array<[string, ReadOffer]>) => new Map(entries);
+
+  it('skips a product when one of its active links was not read this run (no permanent raise)', () => {
+    const plan = followPlan(product(), read([[`${BE}|topups:a:b`, { inStock: true, price: 1.3 }]]), sup, ctx);
+    expect(plan).toEqual({ kind: 'skip', reason: 'unread' });
+  });
+
+  it('out of stock at one supplier is a definitive read: the other price is followed', () => {
+    const plan = followPlan(product(), read([[`${BE}|topups:a:b`, { inStock: true, price: 1.2 }], [`${FZ}|tu:a:b`, { inStock: false, price: null }]]), sup, ctx);
+    expect(plan.kind).toBe('follow');
+    if (plan.kind !== 'follow') return;
+    expect(plan.cost).toBe(1.2);
+    expect(plan.decision.action).toBe('raise');
+    expect(plan.decision.sellPrice).toBe(1.32);
+    expect(plan.limits).toEqual([{ linkId: 'l-be', providerCost: 1.24 }]);
+  });
+
+  it('follows the cheapest when both were read, and skips when none is in stock', () => {
+    const both = followPlan(product(), read([[`${BE}|topups:a:b`, { inStock: true, price: 1.2 }], [`${FZ}|tu:a:b`, { inStock: true, price: 0.99 }]]), sup, ctx);
+    expect(both.kind === 'follow' && both.cost).toBe(0.99);
+    expect(followPlan(product(), read([[`${BE}|topups:a:b`, { inStock: false, price: null }], [`${FZ}|tu:a:b`, { inStock: false, price: null }]]), sup, ctx))
+      .toEqual({ kind: 'skip', reason: 'none_in_stock' });
+  });
+
+  it('a merged GamesDrop product only gets caps raised (never its price), from the links that were read', () => {
+    const gd = product({ sku: 'TOP-PUBG-60', sellPrice: 2, links: [{ id: 'l-be', providerId: BE, providerSku: 'topups:a:b', providerCost: 1, isActive: true }, { id: 'l-gd', providerId: 'gd', providerSku: '1', providerCost: 1.5, isActive: true }] });
+    expect(followPlan(gd, read([[`${BE}|topups:a:b`, { inStock: true, price: 1.2 }]]), sup, ctx)).toEqual({ kind: 'caps', limits: [{ linkId: 'l-be', providerCost: 1.24 }] });
+  });
+
+  it('a jump stops without raising caps', () => {
+    const plan = followPlan(product(), read([[`${BE}|topups:a:b`, { inStock: true, price: 5 }], [`${FZ}|tu:a:b`, { inStock: true, price: 5 }]]), sup, ctx);
+    expect(plan.kind === 'follow' && plan.decision.action).toBe('jump_stop');
+    expect(plan.kind === 'follow' && plan.limits).toEqual([]);
   });
 });

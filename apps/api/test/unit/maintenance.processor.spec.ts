@@ -35,6 +35,13 @@ describe('MaintenanceProcessor', () => {
     processor = new MaintenanceProcessor(quotes, orders, fx, providers, wallet, idempotency, rollup, retention, {} as any);
   });
 
+  it('purges customer login details every 5 minutes (skipped when the service is absent)', async () => {
+    expect(await processor.process(job(JOBS.PURGE_SENSITIVE))).toEqual({ skipped: 'unavailable' });
+    const sensitive = { purge: jest.fn().mockResolvedValue({ orders: 2, quotes: 1 }) };
+    const withPurge = new MaintenanceProcessor(quotes, orders, fx, providers, wallet, idempotency, rollup, retention, {} as any, sensitive as any);
+    expect(await withPurge.process(job(JOBS.PURGE_SENSITIVE))).toEqual({ orders: 2, quotes: 1 });
+  });
+
   it('expires stale quotes', async () => {
     expect(await processor.process(job(JOBS.EXPIRE_QUOTES))).toEqual({ expired: 4 });
     expect(quotes.expireStale).toHaveBeenCalledTimes(1);

@@ -95,6 +95,50 @@ describe('ProviderEngine', () => {
     expect(metrics.providerFailovers.inc).not.toHaveBeenCalled();
   });
 
+  describe('login top-ups (customer email/password)', () => {
+    const loginItem = (password: string) => ({
+      id: 'item-1', orderId: 'o-1', productId: 'p1', quantity: 1, attemptCount: 1, unitPrice: '10.0000', order: { fxRate: '1' },
+      inputs: [
+        { fieldKey: 'email', value: 'enc(me@example.com)', isSensitive: true },
+        { fieldKey: 'password', value: password, isSensitive: true },
+        { fieldKey: 'login_consent', value: 'yes', isSensitive: false },
+      ],
+    });
+
+    it('decrypts only at purchase, sends to the supplier, and never stores the secret in provider_calls', async () => {
+      crypto.decrypt = (v: string) => v.replace(/^enc\((.*)\)$/, '$1');
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue(loginItem('enc(S3cret!pw)'));
+      primary.fulfil.mockResolvedValue({
+        status: 'FAILED', errorCode: 'bad_login', errorMessage: 'login S3cret!pw refused for me@example.com', retryable: false,
+        raw: { echo: { password: 'S3cret!pw' } },
+      });
+      await engine.fulfilItem('item-1');
+      expect(primary.fulfil.mock.calls[0][0].inputs).toEqual({ email: 'me@example.com', password: 'S3cret!pw', login_consent: 'yes' });
+      const stored = JSON.stringify(prisma.providerCall.create.mock.calls);
+      expect(stored).not.toContain('S3cret!pw');
+      expect(stored).not.toContain('me@example.com');
+      expect(stored).toContain('***');
+    });
+
+    it('a purged secret is never decrypted nor sent', async () => {
+      crypto.decrypt = jest.fn((v: string) => v.replace(/^enc\((.*)\)$/, '$1'));
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue(loginItem('[purged]'));
+      primary.fulfil.mockResolvedValue(delivered());
+      await engine.fulfilItem('item-1');
+      expect(primary.fulfil.mock.calls[0][0].inputs).toEqual({ email: 'me@example.com', login_consent: 'yes' });
+      expect(crypto.decrypt).not.toHaveBeenCalledWith('[purged]');
+    });
+
+    it('purges the secrets as soon as the item is delivered', async () => {
+      const sensitive = { purgeItem: jest.fn().mockResolvedValue(2) };
+      engine = new ProviderEngine(prisma, registry, crypto, metrics, tracing, undefined, undefined, undefined, sensitive as any);
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue(loginItem('enc(S3cret!pw)'));
+      primary.fulfil.mockResolvedValue(delivered());
+      await engine.fulfilItem('item-1');
+      expect(sensitive.purgeItem).toHaveBeenCalledWith('item-1');
+    });
+  });
+
   it('fails over to the secondary on a retryable error', async () => {
     primary.fulfil.mockResolvedValue(retryable());
     secondary.fulfil.mockResolvedValue(delivered('ext-2'));

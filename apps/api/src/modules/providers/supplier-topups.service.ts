@@ -8,19 +8,18 @@ import { StaffNotificationsService } from '../staff-notifications/staff-notifica
 import { ProviderRegistry } from './provider-registry.service';
 import { BulkEpinAdapter, parseBulkEpinSku } from './adapters/bulkepin.adapter';
 import { catalogOffersOf, FazerCardsAdapter, parseFazerSku } from './adapters/fazercards.adapter';
-import type { TopupField } from './adapters/topup-fields';
+import type { SchemaField, TopupField } from './adapters/topup-fields';
 import { withRetry } from './catalog-census.service';
 import { PRICE_EXPORT_KEY } from './price-export';
 import { STALE_MS as EXPORT_STALE_MS } from './price-export.service';
-import { followDecision, hasMetaKey, lowestSellUsd, priceLockOf, stepFor, type FollowContext, type FollowDecision } from './price-follow';
+import { hasMetaKey, lowestSellUsd, stepFor, type FollowContext, type FollowDecision } from './price-follow';
 import { currencyStepsOf, usdRatesOf } from './price-context';
 import { PRICE_WATCH_KEY, readSettings } from './price-watch';
 import { nameTokens } from './supplier-match';
-import { maxCost } from '../../bootstrap/supplier-pack';
 import {
-  excludeReason, EXCLUDE_REASONS, gameSlugFor, gameSpec, GONE_FLAG, goneAllowed, goneDecisions, groupKeyOf, inputSchemaOf, LINK_GONE_KEY,
-  linkCap, mruPrice, planGroup, schemaSignature, SYSTEM_STOP_FLAGS, TOPUP_META, TOPUP_SKU_PREFIX, TOPUPS_KEY, TOPUPS_LOCK_KEY, topupNames,
-  type ExcludeReason, type GoneLink, type GoneProduct, type GroupPlan, type MergeCandidate, type PlanContext, type SnapshotOffer,
+  BLOCKING_REASONS, excludeReason, followPlan, EXCLUDE_REASONS, gameSlugFor, gameSpec, GONE_FLAG, goneAllowed, goneDecisions, groupKeyOf, inputSchemaOf,
+  LINK_GONE_KEY, linkCap, mruPrice, planGroup, schemaFields, schemaSignature, splitGroup, SYSTEM_STOP_FLAGS, UNLINKED_KEY, TOPUP_META, TOPUP_SKU_PREFIX, TOPUPS_KEY, TOPUPS_LOCK_KEY, topupNames,
+  type ExcludeReason, type GoneLink, type GoneProduct, type GroupPlan, type MergeCandidate, type PlanContext, type ReadOffer, type SnapshotOffer,
   type TopupSupplier,
 } from './supplier-topups';
 
@@ -87,9 +86,16 @@ export interface TopupsSummary {
 
 type Found = { id: string; code: TopupSupplier };
 /** سياق المخطِّط القابل للتحديث أثناء التشغيل (ما يُنشأ يُضاف إليه فلا يُعاد في الصفحة التالية). */
-type Ctx = Omit<PlanContext, 'linked' | 'bfSkus' | 'productProviders'> & {
+type Ctx = Omit<PlanContext, 'linked' | 'bfSkus' | 'productProviders' | 'productSchemas'> & {
   linked: Map<string, string>; bfSkus: Map<string, { id: string; deleted: boolean }>; productProviders: Map<string, Set<string>>;
+  productSchemas: Map<string, SchemaField[]>;
 };
+
+/** المورّدون الذين حذف المالك ربطهم بالمنتج (metadata.supplierUnlinked). */
+function unlinkedOf(metadata: unknown): Set<string> {
+  const m = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? (metadata as Record<string, unknown>)[UNLINKED_KEY] : null;
+  return new Set(m && typeof m === 'object' && !Array.isArray(m) ? Object.keys(m) : []);
+}
 type SnapRow = Omit<SnapshotOffer, 'providerId' | 'supplier'>;
 type PriceRow = {
   id: string; sku: string; isActive: boolean; sellPrice: Prisma.Decimal; costPrice: Prisma.Decimal | null; discountPercent: number | null;
@@ -100,12 +106,6 @@ type PriceRow = {
 const errText = (e: unknown) => String((e as Error)?.message ?? e).replace(/Bearer\s+\S+/gi, 'Bearer ***').slice(0, 200);
 const pause = (ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve());
 const chunks = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
-
-/** مفاتيح حقول اللعبة (inputSchema: [{ key, … }]). */
-function inputKeysOf(schema: unknown): string[] {
-  if (!Array.isArray(schema)) return [];
-  return schema.flatMap((f) => (f && typeof f === 'object' && typeof (f as { key?: unknown }).key === 'string' ? [(f as { key: string }).key] : []));
-}
 
 /**
  * «كل منتجات الشحن من المورّدين» (Bulk Epin وFazerCards، الشحن المباشر). تشغيل واحد في كل وقت بقفل في
@@ -403,8 +403,8 @@ export class SupplierTopupsService {
       }
       const creates: Array<Extract<GroupPlan, { kind: 'create' }>> = [];
       const additions: Array<{ productId: string; merge: boolean; links: Array<{ providerId: string; providerSku: string; cost: number }> }> = [];
-      const owners: Array<{ productId: string; rows: SnapshotOffer[] }> = [];
-      for (const list of groups.values()) {
+      const owners: Array<{ productId: string; rows: Array<{ providerId: string; providerSku: string }> }> = [];
+      for (const list of [...groups.values()].flatMap(splitGroup)) {
         s.groups++;
         const plan = planGroup(list, ctx, supplierIds);
         switch (plan.kind) {
@@ -438,8 +438,9 @@ export class SupplierTopupsService {
           const plan = c[i];
           ctx.bfSkus.set(plan.sku, { id, deleted: false });
           ctx.productProviders.set(id, new Set(plan.links.map((l) => l.providerId)));
+          ctx.productSchemas.set(id, schemaFields(inputSchemaOf(plan.fields)));
           for (const l of plan.links) ctx.linked.set(`${l.providerId}|${l.providerSku}`, id);
-          owners.push({ productId: id, rows: groups.get(groupKeyOf(plan.category, plan.offer)) ?? [] });
+          owners.push({ productId: id, rows: plan.links.map((l) => ({ providerId: l.providerId, providerSku: l.providerSku })) });
         }
         await pause(this.chunkPauseMs);
       }
@@ -466,12 +467,22 @@ export class SupplierTopupsService {
     for (const p of bf) if (p.deletedAt) deleted.add(p.id);
     const productProviders = new Map<string, Set<string>>();
     const ids = [...new Set([...links.map((l) => l.productId), ...bf.map((p) => p.id)])];
+    const productSchemas = new Map<string, SchemaField[]>();
+    const unlinked = new Map<string, Set<string>>();
     for (const c of chunks(ids, 5000)) {
       const rows = await this.prisma.productProvider.findMany({ where: { productId: { in: c } }, select: { productId: true, providerId: true } });
       for (const r of rows) {
         const set = productProviders.get(r.productId) ?? new Set<string>();
         set.add(r.providerId);
         productProviders.set(r.productId, set);
+      }
+      const products = await this.prisma.product.findMany({
+        where: { id: { in: c } }, select: { id: true, metadata: true, game: { select: { inputSchema: true } } },
+      });
+      for (const p of products) {
+        productSchemas.set(p.id, schemaFields(p.game?.inputSchema));
+        const removed = unlinkedOf(p.metadata);
+        if (removed.size) unlinked.set(p.id, removed);
       }
     }
     // مرشحو الدمج: شحن مباشر نبيعه عبر GamesDrop (رابط مفعّل، تسليم آلي)
@@ -481,17 +492,21 @@ export class SupplierTopupsService {
         deletedAt: null, delivery: DeliveryMode.AUTO_PROVIDER, type: ProductType.GAME_TOPUP, NOT: { sku: { startsWith: TOPUP_SKU_PREFIX } },
         providers: { some: { isActive: true, provider: { code: 'gamesdrop' } } },
       },
-      select: { id: true, nameEn: true, game: { select: { inputSchema: true } }, providers: { select: { providerId: true } } },
+      select: { id: true, nameEn: true, metadata: true, game: { select: { inputSchema: true } }, providers: { select: { providerId: true } } },
     });
     for (const p of gd) {
       const tokens = nameTokens(p.nameEn, [], 'ours');
       if (!tokens.numbers.length) continue;
       const key = tokens.numbers.join(' ');
       const list = candidates.get(key) ?? [];
-      list.push({ id: p.id, tokens, inputKeys: inputKeysOf(p.game?.inputSchema), providers: new Set(p.providers.map((x) => x.providerId)) });
+      const schema = schemaFields(p.game?.inputSchema);
+      list.push({ id: p.id, tokens, schema, providers: new Set(p.providers.map((x) => x.providerId)) });
       candidates.set(key, list);
+      productSchemas.set(p.id, schema);
+      const removed = unlinkedOf(p.metadata);
+      if (removed.size) unlinked.set(p.id, removed);
     }
-    return { linked, deleted, bfSkus, productProviders, candidates, claimed: new Set() };
+    return { linked, deleted, bfSkus, productProviders, productSchemas, unlinked, candidates, claimed: new Set() };
   }
 
   /** توقيع حقول ألعاب sup- و bf- الموجودة (المحذوفة null: لا تُستعمل). */
@@ -633,7 +648,7 @@ export class SupplierTopupsService {
   }
 
   /** يكتب في اللقطة المنتج الذي تخصّه كل مجموعة (للإحصاء ولمتابعة الأسعار). */
-  private async setOwners(owners: Array<{ productId: string; rows: SnapshotOffer[] }>) {
+  private async setOwners(owners: Array<{ productId: string; rows: Array<{ providerId: string; providerSku: string }> }>) {
     const pairs = owners.flatMap((o) => o.rows.map((r) => ({ productId: o.productId, providerId: r.providerId, sku: r.providerSku })));
     for (const c of chunks(pairs, SQL_CHUNK)) {
       await this.prisma.$executeRaw`
@@ -649,19 +664,21 @@ export class SupplierTopupsService {
     const ids = found.map((f) => f.id);
     const allowed = new Set(found.filter((f) => s.suppliers[f.code]?.goneApplied).map((f) => f.id));
     // روابط المورّدين التي في اللقطة: قُرئت الآن، أو اختفت في هذا التشغيل
-    const rows = await this.prisma.$queryRaw<Array<{ productId: string; seen: boolean; gone: boolean; providerId: string; providerSku: string }>>`
+    const rows = await this.prisma.$queryRaw<Array<{ productId: string; seen: boolean; gone: boolean; reason: string | null; providerId: string; providerSku: string }>>`
       SELECT pp."productId", so."crawlId" = ${crawlId}::uuid AS seen, (so."goneAt" IS NOT NULL AND so."goneAt" >= ${startedAt}) AS gone,
-        pp."providerId", pp."providerSku"
+        so."excludeReason" AS reason, pp."providerId", pp."providerSku"
       FROM product_providers pp
       JOIN supplier_offers so ON so."providerId" = pp."providerId" AND so."providerSku" = pp."providerSku"
       JOIN products p ON p.id = pp."productId"
       WHERE pp."providerId" = ANY(${ids}::uuid[]) AND p."deletedAt" IS NULL`;
     const state = new Map<string, GoneLink['seen']>();
     for (const r of rows) {
-      state.set(`${r.providerId}|${r.providerSku}`, r.seen ? 'seen' : r.gone && allowed.has(r.providerId) ? 'gone' : 'unknown');
+      // عرض قُرئ الآن وصار ممنوعًا (يدوي، مبلغ حر، موريتانيا، كلمة مستبعدة): يُوقف رابطه ولا يُعاد
+      const blocked = r.seen && r.reason !== null && BLOCKING_REASONS.has(r.reason as ExcludeReason);
+      state.set(`${r.providerId}|${r.providerSku}`, blocked ? 'blocked' : r.seen ? 'seen' : r.gone && allowed.has(r.providerId) ? 'gone' : 'unknown');
     }
     const productIds = [...new Set(rows.map((r) => r.productId))];
-    const decisions = { disable: 0, enable: 0, hide: 0, show: 0 };
+    const decisions = { disable: 0, block: 0, enable: 0, hide: 0, show: 0 };
     for (const c of chunks(productIds, SQL_CHUNK)) {
       const products = await this.prisma.product.findMany({
         where: { id: { in: c }, deletedAt: null },
@@ -673,15 +690,39 @@ export class SupplierTopupsService {
       }));
       const d = goneDecisions(list);
       decisions.disable += await this.disableLinks(d.disable);
+      decisions.block += await this.blockLinks(d.block);
       decisions.enable += await this.enableLinks(d.enable);
       decisions.hide += await this.hideGone(d.hide);
       decisions.show += await this.showBack(d.show);
       await this.markBackLocked(d.backLocked);
     }
-    s.linksDisabled = decisions.disable;
+    s.linksDisabled = decisions.disable + decisions.block;
     s.linksEnabled = decisions.enable;
     s.hidden = decisions.hide;
     s.shown = decisions.show;
+  }
+
+  /** يوقف روابط صار عرضها ممنوعًا، ويمحو علامة «اختفى» عنها فلا يعيدها شيء آليًا. */
+  private async blockLinks(links: Array<{ linkId: string; productId: string; providerId: string }>) {
+    let n = 0;
+    for (const c of chunks(links, SQL_CHUNK)) {
+      n += await this.prisma.$transaction(async (tx) => {
+        const done = await tx.$executeRaw`
+          UPDATE product_providers SET "isActive" = false, "updatedAt" = now()
+          WHERE id = ANY(${c.map((x) => x.linkId)}::uuid[]) AND "isActive" = true`;
+        await tx.$executeRaw`
+          UPDATE products p SET metadata = jsonb_set(p.metadata, ${[LINK_GONE_KEY]}::text[], (p.metadata->${LINK_GONE_KEY}::text) - v.keys),
+            "updatedAt" = now()
+          FROM (
+            SELECT t.pid, array_agg(t.prov::text) AS keys
+            FROM unnest(${c.map((x) => x.productId)}::uuid[], ${c.map((x) => x.providerId)}::uuid[]) AS t(pid, prov)
+            GROUP BY t.pid
+          ) v
+          WHERE p.id = v.pid AND jsonb_typeof(p.metadata->${LINK_GONE_KEY}::text) = 'object'`;
+        return done;
+      }, { timeout: 60_000 });
+    }
+    return n;
   }
 
   /** يوقف روابط اختفى عرضها ويعلّمها (العلامة أولًا في المعاملة نفسها: رابط موقوف بلا علامة = أوقفه المالك). */
@@ -801,55 +842,47 @@ export class SupplierTopupsService {
       if (!products.length) break;
       cursor = products[products.length - 1].id;
       const skus = products.flatMap((p) => p.providers.filter((l) => ids.includes(l.providerId)).map((l) => l.providerSku));
+      // ما قُرئ في هذا التشغيل فقط (متوفر أو لا)؛ ما لم يُقرأ لا يُحكم به
       const snap = await this.prisma.supplierOffer.findMany({
-        where: { providerId: { in: ids }, providerSku: { in: skus }, crawlId, inStock: true },
-        select: { providerId: true, providerSku: true, price: true },
+        where: { providerId: { in: ids }, providerSku: { in: skus }, crawlId },
+        select: { providerId: true, providerSku: true, price: true, inStock: true },
       });
-      const costOf = new Map(snap.filter((x) => x.price !== null).map((x) => [`${x.providerId}|${x.providerSku}`, Number(x.price)]));
+      const read = new Map<string, ReadOffer>(snap.map((x) => [`${x.providerId}|${x.providerSku}`, { inStock: x.inStock, price: x.price !== null ? Number(x.price) : null }]));
       const codes = [...new Set(products.flatMap((p) => p.prices.map((x) => x.currencyCode)))];
       const [rates, steps] = await Promise.all([usdRatesOf(this.prisma, codes), currencyStepsOf(this.prisma, codes)]);
-      await this.followPage(products, costOf, ids, { rates, steps, minMarginPercent }, s);
+      await this.followPage(products, read, new Set(ids), { rates, steps, minMarginPercent }, s);
       if (products.length < SQL_CHUNK) break;
     }
   }
 
-  private async followPage(products: PriceRow[], costOf: Map<string, number>, ids: string[], ctx: FollowContext, s: TopupsSummary) {
+  private async followPage(products: PriceRow[], read: Map<string, ReadOffer>, ids: Set<string>, ctx: FollowContext, s: TopupsSummary) {
     type Raise = { productId: string; from: number; sellPrice: number; cost: number; fixed: FollowDecision['fixed'] };
     const raises: Raise[] = [];
     const costs: Array<{ productId: string; cost: number }> = [];
     const limits: Array<{ linkId: string; providerCost: number }> = [];
+    // حدود شراء تتبع رفعًا: لا تُكتب إلا إن كُتب الرفع نفسه
+    const raiseLimits = new Map<string, Array<{ linkId: string; providerCost: number }>>();
     const stops: Array<{ productId: string; key: 'lockedStop' | 'priceJumpStop'; info: Record<string, unknown> }> = [];
     const resumes: string[] = [];
     const at = new Date().toISOString();
     for (const p of products) {
-      const ours = p.providers.filter((l) => l.isActive && ids.includes(l.providerId) && costOf.has(`${l.providerId}|${l.providerSku}`));
-      if (!ours.length) continue;
-      const fixed = p.prices.map((x) => ({ id: x.id, currencyCode: x.currencyCode, sellPrice: Number(x.sellPrice) }));
-      const sellNow = lowestSellUsd({ sellPrice: Number(p.sellPrice), discountPercent: p.discountPercent, fixed }, ctx.rates);
-      const linkLimits = (sellUsd: number) => {
-        for (const l of ours) {
-          const c = costOf.get(`${l.providerId}|${l.providerSku}`)!;
-          if (c >= sellUsd) continue;
-          const next = maxCost(c, sellUsd);
-          if (next > Number(l.providerCost) + 0.005) limits.push({ linkId: l.id, providerCost: next });
-        }
-      };
-      if (!p.sku.startsWith(TOPUP_SKU_PREFIX)) {
-        // منتج GamesDrop مدموج: لا يُلمس سعره هنا
-        linkLimits(sellNow);
+      const plan = followPlan({
+        id: p.id, sku: p.sku, sellPrice: Number(p.sellPrice), costPrice: p.costPrice !== null ? Number(p.costPrice) : null,
+        discountPercent: p.discountPercent, metadata: p.metadata,
+        fixed: p.prices.map((x) => ({ id: x.id, currencyCode: x.currencyCode, sellPrice: Number(x.sellPrice) })),
+        links: p.providers.map((l) => ({ ...l, providerCost: Number(l.providerCost) })),
+      }, read, ids, ctx);
+      if (plan.kind === 'skip') continue;
+      if (plan.kind === 'caps') {
+        limits.push(...plan.limits);
         continue;
       }
-      const cost = Math.min(...ours.map((l) => costOf.get(`${l.providerId}|${l.providerSku}`)!));
+      const { decision: d, cost } = plan;
       const lastCost = p.costPrice !== null ? Number(p.costPrice) : null;
-      const d = followDecision({
-        sellPrice: Number(p.sellPrice), discountPercent: p.discountPercent, fixed, lastCost,
-        providerCost: Math.max(...ours.map((l) => Number(l.providerCost))), locked: !!priceLockOf(p.metadata),
-        lockedStop: hasMetaKey(p.metadata, 'lockedStop'), oldFreeze: false,
-      }, cost, ctx);
       if (d.action === 'raise') {
         raises.push({ productId: p.id, from: Number(p.sellPrice), sellPrice: d.sellPrice, cost, fixed: d.fixed });
+        raiseLimits.set(p.id, plan.limits);
         if (d.reactivate && hasMetaKey(p.metadata, 'lockedStop')) resumes.push(p.id);
-        linkLimits(d.sellUsdAfter);
         continue;
       }
       if (d.action === 'jump_stop') {
@@ -859,11 +892,12 @@ export class SupplierTopupsService {
       if (d.action === 'stop' && d.deactivate) stops.push({ productId: p.id, key: 'lockedStop', info: { at, cost, sellUsd: d.sellUsdBefore } });
       if (d.reactivate && hasMetaKey(p.metadata, 'lockedStop')) resumes.push(p.id);
       if (lastCost === null || Math.abs(cost - lastCost) > 1e-9) costs.push({ productId: p.id, cost });
-      if (d.action !== 'stop') linkLimits(d.sellUsdBefore);
+      limits.push(...plan.limits);
     }
 
     const written = await this.writePrices(raises);
     s.raised += written.size;
+    for (const id of written) limits.push(...(raiseLimits.get(id) ?? []));
     for (const st of stops) {
       const n = await this.setStop(st.productId, st.key, st.info);
       if (st.key === 'priceJumpStop') s.jumps += n;

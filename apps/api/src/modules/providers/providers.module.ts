@@ -28,11 +28,12 @@ import { SupplierMatchController } from './supplier-match.controller';
 import { SupplierMatchService } from './supplier-match.service';
 import { SupplierTopupsController } from './supplier-topups.controller';
 import { SupplierTopupsService } from './supplier-topups.service';
+import { SensitiveInputsService } from './sensitive-inputs.service';
 
 @Module({
   imports: [OrdersModule], // إعادة احتساب حالة الطلب بعد «إعادة المحاولة» اليدوية
   controllers: [PriceExportController, SupplierTopupsController, ProvidersController, SupplierBoardController, SupplierMatchController],
-  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, ReloadlyGiftcardsService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, PriceExportService, SupplierMatchService, SupplierTopupsService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter, BulkEpinAdapter],
-  exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, SupplierTopupsService, BulkCatalogService, IntlAirtimeService, ReloadlyGiftcardsService, LiveQuoteService, SupplyFeasibilityService],
+  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, ReloadlyGiftcardsService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, PriceExportService, SupplierMatchService, SupplierTopupsService, SensitiveInputsService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter, BulkEpinAdapter],
+  exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, SupplierTopupsService, SensitiveInputsService, BulkCatalogService, IntlAirtimeService, ReloadlyGiftcardsService, LiveQuoteService, SupplyFeasibilityService],
 })
 export class ProvidersModule {}

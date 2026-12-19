@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { BaseHttpAdapter, ProviderHttpError } from './base-http.adapter';
-import { rawFreeRange, rawManual, topupField, type TopupField } from './topup-fields';
+import { aliasValue, rawFreeRange, rawManual, topupField, type TopupField } from './topup-fields';
 import {
   CatalogOffer, DeliveredResult, FulfilOutcome, FulfilRequest, ProviderAdapter, ProviderAdapterCatalog,
   ProviderCredentials, SupplierQuote, UNCONFIRMED_REF_PREFIX,
@@ -22,9 +22,6 @@ const LOOKUP_PAGES = 5;
 /** بادئة عنوان الطلب: نضع مفتاحنا فيه ليُعثر على الطلب في السجل بلا شراء. */
 const TITLE_PREFIX = 'Patron';
 
-/** مفاتيح حقول الزبون التي تحمل حساب اللاعب، ثم الخادم (كما في GamesDrop). */
-export const USER_ID_KEYS = ['player_id', 'account_id', 'user_id', 'uid', 'game_user_id', 'gameUserId', 'id', 'bigo_id', 'username'];
-export const SERVER_KEYS = ['server', 'zone_id', 'server_id', 'zone', 'gameServerId'];
 
 /** عرض شحن مباشر كما يقرؤه استيراد الشحن (supplier-topups): بحقوله وعلاماته الخام. */
 export interface BulkEpinTopupOffer {
@@ -602,7 +599,6 @@ function available(o: Obj): boolean {
 }
 
 const isServerKey = (k: string) => /server|zone/i.test(k);
-const isAccountKey = (k: string) => /player|user|account|uid|login|(^|_)id$/i.test(k);
 
 /** حقول المستلم: ui.fields على مستوى العرض أولًا (مدموجة)، ثم مستوى الرد. */
 function recipientFields(res: OffersRes, offer: Obj): Array<{ key: string; required: boolean }> {
@@ -619,15 +615,15 @@ function recipientFields(res: OffersRes, offer: Obj): Array<{ key: string; requi
   return [...out].map(([key, required]) => ({ key, required }));
 }
 
-/** قيم الحقول بمفاتيح المورّد من مدخلات الزبون: المفتاح نفسه، ثم أسماء الحساب أو الخادم المعتادة. */
+/**
+ * قيم الحقول بمفاتيح المورّد من مدخلات الزبون: المفتاح نفسه، ثم مرادفه الحقيقي فقط (aliasValue). حقل
+ * لا مرادف له (role_id، username…) لا يُملأ برقم اللاعب أبدًا.
+ */
 function fillFields(fields: Array<{ key: string; required: boolean }>, inputs: Record<string, string>):
   { values: Record<string, string> } | { missing: string } {
   const values: Record<string, string> = {};
   for (const f of fields) {
-    let v: string | undefined = inputs[f.key]?.trim();
-    // الاسم المعتاد فقط لحقل حساب أو خادم، فلا تُملأ خانة أخرى برقم اللاعب
-    if (!v && isServerKey(f.key)) v = pick(inputs, SERVER_KEYS);
-    else if (!v && isAccountKey(f.key)) v = pick(inputs, USER_ID_KEYS);
+    const v = aliasValue(f.key, inputs);
     if (v) values[f.key] = v;
     else if (f.required) return { missing: f.key.replace(/[^A-Za-z0-9_]/g, '').slice(0, 40) || 'field' };
   }
@@ -641,14 +637,6 @@ function fillFields(fields: Array<{ key: string; required: boolean }>, inputs: R
 export function bulkEpinFieldsCovered(required: string[], inputKeys: string[]): boolean {
   const inputs = Object.fromEntries(inputKeys.map((k) => [k, 'x']));
   return !('missing' in fillFields(required.map((key) => ({ key, required: true })), inputs));
-}
-
-function pick(inputs: Record<string, string>, keys: string[]) {
-  for (const k of keys) {
-    const v = inputs[k]?.trim();
-    if (v) return k === 'username' ? v.replace(/^@+/, '') : v;
-  }
-  return undefined;
 }
 
 /** حقول الرمز في عنصر كائن (شكل codes غير موثّق إلا كنصوص): رمز/PIN/مفتاح ← code، رقم البطاقة/التسلسلي ← serial. */
