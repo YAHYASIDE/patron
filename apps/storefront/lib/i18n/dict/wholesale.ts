@@ -16,6 +16,8 @@ const dict: Dict = {
     'ربحك المتوقّع هذا الشهر': 'Votre marge prévue ce mois-ci',
     '{n} طلب جملة بقيمة {amount}': '{n} commande(s) en gros pour {amount}',
     'مشترياتي': 'Mes achats',
+    'لم يعد سعر الجملة متاحًا لحسابك، فحدّثنا السعر. راجع الإجمالي ثم أكمل.':
+      'Le prix de gros n’est plus disponible pour votre compte : nous avons mis le prix à jour. Vérifiez le total puis continuez.',
   },
   en: {
     'سعر الجملة': 'Wholesale price',
@@ -31,6 +33,8 @@ const dict: Dict = {
     'ربحك المتوقّع هذا الشهر': 'Your expected profit this month',
     '{n} طلب جملة بقيمة {amount}': '{n} wholesale order(s) worth {amount}',
     'مشترياتي': 'My purchases',
+    'لم يعد سعر الجملة متاحًا لحسابك، فحدّثنا السعر. راجع الإجمالي ثم أكمل.':
+      'The wholesale price is no longer available for your account, so we updated the price. Check the total, then continue.',
   },
 };
 export default dict;

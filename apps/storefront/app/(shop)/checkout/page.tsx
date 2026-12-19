@@ -283,6 +283,12 @@ export default function CheckoutPage() {
         await buildQuote(applied ?? undefined);
         return;
       }
+      // سعر الجملة لم يعد متاحًا للحساب (أُطفئ أو أُوقف المندوب): سعر جديد بسعر الزبون، ويؤكّد المشتري
+      if (!created && err instanceof ApiError && err.code === 'WHOLESALE_NOT_ELIGIBLE') {
+        setFixes((f) => [...f, tNow('لم يعد سعر الجملة متاحًا لحسابك، فحدّثنا السعر. راجع الإجمالي ثم أكمل.')]);
+        await buildQuote();
+        return;
+      }
       // never the server's English: what the customer can do about it, in their language
       const msg =
         err instanceof ApiError

@@ -16,11 +16,23 @@ const BATCH = 60;
 /** مدة حفظ الأسعار في الذاكرة: تكفي للتنقّل بين الفئات دون طلب جديد لكل نقرة. */
 const TTL_MS = 60_000;
 
+/** الأسعار خاصة بالحساب: المفتاح يبدأ بمعرّف المستخدم، وتُمسح كلها حين يتغيّر الحساب أو يخرج. */
 const cache = new Map<string, { value: WholesalePrice; until: number }>();
-/** المندوب الذي لم يُفعَّل له سعر الجملة (WHOLESALE_OFF): لا نسأل مجددًا حتى إعادة تحميل الصفحة. */
+/** المندوب الذي لم يُفعَّل له سعر الجملة (WHOLESALE_OFF): لا نسأل مجددًا لهذا الحساب حتى إعادة التحميل. */
 let off = false;
+/** الحساب الذي تخصّه الذاكرة الحالية. */
+let owner: string | null = null;
 
-const keyOf = (currency: string, productId: string) => `${currency}:${productId}`;
+/** حساب آخر (أو خروج): تُنسى أسعار الحساب السابق وعلامة «مطفأ» معًا. */
+function adoptOwner(userId: string | null) {
+  if (owner !== userId) {
+    cache.clear();
+    off = false;
+    owner = userId;
+  }
+}
+
+const keyOf = (userId: string, currency: string, productId: string) => `${userId}:${currency}:${productId}`;
 
 async function fetchPrices(productIds: string[], currency: string): Promise<WholesalePrice[]> {
   const out: WholesalePrice[] = [];
@@ -41,12 +53,14 @@ async function fetchPrices(productIds: string[], currency: string): Promise<Whol
  */
 export function useWholesalePrices(productIds: string[], currency: string): Map<string, WholesalePrice> {
   const { me } = useMe();
+  const userId = me?.id ?? null;
   const isAgent = !!me?.roles?.includes('agent');
   const ids = productIds.join(',');
   const [prices, setPrices] = useState<Map<string, WholesalePrice>>(() => new Map());
 
   useEffect(() => {
-    if (!isAgent || off || !ids || !currency) {
+    adoptOwner(userId);
+    if (!userId || !isAgent || off || !ids || !currency) {
       setPrices(new Map());
       return;
     }
@@ -56,7 +70,7 @@ export function useWholesalePrices(productIds: string[], currency: string): Map<
     const known = new Map<string, WholesalePrice>();
     const missing: string[] = [];
     for (const id of wanted) {
-      const hit = cache.get(keyOf(currency, id));
+      const hit = cache.get(keyOf(userId, currency, id));
       if (hit && hit.until > now) known.set(id, hit.value);
       else missing.push(id);
     }
@@ -64,20 +78,22 @@ export function useWholesalePrices(productIds: string[], currency: string): Map<
     if (missing.length === 0) return;
     fetchPrices(missing, currency)
       .then((rows) => {
+        // تغيّر الحساب أثناء الطلب: لا تُحفظ أسعاره للحساب الجديد
+        if (owner !== userId) return;
         const until = Date.now() + TTL_MS;
         for (const r of rows) {
-          cache.set(keyOf(currency, r.productId), { value: r, until });
+          cache.set(keyOf(userId, currency, r.productId), { value: r, until });
           known.set(r.productId, r);
         }
         if (alive) setPrices(new Map(known));
       })
       .catch((e) => {
-        if (e instanceof ApiError && e.status === 403) off = true;
+        if (e instanceof ApiError && e.status === 403 && owner === userId) off = true;
       });
     return () => {
       alive = false;
     };
-  }, [isAgent, ids, currency]);
+  }, [userId, isAgent, ids, currency]);
 
   return prices;
 }
