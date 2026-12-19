@@ -40,8 +40,10 @@ function stripSecrets(item: CartItem): CartItem {
 }
 
 function newRef(): string {
+  // مرجع داخلي في ذاكرة الصفحة فقط؛ عشوائية التشفير متاحة في كل المتصفحات الحديثة وفي Node
   const c = globalThis.crypto;
-  return c && 'randomUUID' in c ? c.randomUUID() : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+  if (typeof c.randomUUID === 'function') return c.randomUUID();
+  return Array.from(c.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 const listeners = new Set<() => void>();
 
