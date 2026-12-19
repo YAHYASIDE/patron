@@ -8,6 +8,9 @@ class EnvVars {
   @IsOptional() @IsInt() PORT?: number;
 
   @IsString() DATABASE_URL!: string;
+  /** مجمّع اتصالات Prisma (الافتراضي 10 و20 ثانية)؛ ما في DATABASE_URL يغلب. */
+  @IsOptional() @IsInt() @Min(1) @Max(50) DB_POOL_SIZE?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(120) DB_POOL_TIMEOUT?: number;
 
   @IsString() @Length(32) JWT_ACCESS_SECRET!: string;
   @IsString() @Length(32) JWT_REFRESH_SECRET!: string;
