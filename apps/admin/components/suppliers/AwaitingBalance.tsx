@@ -20,6 +20,8 @@ type AwaitingItem = {
   needUsd: number;
   deadline: string | null;
   fundedNow: boolean;
+  /** في طلبه استرجاع يدوي غير مربوط بالبند: لا تسليم ولا استرجاع آلي، يحسمه الموظف من صفحة الطلب. */
+  staffRefund?: boolean;
 };
 type Batch = {
   providerId: string | null;
@@ -32,7 +34,13 @@ type Batch = {
   shortUsd: number;
   firstDeadline: string | null;
 };
-type Overview = { settings: DeferredSettings; load: { items: number; valueUsd: number }; batches: Batch[]; now: string };
+type Overview = {
+  settings: DeferredSettings;
+  /** pausedItems: منها ما بيع فوريًا ثم نفد الرصيد عند الشراء (يُحسب في الحدّين). */
+  load: { items: number; valueUsd: number; pausedItems?: number };
+  batches: Batch[];
+  now: string;
+};
 
 /** الدقائق الباقية حتى الموعد (0 إن مرّ). */
 function minutesLeft(iso: string | null, now: number): number | null {
@@ -87,7 +95,7 @@ export function AwaitingBalance() {
         </div>
         {data && (
           <Chip
-            label={`مفتوح: ${num(data.load.items)} / ${num(data.settings.maxOpenItems)} بند · ${money(data.load.valueUsd)} / ${money(data.settings.maxOpenValueUsd)}`}
+            label={`مفتوح: ${num(data.load.items)} / ${num(data.settings.maxOpenItems)} بند · ${money(data.load.valueUsd)} / ${money(data.settings.maxOpenValueUsd)}${data.load.pausedItems ? ` · منها ${num(data.load.pausedItems)} بيعت فورية ثم نفد الرصيد` : ''}`}
             cls="bg-ink-400/10 text-muted"
           />
         )}
@@ -130,13 +138,15 @@ export function AwaitingBalance() {
                       </Link>
                       <p className="text-xs text-muted">
                         <span dir="ltr">{it.orderNumber}</span> · بيع {money(it.saleUsd)} ·{' '}
-                        {m === null ? 'بلا موعد' : m > 0 ? `يُسترجع بعد ${num(m)} دقيقة` : 'انتهت المهلة: يُسترجع الآن'}
+                        {it.staffRefund
+                          ? 'في الطلب استرجاع يدوي: لا تسليم ولا استرجاع آلي، احسمه من صفحة الطلب'
+                          : m === null ? 'بلا موعد' : m > 0 ? `يُسترجع بعد ${num(m)} دقيقة` : 'انتهت المهلة: يُسترجع الآن'}
                       </p>
                     </div>
                     <div className="flex gap-2">
                       <button
                         onClick={() => void act(it, 'deliver')}
-                        disabled={busy !== null || !it.fundedNow}
+                        disabled={busy !== null || !it.fundedNow || !!it.staffRefund}
                         title={it.fundedNow ? undefined : 'لا يكفي رصيد أي مورّد لهذا البند بعد'}
                         className="min-h-10 rounded-xl bg-teal px-3 text-sm font-bold text-white disabled:opacity-45"
                       >
@@ -144,7 +154,7 @@ export function AwaitingBalance() {
                       </button>
                       <button
                         onClick={() => setAsk(it)}
-                        disabled={busy !== null}
+                        disabled={busy !== null || !!it.staffRefund}
                         className="min-h-10 rounded-xl border border-bad/40 px-3 text-sm font-bold text-bad disabled:opacity-45"
                       >
                         استرجع الآن إلى المحفظة
