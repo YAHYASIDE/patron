@@ -504,6 +504,28 @@ describe('ProviderEngine', () => {
       expect(prisma.providerCall.create.mock.calls[0][0].data.requestBody).toMatchObject({ quantity: 1, maxUnitCost: 0.99 });
     });
 
+    it('a wholesale order: the first send never pays above the wholesale minimum margin', async () => {
+      // سعر القطعة 10 بصرف 1 وهامش أدنى 25%: الحد 8 مهما كانت تكلفة الربط (9)
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue({
+        id: 'item-1', productId: 'p1', quantity: 1, attemptCount: 1, inputs: [], unitPrice: '10',
+        order: { fxRate: '1', fxMarkup: '1', wholesaleMinMarginPercent: '25' },
+      });
+      registry.candidatesFor.mockResolvedValue([{ providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '9', priority: 0 }]);
+      // مورّد بسعر ثابت تكلفته فوق الحد: لا شراء عنده أصلًا
+      expect((await engine.fulfilItem('item-1')).status).toBe('FAILED');
+      expect(primary.fulfil).not.toHaveBeenCalled();
+
+      // مورّد يسعّر لحظيًا: يُرسل إليه الحد نفسه ليرفض ما فوقه
+      primary.quotesLivePrice = true;
+      primary.fulfil.mockResolvedValue(delivered());
+      await engine.fulfilItem('item-1');
+
+      expect(prisma.orderItem.findUniqueOrThrow.mock.calls[0][0].include.order.select)
+        .toEqual({ fxRate: true, fxMarkup: true, wholesaleMinMarginPercent: true });
+      expect(primary.fulfil.mock.calls[0][0]).toMatchObject({ maxUnitCost: 8, saleCeiling: 8 });
+      expect(prisma.providerCall.create.mock.calls[0][0].data.requestBody).toMatchObject({ maxUnitCost: 8 });
+    });
+
     it('skips a supplier whose daily limit would be passed, and uses the next one', async () => {
       paid('50');
       registry.candidatesFor.mockResolvedValue([
@@ -852,6 +874,38 @@ describe('ProviderEngine', () => {
       await engine.pollItem('item-1');
 
       expect(primary.fulfil.mock.calls[0][0]).toMatchObject({ idempotencyKey: 'K1', providerSku: 'SKU_A', maxUnitCost: 5 });
+    });
+
+    it('a re-send of a wholesale order keeps the wholesale minimum margin, like the first send', async () => {
+      // سعر القطعة 10 بصرف 1 وهامش أدنى 25%: لا يُدفع للمورّد أكثر من 10 ÷ 1.25 = 8 حتى لو رُفعت تكلفة الربط
+      const item = pending('unconfirmed:K1', 'PROCESSING', false, { requestBody: { idempotencyKey: 'K1', sku: 'SKU_A' } });
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue({ ...item, order: { fxRate: '1', fxMarkup: '1', wholesaleMinMarginPercent: '25' } });
+      prisma.productProvider.findFirst.mockResolvedValue({ providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '9' });
+      primary.quotesLivePrice = true;
+      primary.fulfil.mockResolvedValue(delivered('ext-9'));
+
+      await engine.pollItem('item-1');
+
+      expect(prisma.orderItem.findUniqueOrThrow.mock.calls[0][0].include.order.select)
+        .toEqual({ fxRate: true, fxMarkup: true, wholesaleMinMarginPercent: true });
+      expect(primary.fulfil.mock.calls[0][0]).toMatchObject({ idempotencyKey: 'K1', maxUnitCost: 8, saleCeiling: 8 });
+    });
+
+    it('a fixed-price supplier now above the wholesale cap: no re-send, as the first send would skip it', async () => {
+      const staff = { notify: jest.fn().mockResolvedValue(null), resolve: jest.fn().mockResolvedValue(undefined) };
+      engine = new ProviderEngine(prisma, registry, crypto, metrics, tracing, undefined, undefined, staff as any);
+      const item = pending('unconfirmed:K1', 'PROCESSING', false, { requestBody: { idempotencyKey: 'K1', sku: 'SKU_A', maxUnitCost: 8 } });
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue({ ...item, order: { fxRate: '1', fxMarkup: '1', wholesaleMinMarginPercent: '25' } });
+      prisma.orderItem.findUnique.mockResolvedValue({ productNameAr: 'بطاقة', quantity: 1, order: { id: 'o-1', orderNumber: 'PTN-1' } });
+      prisma.provider.findUnique = jest.fn().mockResolvedValue({ name: 'FoxReload', code: 'foxreload' });
+      // رُفعت تكلفة الربط إلى 9 بعد الإرسال الأول، والمورّد لا يسعّر لحظيًا (يأخذ تكلفة الربط)
+      prisma.productProvider.findFirst.mockResolvedValue({ providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '9' });
+
+      expect((await engine.pollItem('item-1')).status).toBe('PROCESSING');
+      expect(primary.fulfil).not.toHaveBeenCalled();
+      expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'supplier.no_resend', priority: 'URGENT', dedupeKey: 'supplier.no_resend:item-1:call-open:below_sale_price',
+      }));
     });
 
     it.each([

@@ -375,6 +375,15 @@ export class ProviderEngine {
         await this.alertNoResend(item.id, open.providerId, 'sku_changed', open.id);
         return waiting;
       }
+      // المورّد ذو السعر الثابت يأخذ تكلفة الربط الحالية، كما في الإرسال الأول: إن تجاوزت حدّ الشراء (ما دفعه
+      // الزبون، وحدّ هامش الجملة) فلا إعادة إرسال بخسارة أو بهامش أقل من الحد الأدنى؛ يبقى للموظف
+      if (!supplier.adapter.quotesLivePrice) {
+        const cap = purchaseCap(item, link.providerCost);
+        if (cap.saleCeiling !== undefined && cap.maxUnitCost < Number(link.providerCost)) {
+          await this.alertNoResend(item.id, open.providerId, 'below_sale_price', open.id);
+          return waiting;
+        }
+      }
       // يُعاد ما أُرسل أول مرة تمامًا: العرض نفسه وحدّ السعر نفسه (لا حدّ الربط بعد أن رفعته مراقبة الأسعار)
       const sent = { ...link, providerSku: open.sku ?? link.providerSku, providerCost: open.maxUnitCost ?? link.providerCost };
       outcome = (await this.submit(item, sent, supplier, this.decryptInputs(item.inputs), key)).outcome;
@@ -1209,6 +1218,7 @@ export class ProviderEngine {
       supplier_inactive: 'المورّد أو ربطه بالمنتج معطّل فلا يُعاد إرساله إليه',
       link_removed: 'حُذف ربط المنتج بهذا المورّد فلا يُعاد إرساله إليه',
       sku_changed: 'تغيّر عرض المنتج عند المورّد بعد الإرسال، فلا يُعاد الإرسال بعرض آخر ولا بالقديم دون موظف',
+      below_sale_price: 'صارت تكلفة المورّد فوق حدّ الشراء لهذا الطلب (ما دفعه الزبون أو هامش الجملة) فلا يُعاد إرساله',
       order_refunded: 'استُرجع مبلغ الطلب',
       order_cancelled: 'أُلغي الطلب',
     };
