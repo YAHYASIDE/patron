@@ -166,6 +166,22 @@ second purchase. Test offer 999 proves the token without real stock.
   `supplier.legacy_codes_redacted.v1`) copies plain pins from old `provider_calls.responseBody`
   into `supplier_held_results` (`legacy_log`) and then strips them. Admin order page shows the
   open supplier order, held codes with «كشف الأكواد المحجوزة», and the deliver-and-close form.
+- **Payment review round 2:** `provider_calls.watchUntil` (migration
+  `20261219020000_provider_call_watch`): every supplier order closed without proof it was not
+  executed (not-found release, `closeSupplierOrder`, deliver-and-close) is looked up hourly for 72 h
+  (`dueForReconcile().watch` → `watchReleased`, lookup only, never a re-send); if it appears its
+  codes are held (`after_release` / `after_staff_close` / `after_manual`) + URGENT, once per ref.
+  `retry()` is 409 `SUPPLIER_ORDER_OPEN` whenever an open order exists (any item status), and
+  `fulfilItem` never submits when one exists: it follows it like the reconciler (`followOpen`).
+  Every intent is written `tracked=true`. Deliver-and-close needs `orders.retry` +
+  `orders.fulfil_manual`, 10 min since the intent (`ITEM_TOO_RECENT`), and raises URGENT
+  `supplier.closed_by_manual_delivery`. The not-found pin respects provider/link `isActive`
+  (else `pinned_supplier_unavailable`, left for staff); `closeSupplierOrder` on a FAILED item with a
+  pin clears it (`order_not_found_unpinned`, audited `orders.clear_supplier_pin`, same key), and
+  closes an open row on a REFUNDED/CANCELLED item without changing it. `supplier.no_resend` is raised
+  once per open row and reason; re-sends never go to a disabled supplier/link. Legacy redaction
+  uses `providerRef = legacy:<provider_calls.id>`, strips a row only when every missing code was
+  stored, and sends one owner notice `supplier.legacy_codes_held` with counts.
 - «أظهر وفعّل» (`activateAvailable`, owner-triggered): a supplier price above `providerCost`
   or above our price **raises our selling price** (never lowers it) to cost
   +10% after discount, and fixed MRU prices to the same floor. It sets
