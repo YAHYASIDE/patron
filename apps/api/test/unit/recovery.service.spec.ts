@@ -66,7 +66,7 @@ describe('RecoveryService', () => {
         create: jest.fn(),
       },
       auditLog: { create: jest.fn() },
-      $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
       // معاملة الإكمال (مصفوفة) تعيد []؛ معاملة إصدار الرمز (دالة) تعمل على النسخة نفسها
       $transaction: jest.fn().mockImplementation((arg: unknown) => (typeof arg === 'function' ? arg(prisma) : Promise.resolve([]))),
     };
@@ -118,7 +118,7 @@ describe('RecoveryService', () => {
       expect(captureOutbox.lastCode(NEW)).toBe('246810');
       const token = prisma.verificationToken.create.mock.calls[0][0].data;
       // بصمة HMAC بمفتاح الخادم، لا SHA-256 مجرد
-      expect(token).toMatchObject({ purpose: 'ACCOUNT_RECOVERY', codeHash: 'h1:mac(otp-code):u1:ACCOUNT_RECOVERY:246810' });
+      expect(token).toMatchObject({ purpose: 'ACCOUNT_RECOVERY', codeHash: 'h1:mac(otp:ar):u1:246810' });
       expect(token.codeHash).not.toBe(sha('246810'));
       expect(token.codeEnc).toBeUndefined(); // nothing readable for the relay page
 
@@ -240,7 +240,7 @@ describe('RecoveryService', () => {
   });
 
   describe('the customer finishes with the code', () => {
-    const live = { id: 't1', codeHash: sha('246810'), attempts: 0, expiresAt: new Date(Date.now() + 60_000) };
+    const live = { id: 't1', codeHash: sha('246810'), attempts: 0, createdAt: new Date('2026-12-01T00:00:00Z'), expiresAt: new Date(Date.now() + 60_000) };
 
     it('sets the password, makes the new number the account\'s (verified) and ends every session', async () => {
       prisma.verificationToken.findFirst.mockResolvedValue(live);

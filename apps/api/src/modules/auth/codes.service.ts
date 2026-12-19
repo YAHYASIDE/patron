@@ -1,5 +1,6 @@
 import {
-  BadGatewayException, BadRequestException, ConflictException, HttpException, HttpStatus, Inject, Injectable,
+  BadGatewayException, BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable,
+  NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, VerificationPurpose } from '@prisma/client';
@@ -11,9 +12,10 @@ import { SMS_SENDER, SmsSender } from './senders/sms-sender';
 import { EMAIL_SENDER, EmailSender } from './senders/email-sender';
 import { codeEmail } from './senders/messages';
 import {
-  ACCOUNT_SCOPE, BudgetVerdict, GROUP_LABEL, budgetIdentifier, budgetSettings, groupOf, judgeBudget, maskForAlert, purposesOf,
+  ACCOUNT_SCOPE, BudgetVerdict, CodeGroup, GROUP_LABEL, PURPOSE_TAG, REOPEN_REASON, budgetIdentifier, budgetSettings, groupOf,
+  judgeBudget, maskForAlert, purposesOf,
 } from './code-budget';
-import { isStaffAccount, roleNamesOf } from './account-roles';
+import { isOwnerActor, isStaffAccount, roleNamesOf } from './account-roles';
 
 /** Where a code goes: an E.164 number or an email address. */
 export interface Destination {
@@ -31,6 +33,16 @@ const PROVIDER_PREFIX = 'provider:';
  * رمز قديم خُزّن بـ SHA-256 مجرد، يُقبل حتى تنتهي صلاحيته (30 دقيقة على الأكثر).
  */
 const HMAC_PREFIX = 'h1:';
+/**
+ * تاريخ قطع ثابت لبصمات SHA-256 القديمة: الرموز تعيش 30 دقيقة على الأكثر، فكل رمز أُنشئ
+ * قبل نشر بصمات HMAC انتهى قبل هذا التاريخ بكثير. بعده لا يُقبل أي رمز بلا بادئة، فيمكن
+ * حذف هذا الفرع في أي إصدار لاحق.
+ */
+const LEGACY_SHA256_UNTIL = new Date('2027-01-01T00:00:00Z');
+/** ثوانٍ يُطلب انتظارها حين يكون طلب آخر للحساب نفسه قيد الإصدار (القفل مشغول). */
+const BUSY_RETRY_SECONDS = 2;
+const CODE_LIMIT = 'auth.code_limit';
+const CODE_SPIKE = 'auth.code_spike';
 
 export const invalidCode = () =>
   new BadRequestException({ error: 'INVALID_CODE', message: 'Invalid or expired code' });
@@ -123,8 +135,10 @@ export class CodesService {
 
     const now = Date.now();
     const outcome = await this.prisma.$transaction(async (tx): Promise<IssueOutcome> => {
-      // طلبات الحساب الواحد تمر واحدًا تلو الآخر: لا يتجاوز سباقُ طلبات متوازية المهلة أو السقف
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`otp-issue:${user.id}`}, 0))`;
+      // طلبات الحساب الواحد تمر واحدًا تلو الآخر: لا يتجاوز سباقُ طلبات متوازية المهلة أو السقف.
+      // قفل «جرّب» لا ينتظر: طلب آخر قيد الإصدار يُرد كالمهلة، فلا تمسك طلبات متوازية اتصالات المجمع
+      const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtextextended(${`otp-issue:${user.id}`}, 0)) AS locked`;
+      if (!lock?.locked) return { refused: { ok: false, reason: 'gap', retryAfter: BUSY_RETRY_SECONDS } };
 
       if (relay) {
         const live = await tx.verificationToken.findFirst({
@@ -228,8 +242,8 @@ export class CodesService {
     } else if (token.codeHash.startsWith(HMAC_PREFIX)) {
       ok = this.crypto.timingSafeEquals(token.codeHash, this.digest(userId, purpose, code));
     } else {
-      // رمز حيّ قديم خُزّن بـ SHA-256 قبل هذا الإصدار: يُقبل حتى تنتهي صلاحيته
-      ok = this.crypto.timingSafeEquals(token.codeHash, this.crypto.sha256(code));
+      // رمز حيّ قديم خُزّن بـ SHA-256 قبل هذا الإصدار: يُقبل حتى تنتهي صلاحيته، وقبل تاريخ القطع فقط
+      ok = token.createdAt < LEGACY_SHA256_UNTIL && this.crypto.timingSafeEquals(token.codeHash, this.crypto.sha256(code));
     }
     if (!ok) {
       await this.recordGuess(userId, purpose, false);
@@ -244,75 +258,174 @@ export class CodesService {
     await this.recordGuess(userId, purpose, true);
   }
 
-  /** بصمة الرمز المخزنة: HMAC مربوط بالحساب والغرض، فبصمة رمز لا تصلح لحساب أو غرض آخر. */
+  /**
+   * بصمة الرمز المخزنة: HMAC للحساب والرمز، بمفتاح مشتق يختلف لكل غرض (PURPOSE_TAG)، فبصمة
+   * رمز لا تصلح لحساب آخر ولا لغرض آخر. الغرض لا يدخل القيمة المبصومة نفسها.
+   */
   digest(userId: string, purpose: VerificationPurpose, code: string) {
-    return `${HMAC_PREFIX}${this.crypto.hmac(`${userId}:${purpose}:${code}`, 'otp-code')}`;
+    return `${HMAC_PREFIX}${this.crypto.hmac(`${userId}:${code}`, `otp:${PURPOSE_TAG[purpose]}`)}`;
+  }
+
+  /**
+   * إجراء الموظفين: يعيد فتح رموز حساب بلغ السقف، بسجل «إعادة فتح» يبدأ العدّ بعده (لا يُحذف
+   * شيء من التخمينات القديمة)، ويُكتب في سجل التدقيق ويُغلق تنبيه الحساب. حساب موظف أو مالك
+   * لا يعيد فتحه إلا المالك: إعادة الفتح تعيد فرص التخمين على حساب له سلطة على المتجر.
+   */
+  async reopenBudget(userId: string, actor: { id: string; roles?: string[] }, group?: CodeGroup) {
+    const user = await this.prisma.user.findFirst({
+      where: { id: userId, deletedAt: null },
+      select: { id: true, roles: { select: { role: { select: { name: true } } } } },
+    });
+    if (!user) throw new NotFoundException({ error: 'USER_NOT_FOUND', message: 'User not found' });
+    if (isStaffAccount(roleNamesOf(user.roles)) && !isOwnerActor(actor)) {
+      throw new ForbiddenException({ error: 'CODE_BUDGET_STAFF_ACCOUNT', message: 'هذا حساب موظف: لا يعيد فتح رموزه إلا المالك.' });
+    }
+    const groups: CodeGroup[] = group ? [group] : ['access', 'verify'];
+    await this.prisma.loginAttempt.createMany({
+      data: groups.map((g) => ({ identifier: budgetIdentifier(g, userId), ipAddress: ACCOUNT_SCOPE, success: true, reason: REOPEN_REASON })),
+    });
+    await this.prisma.auditLog.create({
+      data: { userId: actor.id, action: 'auth.code_budget_reset', entityType: 'User', entityId: userId, after: { groups } },
+    });
+    await this.staff.resolveFor('User', userId, [CODE_LIMIT]);
+    return { reopened: groups };
+  }
+
+  /** هل الحساب حساب موظف أو مالك؟ ميزانية رموز الدخول/الاستعادة له أشد. */
+  private async isStaff(db: Prisma.TransactionClient | PrismaService, userId: string) {
+    const user = await db.user.findUnique({ where: { id: userId }, select: { roles: { select: { role: { select: { name: true } } } } } });
+    return isStaffAccount(roleNamesOf(user?.roles));
+  }
+
+  /** ميزانية الحساب لهذا الغرض: الأشد لموظف في مجموعة الدخول/الاستعادة. */
+  private async budgetFor(db: Prisma.TransactionClient | PrismaService, userId: string, purpose: VerificationPurpose) {
+    const staff = groupOf(purpose) === 'access' && (await this.isStaff(db, userId));
+    return budgetSettings(this.config, { staff });
+  }
+
+  /** بداية العدّ: أول النافذة، أو آخر «إعادة فتح» من موظف إن كانت أحدث. */
+  private async countFrom(db: Prisma.TransactionClient | PrismaService, identifier: string, windowStart: Date) {
+    const reopened = await db.loginAttempt.findFirst({
+      where: { identifier, success: true, reason: REOPEN_REASON, createdAt: { gte: windowStart } },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    });
+    return { from: reopened?.createdAt ?? windowStart, reopenedAt: reopened?.createdAt ?? null };
   }
 
   /** حكم سقف الحساب ومهلته داخل معاملة الإصدار (بعد قفل الحساب). */
   private async budgetVerdict(tx: Prisma.TransactionClient, userId: string, purpose: VerificationPurpose, now: number) {
-    const b = budgetSettings(this.config);
+    const b = await this.budgetFor(tx, userId, purpose);
     const group = groupOf(purpose);
-    const since = new Date(now - b.windowMs);
     const identifier = budgetIdentifier(group, userId);
+    const { from } = await this.countFrom(tx, identifier, new Date(now - b.windowMs));
     const codes = await tx.verificationToken.findMany({
-      where: { userId, purpose: { in: purposesOf(group) }, createdAt: { gte: since } },
+      where: { userId, purpose: { in: purposesOf(group) }, createdAt: { gte: from } },
       orderBy: { createdAt: 'desc' },
       take: b.maxCodes,
       select: { createdAt: true, purpose: true },
     });
     const wrong = await tx.loginAttempt.findMany({
-      where: { identifier, success: false, createdAt: { gte: since } },
+      where: { identifier, success: false, createdAt: { gte: from } },
       orderBy: { createdAt: 'desc' },
       take: b.maxWrong,
       select: { createdAt: true },
     });
+    // آخر نجاح (يشمل «إعادة الفتح») يعيد المهلة إلى الصفر
     const lastOk = await tx.loginAttempt.findFirst({
-      where: { identifier, success: true, createdAt: { gte: since } },
+      where: { identifier, success: true, createdAt: { gte: from } },
       orderBy: { createdAt: 'desc' },
       select: { createdAt: true },
     });
     return judgeBudget(b, now, purpose, codes, wrong.map((w) => w.createdAt), lastOk?.createdAt);
   }
 
-  /** يسجّل تخمينًا قورن بالرمز؛ إن بلغت الأخطاء السقف يُنبَّه المالك مرة واحدة. */
+  /** يسجّل تخمينًا قورن بالرمز؛ إن بلغت الأخطاء السقف يُنبَّه المالك مرة واحدة، وكذلك موجة على المنصة. */
   private async recordGuess(userId: string, purpose: VerificationPurpose, success: boolean) {
-    const group = groupOf(purpose);
-    const identifier = budgetIdentifier(group, userId);
+    const identifier = budgetIdentifier(groupOf(purpose), userId);
     await this.prisma.loginAttempt.create({
       data: { identifier, ipAddress: ACCOUNT_SCOPE, success, reason: success ? undefined : `wrong_code:${purpose}` },
     });
     if (success) return;
-    const b = budgetSettings(this.config);
-    const wrong = await this.prisma.loginAttempt.count({
-      where: { identifier, success: false, createdAt: { gte: new Date(Date.now() - b.windowMs) } },
-    });
+    const b = await this.budgetFor(this.prisma, userId, purpose);
+    const now = Date.now();
+    const { from } = await this.countFrom(this.prisma, identifier, new Date(now - b.windowMs));
+    const wrong = await this.prisma.loginAttempt.count({ where: { identifier, success: false, createdAt: { gte: from } } });
     if (wrong >= b.maxWrong) await this.alertCapped(userId, purpose);
+    await this.alertSpike(b, now);
   }
 
   /**
-   * تنبيه المالك/الموظفين: حساب بلغ سقف الرموز. مرة واحدة لكل حساب ومجموعة ويوم (لا يعاد
-   * فتحه بتكرار الطلبات)، بلا أي رمز، والرقم مخفي إلا رمز الدولة وآخر رقمين.
+   * ميزانية عامة للتنبيه فقط: مجموع التخمينات الخاطئة على كل الحسابات في الساعة الأخيرة. عند
+   * بلوغ الحد تنبيه عاجل واحد في الساعة؛ لا إبطاء عام (سقف كل حساب يبقى يعمل). العدّ على سجلات
+   * الحسابات وحدها (ipAddress = account) فيستعمل فهرس (ipAddress, createdAt).
+   */
+  private async alertSpike(b: { globalWrongPerHour: number }, now: number) {
+    const total = await this.prisma.loginAttempt.count({
+      where: { ipAddress: ACCOUNT_SCOPE, success: false, createdAt: { gte: new Date(now - 3_600_000) } },
+    });
+    if (total < b.globalWrongPerHour) return;
+    await this.staff.notifyOnce({
+      type: CODE_SPIKE,
+      priority: 'URGENT',
+      title: 'موجة تخمين لرموز التحقق على المتجر',
+      body:
+        `${total} تخمينًا خاطئًا لرموز التحقق خلال الساعة الأخيرة على كل الحسابات (الحد ${b.globalWrongPerHour}). ` +
+        'قد يكون هجومًا على حسابات كثيرة. سقف كل حساب يبقى يعمل، ولم يُبطَّأ أحد.',
+      link: '/notifications',
+      dedupeKey: `${CODE_SPIKE}:${new Date(now).toISOString().slice(0, 13)}`,
+    });
+  }
+
+  /**
+   * تنبيه المالك/الموظفين: حساب بلغ سقف الرموز. مرة واحدة لكل حساب ومجموعة ويوم (ولكل إعادة فتح)،
+   * بلا أي رمز، والرقم مخفي إلا رمز الدولة وآخر رقمين. بعد عدد من حسابات الزبائن في اليوم يصير
+   * تنبيهًا ملخصًا واحدًا عاجلًا؛ حساب موظف ينبَّه وحده دائمًا.
    */
   private async alertCapped(userId: string, purpose: VerificationPurpose) {
     const group = groupOf(purpose);
-    const hours = Math.round(budgetSettings(this.config).windowMs / 3_600_000);
+    const now = new Date();
+    const day = now.toISOString().slice(0, 10);
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { fullName: true, phone: true, email: true, roles: { select: { role: { select: { name: true } } } } },
     });
     const staffAccount = isStaffAccount(roleNamesOf(user?.roles));
+    const b = budgetSettings(this.config, { staff: staffAccount && group === 'access' });
+    const hours = Math.round(b.windowMs / 3_600_000);
+
+    if (!staffAccount) {
+      const dayStart = new Date(`${day}T00:00:00.000Z`);
+      const today = await this.staff.countSince(CODE_LIMIT, dayStart, 'User');
+      if (today >= b.alertAccountsPerDay) {
+        await this.staff.notifyOnce({
+          type: CODE_LIMIT,
+          priority: 'URGENT',
+          title: 'حسابات كثيرة بلغت حدّ رموز التحقق اليوم',
+          body:
+            `بلغت ${b.alertAccountsPerDay} حسابات أو أكثر اليوم حدّ رموز التحقق أو التخمينات الخاطئة، فلن تصل تنبيهات منفردة ` +
+            'لبقية الحسابات اليوم. قد يكون هجومًا واسعًا. كل حساب منها موقوف الرموز مؤقتًا، والدخول بكلمة المرور أو البصمة لا يتأثر؛ ' +
+            'يُعاد فتح رموز زبون من صفحته.',
+          link: '/customers',
+          dedupeKey: `${CODE_LIMIT}:summary:${day}`,
+        });
+        return;
+      }
+    }
+
+    const { reopenedAt } = await this.countFrom(this.prisma, budgetIdentifier(group, userId), new Date(now.getTime() - b.windowMs));
     const contact = maskForAlert(user?.phone ? { kind: 'phone', to: user.phone } : user?.email ? { kind: 'email', to: user.email } : null);
     await this.staff.notifyOnce({
-      type: 'auth.code_limit',
+      type: CODE_LIMIT,
       priority: staffAccount ? 'URGENT' : 'HIGH',
       title: staffAccount ? 'محاولات تخمين رموز على حساب موظف' : 'حساب بلغ حدّ رموز التحقق',
       body:
         `${user?.fullName ?? 'حساب'} (${contact}): كثرت ${GROUP_LABEL[group]} أو التخمينات الخاطئة عليها خلال ${hours} ساعة، ` +
         'فأُوقف إصدار رموز جديدة لهذا الحساب مؤقتًا. الدخول بكلمة المرور أو البصمة لا يتأثر. ' +
-        'إن لم يكن صاحب الحساب من يطلب الرموز فقد تكون محاولة استيلاء.',
+        'إن لم يكن صاحب الحساب من يطلب الرموز فقد تكون محاولة استيلاء؛ وإن كان هو فأعد فتح رموزه من صفحته.',
       link: `/customers/${userId}`,
-      dedupeKey: `auth.code_limit:${group}:${userId}:${new Date().toISOString().slice(0, 10)}`,
+      // إعادة فتح من موظف تبدأ عدًّا جديدًا: سقف بعدها في اليوم نفسه تنبيه جديد
+      dedupeKey: `${CODE_LIMIT}:${group}:${userId}:${day}${reopenedAt ? `:r${reopenedAt.getTime()}` : ''}`,
       entityType: 'User',
       entityId: userId,
       data: { group },

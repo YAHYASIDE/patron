@@ -29,7 +29,7 @@ describe('owner break-glass reset code', () => {
       },
       auditLog: { create: jest.fn() },
       loginAttempt: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
-      $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
       $transaction: jest.fn().mockImplementation((fn: (tx: unknown) => unknown) => fn(prisma)),
     };
     crypto = {
@@ -49,7 +49,7 @@ describe('owner break-glass reset code', () => {
     const res = await issueOwnerResetCode(prisma, codes(), crypto);
     expect(res).toEqual({ channel: 'shell', code: '864201', identifier: 'owner@shop.mr' });
     const data = prisma.verificationToken.create.mock.calls[0][0].data;
-    expect(data).toMatchObject({ userId: 'own', purpose: 'PASSWORD_RESET', codeHash: 'h1:mac(otp-code):own:PASSWORD_RESET:864201' });
+    expect(data).toMatchObject({ userId: 'own', purpose: 'PASSWORD_RESET', codeHash: 'h1:mac(otp:rs):own:864201' });
     expect(data.codeHash).not.toBe(sha('864201'));
     expect(data.codeEnc).toBeUndefined();
     expect(prisma.verificationToken.updateMany).toHaveBeenCalled(); // رمز واحد حيّ

@@ -17,7 +17,7 @@ import { applyReferral } from '../agents/referrals';
 import { CodesService, Destination, emailNotConfigured, invalidCode } from './codes.service';
 import { LoginGuardService } from './login-guard.service';
 import { accountWhere, parseIdentifier } from './identifier';
-import { relayVisibleUserWhere, roleNamesOf } from './account-roles';
+import { isStaffAccount, relayVisibleUserWhere, roleNamesOf } from './account-roles';
 import {
   ChangePasswordDto,
   ForgotPasswordDto,
@@ -239,8 +239,12 @@ export class AuthService {
       || user._count.orders > 0 || user._count.passkeys > 0 || user.wallets.length > 0
       || roleNamesOf(user.roles).some((name) => name !== 'customer');
     if (guarded) {
-      // asking again within the cooldown keeps the code already on its way
-      await this.codes.issue(user, VerificationPurpose.PHONE_LOGIN, { kind: 'phone', to: dto.phone }, { onCooldown: 'skip' });
+      // حساب موظف أو مالك لا يدخل بالرمز وحده (كلمة المرور أو البصمة فقط): لا يصدر له رمز دخول،
+      // والرد نفسه، فلا يكشف الرد أن الرقم لموظف
+      if (!isStaffAccount(roleNamesOf(user.roles))) {
+        // asking again within the cooldown keeps the code already on its way
+        await this.codes.issue(user, VerificationPurpose.PHONE_LOGIN, { kind: 'phone', to: dto.phone }, { onCooldown: 'skip' });
+      }
       return { status: 'CODE_REQUIRED' };
     }
 
@@ -252,9 +256,13 @@ export class AuthService {
   /** Second step for a guarded number: the code that reached that WhatsApp/SMS. */
   async phoneLogin(dto: PhoneLoginDto, meta: RequestMeta): Promise<TokenPair> {
     await this.guard.assertAllowed(dto.phone, meta.ip);
-    const user = await this.prisma.user.findFirst({ where: { phone: dto.phone, deletedAt: null } });
+    const user = await this.prisma.user.findFirst({
+      where: { phone: dto.phone, deletedAt: null },
+      include: { roles: { select: { role: { select: { name: true } } } } },
+    });
     try {
-      if (!user) throw invalidCode();
+      // حساب موظف لا يدخل بالرمز وحده: يُرفض كالرمز الخاطئ، دون مقارنة أي رمز
+      if (!user || isStaffAccount(roleNamesOf(user.roles))) throw invalidCode();
       await this.codes.consume(user.id, VerificationPurpose.PHONE_LOGIN, dto.code, { kind: 'phone', to: dto.phone });
     } catch (err) {
       await this.guard.recordFailure(dto.phone, meta.ip, 'invalid_code');

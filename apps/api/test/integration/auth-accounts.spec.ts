@@ -275,7 +275,10 @@ describe('Accounts & sign-in (integration)', () => {
 
     it("a staff account's login and reset codes are hidden from staff with users.write; the owner sees them", async () => {
       const { user: support, number } = await staffAccount('support');
+      // حساب موظف لا يدخل بالرمز وحده: الرد نفسه ولا رمز دخول، ورمز إعادة التعيين وحده
       expect(await relayAuth.phoneStart({ phone: number }, { ip: STRANGER_IP })).toEqual({ status: 'CODE_REQUIRED' });
+      expect(await prisma.verificationToken.count({ where: { userId: support.id } })).toBe(0);
+      await relayAuth.forgotPassword({ identifier: number });
       const { user: owner, number: ownerNumber } = await staffAccount('super_admin');
       await relayAuth.forgotPassword({ identifier: ownerNumber });
       const customer = await prisma.user.create({ data: { phone: phone(), fullName: 'C', phoneVerifiedAt: new Date() } });

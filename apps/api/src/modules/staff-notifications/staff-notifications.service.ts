@@ -94,6 +94,18 @@ export class StaffNotificationsService {
     }
   }
 
+  /** عدد التنبيهات من نوع ما (ولنوع كيان ما إن أُعطي) منذ وقت؛ لا يرمي (0 عند الخطأ). */
+  async countSince(type: string, since: Date, entityType?: string): Promise<number> {
+    try {
+      return await this.prisma.staffNotification.count({
+        where: { type, createdAt: { gte: since }, ...(entityType && { entityType }) },
+      });
+    } catch (e) {
+      this.log.warn(`staff notices of ${type} not counted: ${e instanceof Error ? e.message : e}`);
+      return 0;
+    }
+  }
+
   /** The subject was dealt with (order delivered, payment reviewed…): close its notice. */
   async resolve(dedupeKey: string, tx?: Prisma.TransactionClient) {
     const db = tx ?? this.prisma;

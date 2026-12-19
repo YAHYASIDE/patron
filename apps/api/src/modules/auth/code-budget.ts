@@ -34,6 +34,22 @@ export const groupOf = (purpose: VerificationPurpose): CodeGroup =>
 
 export const purposesOf = (group: CodeGroup) => GROUPS[group];
 
+/**
+ * تسمية قصيرة محايدة لكل غرض، تدخل في اشتقاق مفتاح البصمة لا في القيمة المبصومة: بصمة رمز
+ * لغرض لا تصلح لغرض آخر. لا تُغيَّر تسمية قائمة (تبطل الرموز الحية).
+ */
+export const PURPOSE_TAG: Record<VerificationPurpose, string> = {
+  EMAIL_VERIFY: 'ev',
+  PHONE_VERIFY: 'pv',
+  PASSWORD_RESET: 'rs',
+  TWO_FACTOR: 'tf',
+  PHONE_LOGIN: 'pl',
+  ACCOUNT_RECOVERY: 'ar',
+};
+
+/** سبب سجل «إعادة فتح» يكتبه موظف: العدّ يبدأ بعده (لا يُحذف شيء). */
+export const REOPEN_REASON = 'reopened';
+
 /** معرّف سجلات الحساب في login_attempts (تخمين خاطئ = فشل، استعمال صحيح = نجاح). */
 export const budgetIdentifier = (group: CodeGroup, userId: string) => `otp:${group}:${userId}`;
 
@@ -46,17 +62,24 @@ export interface CodeBudget {
   maxWrong: number;
   gapBaseS: number;
   gapMaxS: number;
+  alertAccountsPerDay: number;
+  globalWrongPerHour: number;
 }
 
-/** القيم من `security.codeBudget.*`؛ إن غابت (اختبارات بإعداد جزئي) فالقيم الافتراضية نفسها. */
-export function budgetSettings(config: ConfigService): CodeBudget {
+/**
+ * القيم من `security.codeBudget.*`؛ إن غابت (اختبارات بإعداد جزئي) فالقيم الافتراضية نفسها.
+ * `staff`: حساب موظف أو مالك، فسقف التخمينات والرموز هو الأشد.
+ */
+export function budgetSettings(config: ConfigService, opts: { staff?: boolean } = {}): CodeBudget {
   const get = (k: keyof typeof CODE_BUDGET_DEFAULTS) => config.get<number>(`security.codeBudget.${k}`) ?? CODE_BUDGET_DEFAULTS[k];
   return {
     windowMs: get('windowHours') * 3_600_000,
-    maxCodes: get('maxCodes'),
-    maxWrong: get('maxWrongGuesses'),
+    maxCodes: get(opts.staff ? 'staffMaxCodes' : 'maxCodes'),
+    maxWrong: get(opts.staff ? 'staffMaxWrongGuesses' : 'maxWrongGuesses'),
     gapBaseS: get('gapBaseSeconds'),
     gapMaxS: get('gapMaxSeconds'),
+    alertAccountsPerDay: get('alertAccountsPerDay'),
+    globalWrongPerHour: get('globalWrongPerHour'),
   };
 }
 

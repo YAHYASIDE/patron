@@ -204,3 +204,9 @@ export class PasskeyLoginVerifyDto {
   @ApiPropertyOptional({ example: 'iPhone 15 · Safari' })
   @IsOptional() @IsString() @Length(0, 120) deviceInfo?: string;
 }
+
+export class ResetCodeBudgetDto {
+  // بلا مجموعة: تُعاد المجموعتان (الدخول/الاستعادة والتوثيق)
+  @ApiPropertyOptional({ enum: ['access', 'verify'], description: 'access = sign-in and password reset codes; verify = number/email verification' })
+  @IsOptional() @IsIn(['access', 'verify']) group?: 'access' | 'verify';
+}

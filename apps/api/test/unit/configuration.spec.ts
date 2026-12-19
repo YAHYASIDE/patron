@@ -45,7 +45,10 @@ describe('configuration', () => {
       maxLoginAttempts: 5, lockoutMinutes: 15, maxIpFailures: 30, otpTtlSeconds: 300, emailOtpTtlSeconds: 900,
       smsOtpTtlSeconds: 600, relayedOtpTtlSeconds: 1800, maxCodeAttempts: 5, resendCooldownSeconds: 60,
       // سقف الرموز لكل حساب (الأمر 003)
-      codeBudget: { windowHours: 24, maxCodes: 8, maxWrongGuesses: 20, gapBaseSeconds: 60, gapMaxSeconds: 3600 },
+      codeBudget: {
+        windowHours: 24, maxCodes: 8, maxWrongGuesses: 20, gapBaseSeconds: 60, gapMaxSeconds: 3600,
+        staffMaxWrongGuesses: 5, staffMaxCodes: 3, alertAccountsPerDay: 5, globalWrongPerHour: 200,
+      },
     });
     // phone codes go through the owner unless a provider is chosen; email is off without a key
     expect(c.auth.otpProvider).toBe('owner_relay');

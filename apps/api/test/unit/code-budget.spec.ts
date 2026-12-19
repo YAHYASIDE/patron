@@ -1,6 +1,6 @@
 import { VerificationPurpose } from '@prisma/client';
 import {
-  ACCOUNT_SCOPE, budgetIdentifier, budgetSettings, gapSeconds, groupOf, judgeBudget, maskForAlert,
+  ACCOUNT_SCOPE, PURPOSE_TAG, budgetIdentifier, budgetSettings, gapSeconds, groupOf, judgeBudget, maskForAlert,
 } from '../../src/modules/auth/code-budget';
 import { CODE_BUDGET_DEFAULTS } from '../../src/config/configuration';
 
@@ -12,10 +12,25 @@ const login = (s: number) => ({ createdAt: ago(s), purpose: VerificationPurpose.
 /** سقف رموز الحساب (الأمر 003): منطق صافٍ بلا قاعدة بيانات. */
 describe('code budget', () => {
   it('reads security.codeBudget.* and falls back to the same defaults', () => {
-    expect(B).toEqual({ windowMs: 24 * 3_600_000, maxCodes: 8, maxWrong: 20, gapBaseS: 60, gapMaxS: 3600 });
+    expect(B).toEqual({
+      windowMs: 24 * 3_600_000, maxCodes: 8, maxWrong: 20, gapBaseS: 60, gapMaxS: 3600, alertAccountsPerDay: 5, globalWrongPerHour: 200,
+    });
     expect(CODE_BUDGET_DEFAULTS.maxWrongGuesses).toBe(20);
     const custom = budgetSettings({ get: (k: string) => ({ 'security.codeBudget.maxWrongGuesses': 10, 'security.codeBudget.windowHours': 12 })[k] } as any);
     expect(custom).toMatchObject({ maxWrong: 10, windowMs: 12 * 3_600_000, maxCodes: 8 });
+  });
+
+  it('staff accounts get the stricter budget (5 wrong guesses, 3 codes a day), from config too', () => {
+    expect(budgetSettings({ get: () => undefined } as any, { staff: true })).toMatchObject({ maxWrong: 5, maxCodes: 3, windowMs: 24 * 3_600_000 });
+    const custom = budgetSettings({ get: (k: string) => ({ 'security.codeBudget.staffMaxWrongGuesses': 3 })[k] } as any, { staff: true });
+    expect(custom.maxWrong).toBe(3);
+  });
+
+  it('each purpose has a short neutral tag for the key, one per purpose, none naming a password', () => {
+    const tags = Object.values(VerificationPurpose).map((p) => PURPOSE_TAG[p]);
+    expect(new Set(tags).size).toBe(tags.length);
+    tags.forEach((t) => expect(t).toMatch(/^[a-z]{2}$/));
+    expect(tags.join(' ')).not.toMatch(/pass|pw/i);
   });
 
   it('login, reset and recovery share one budget; verification has its own', () => {

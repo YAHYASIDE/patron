@@ -41,10 +41,14 @@ describe('CodesService', () => {
         count: jest.fn().mockResolvedValue(0),
       },
       user: { findUnique: jest.fn().mockResolvedValue({ fullName: 'Sidi', phone: PHONE.to, email: null, roles: [] }) },
-      $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
       $transaction: jest.fn().mockImplementation((fn: (tx: unknown) => unknown) => fn(prisma)),
     };
-    staff = { notifyOnce: jest.fn().mockResolvedValue(true) };
+    staff = {
+      notifyOnce: jest.fn().mockResolvedValue(true),
+      countSince: jest.fn().mockResolvedValue(0),
+      resolveFor: jest.fn().mockResolvedValue(1),
+    };
     crypto = {
       sha256: sha,
       // بصمة لا تحوي الرمز، كما في الخادم (المفتاح يمثّله التصنيف هنا)
@@ -58,7 +62,7 @@ describe('CodesService', () => {
   });
 
   const live = (over: Record<string, unknown> = {}) => ({
-    id: 't1', codeHash: sha('482913'), attempts: 0, expiresAt: new Date(Date.now() + 60_000), ...over,
+    id: 't1', codeHash: sha('482913'), attempts: 0, createdAt: new Date('2026-12-01T00:00:00Z'), expiresAt: new Date(Date.now() + 60_000), ...over,
   });
 
   describe('issue', () => {
@@ -66,7 +70,7 @@ describe('CodesService', () => {
       expect(await make().issue(USER, 'PHONE_VERIFY', PHONE)).toBe('SENT');
       const data = prisma.verificationToken.create.mock.calls[0][0].data;
       // HMAC بمفتاح الخادم مربوط بالحساب والغرض، لا SHA-256 مجرد
-      expect(data.codeHash).toBe(`h1:${sha('otp-code|u1:PHONE_VERIFY:482913')}`);
+      expect(data.codeHash).toBe(`h1:${sha('otp:pv|u1:482913')}`);
       expect(data.codeHash).not.toBe(sha('482913'));
       expect(data.codeEnc).toBeUndefined();
       expect(JSON.stringify(data)).not.toContain('482913');
@@ -137,8 +141,40 @@ describe('CodesService', () => {
     it('serialises issuing per account with a transaction lock', async () => {
       await make().issue(USER, 'PHONE_LOGIN', PHONE);
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
-      expect(prisma.$executeRaw.mock.calls[0].join(' ')).toContain('pg_advisory_xact_lock');
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw.mock.calls[0].join(' ')).toContain('pg_try_advisory_xact_lock');
+    });
+
+    it('a request that cannot take the lock at once answers like the cooldown, without waiting', async () => {
+      prisma.$queryRaw.mockResolvedValue([{ locked: false }]);
+      expect(await make().issue(USER, 'PHONE_LOGIN', PHONE, { onCooldown: 'skip' })).toBe('COOLDOWN');
+      await expect(make(new OwnerRelaySmsSender()).issue(USER, 'PHONE_LOGIN', PHONE)).rejects.toMatchObject({
+        status: 429, response: { error: 'RESEND_COOLDOWN', retryAfter: expect.any(Number) },
+      });
+      expect(prisma.verificationToken.findFirst).not.toHaveBeenCalled();
+      expect(prisma.verificationToken.create).not.toHaveBeenCalled();
+    });
+
+    it('a staff account gets a stricter reset budget (5 wrong guesses, 3 codes a day)', async () => {
+      prisma.user.findUnique.mockResolvedValue({ fullName: 'Owner', phone: PHONE.to, email: null, roles: [{ role: { name: 'super_admin' } }] });
+      prisma.loginAttempt.findMany.mockResolvedValue(wrongGuesses(5));
+      expect(await make().issue(USER, 'PASSWORD_RESET', PHONE, { onCooldown: 'skip' })).toBe('LIMITED');
+      prisma.loginAttempt.findMany.mockResolvedValue([]);
+      prisma.verificationToken.findMany.mockResolvedValue([3, 2, 1].map((h) => ({ createdAt: new Date(Date.now() - h * 3_600_000), purpose: 'PASSWORD_RESET' })));
+      expect(await make().issue(USER, 'PASSWORD_RESET', PHONE, { onCooldown: 'skip' })).toBe('LIMITED');
+      // the same history for a customer is still within budget
+      prisma.user.findUnique.mockResolvedValue({ fullName: 'C', phone: PHONE.to, email: null, roles: [{ role: { name: 'customer' } }] });
+      prisma.loginAttempt.findMany.mockResolvedValue(wrongGuesses(5));
+      expect(await make().issue(USER, 'PASSWORD_RESET', PHONE, { onCooldown: 'skip' })).toBe('SENT');
+    });
+
+    it('counts from the last reopen marker staff set, ignoring older guesses and codes', async () => {
+      const reopenedAt = new Date(Date.now() - 600_000);
+      prisma.loginAttempt.findFirst.mockImplementation(({ where }: any) =>
+        Promise.resolve(where.reason === 'reopened' ? { createdAt: reopenedAt } : null));
+      await make().issue(USER, 'PASSWORD_RESET', PHONE);
+      expect(prisma.loginAttempt.findMany.mock.calls[0][0].where.createdAt).toEqual({ gte: reopenedAt });
+      expect(prisma.verificationToken.findMany.mock.calls[0][0].where.createdAt).toEqual({ gte: reopenedAt });
     });
 
     it('past the wrong-guess cap: nothing is issued, a quiet LIMITED or 429 CODE_LIMIT_REACHED with retryAfter', async () => {
@@ -172,11 +208,24 @@ describe('CodesService', () => {
       expect(text).not.toContain('482913');
     });
 
-    it('a staff account under attack is URGENT', async () => {
+    it('past a few accounts a day, customers get one urgent summary instead of a notice each', async () => {
+      prisma.loginAttempt.findMany.mockResolvedValue(wrongGuesses(20));
+      staff.countSince.mockResolvedValue(5);
+      await make(new OwnerRelaySmsSender()).issue(USER, 'PHONE_LOGIN', PHONE, { onCooldown: 'skip' });
+      expect(staff.notifyOnce).toHaveBeenCalledTimes(1);
+      const notice = staff.notifyOnce.mock.calls[0][0];
+      expect(notice).toMatchObject({ type: 'auth.code_limit', priority: 'URGENT', dedupeKey: expect.stringMatching(/^auth\.code_limit:summary:\d{4}-\d{2}-\d{2}$/) });
+      expect(notice.entityId).toBeUndefined();
+      expect(JSON.stringify(notice)).not.toContain(PHONE.to);
+    });
+
+    it('a staff account under attack is URGENT, and is always told on its own', async () => {
       prisma.loginAttempt.findMany.mockResolvedValue(wrongGuesses(20));
       prisma.user.findUnique.mockResolvedValue({ fullName: 'Owner', phone: PHONE.to, email: null, roles: [{ role: { name: 'super_admin' } }] });
-      await make(new OwnerRelaySmsSender()).issue(USER, 'PHONE_LOGIN', PHONE, { onCooldown: 'skip' });
-      expect(staff.notifyOnce.mock.calls[0][0].priority).toBe('URGENT');
+      staff.countSince.mockResolvedValue(50);
+      await make().issue(USER, 'PASSWORD_RESET', PHONE, { onCooldown: 'skip' });
+      // حساب موظف ينبَّه وحده دائمًا، حتى بعد التلخيص
+      expect(staff.notifyOnce.mock.calls[0][0]).toMatchObject({ priority: 'URGENT', entityId: 'u1' });
     });
 
     it('relay mode now waits between codes too (escalating), quietly or with RESEND_COOLDOWN', async () => {
@@ -203,7 +252,7 @@ describe('CodesService', () => {
     });
 
     it('records each compared guess on the account, and alerts when the wrong ones reach the cap', async () => {
-      prisma.verificationToken.findFirst.mockResolvedValue(live({ codeHash: `h1:${sha('otp-code|u1:PHONE_LOGIN:482913')}` }));
+      prisma.verificationToken.findFirst.mockResolvedValue(live({ codeHash: `h1:${sha('otp:pl|u1:482913')}` }));
       await expect(make().consume('u1', 'PHONE_LOGIN', '000000')).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
       expect(prisma.loginAttempt.create.mock.calls[0][0].data).toMatchObject({
         identifier: 'otp:access:u1', ipAddress: 'account', success: false, reason: 'wrong_code:PHONE_LOGIN',
@@ -218,6 +267,24 @@ describe('CodesService', () => {
       expect(prisma.loginAttempt.create.mock.calls[2][0].data).toMatchObject({ identifier: 'otp:access:u1', success: true });
     });
 
+    it('a platform-wide wave of wrong guesses raises one urgent notice per hour, without slowing anyone', async () => {
+      prisma.verificationToken.findFirst.mockResolvedValue(live({ codeHash: `h1:${sha('otp:pl|u1:482913')}` }));
+      prisma.loginAttempt.count.mockImplementation(({ where }: any) => Promise.resolve(where.identifier ? 1 : 200));
+      await expect(make().consume('u1', 'PHONE_LOGIN', '000000')).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
+      const spike = staff.notifyOnce.mock.calls.map((c: any[]) => c[0]).find((n: any) => n.type === 'auth.code_spike');
+      expect(spike).toMatchObject({ priority: 'URGENT', dedupeKey: expect.stringMatching(/^auth\.code_spike:\d{4}-\d{2}-\d{2}T\d{2}$/) });
+      // counted on the account rows only (their own index), whatever the account
+      const global = prisma.loginAttempt.count.mock.calls.map((c: any[]) => c[0].where).find((w: any) => !w.identifier);
+      expect(global).toMatchObject({ ipAddress: 'account', success: false });
+    });
+
+    it('below the platform threshold there is no wave notice', async () => {
+      prisma.verificationToken.findFirst.mockResolvedValue(live({ codeHash: `h1:${sha('otp:pl|u1:482913')}` }));
+      prisma.loginAttempt.count.mockResolvedValue(3);
+      await expect(make().consume('u1', 'PHONE_LOGIN', '000000')).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
+      expect(staff.notifyOnce).not.toHaveBeenCalled();
+    });
+
     it('a guess past the attempt limit is not compared, so it is not recorded as a guess', async () => {
       prisma.verificationToken.findFirst.mockResolvedValue(live({ attempts: 5 }));
       prisma.verificationToken.update.mockResolvedValue({ attempts: 6 });
@@ -226,14 +293,58 @@ describe('CodesService', () => {
     });
   });
 
+  describe('reopenBudget (staff action)', () => {
+    beforeEach(() => {
+      prisma.user.findFirst = jest.fn().mockResolvedValue({ id: 'u1', roles: [{ role: { name: 'customer' } }] });
+      prisma.loginAttempt.createMany = jest.fn().mockResolvedValue({ count: 2 });
+      prisma.auditLog = { create: jest.fn().mockResolvedValue({}) };
+    });
+
+    it('writes a reopen marker per group (nothing deleted), audits it and closes the notice', async () => {
+      expect(await make().reopenBudget('u1', { id: 'staff1', roles: ['support'] })).toEqual({ reopened: ['access', 'verify'] });
+      expect(prisma.loginAttempt.createMany.mock.calls[0][0].data).toEqual([
+        { identifier: 'otp:access:u1', ipAddress: 'account', success: true, reason: 'reopened' },
+        { identifier: 'otp:verify:u1', ipAddress: 'account', success: true, reason: 'reopened' },
+      ]);
+      expect(prisma.auditLog.create.mock.calls[0][0].data).toMatchObject({
+        userId: 'staff1', action: 'auth.code_budget_reset', entityType: 'User', entityId: 'u1',
+      });
+      expect(staff.resolveFor).toHaveBeenCalledWith('User', 'u1', ['auth.code_limit']);
+      await make().reopenBudget('u1', { id: 'staff1', roles: ['support'] }, 'verify');
+      expect(prisma.loginAttempt.createMany.mock.calls[1][0].data).toHaveLength(1);
+    });
+
+    it("a staff account's codes are reopened by the owner only; a missing account is 404", async () => {
+      prisma.user.findFirst.mockResolvedValue({ id: 'u1', roles: [{ role: { name: 'admin' } }] });
+      await expect(make().reopenBudget('u1', { id: 's', roles: ['admin'] })).rejects.toMatchObject({ response: { error: 'CODE_BUDGET_STAFF_ACCOUNT' } });
+      await expect(make().reopenBudget('u1', { id: 'o', roles: ['super_admin'] })).resolves.toEqual({ reopened: ['access', 'verify'] });
+      prisma.user.findFirst.mockResolvedValue(null);
+      await expect(make().reopenBudget('u1', { id: 'o', roles: ['super_admin'] })).rejects.toMatchObject({ status: 404 });
+    });
+  });
+
   describe('stored digest (HMAC, with old SHA-256 codes still accepted)', () => {
     it('accepts a new HMAC code, bound to its account and purpose', async () => {
-      const hmacRow = live({ codeHash: `h1:${sha('otp-code|u1:PHONE_VERIFY:482913')}` });
+      const hmacRow = live({ codeHash: `h1:${sha('otp:pv|u1:482913')}` });
       prisma.verificationToken.findFirst.mockResolvedValue(hmacRow);
       await make().consume('u1', 'PHONE_VERIFY', '482913');
       // the same digest does not prove the code for another purpose
       prisma.verificationToken.findFirst.mockResolvedValue(hmacRow);
       await expect(make().consume('u1', 'PHONE_LOGIN', '482913')).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
+    });
+
+    it('never puts the purpose into the hashed value: it selects the key instead', async () => {
+      const hmac = jest.spyOn(crypto, 'hmac');
+      await make().issue(USER, 'PASSWORD_RESET', PHONE);
+      expect(hmac).toHaveBeenCalledWith('u1:482913', 'otp:rs');
+      expect(hmac.mock.calls.every(([value]: any[]) => !/PASSWORD|RESET/i.test(value))).toBe(true);
+    });
+
+    it('only old SHA-256 codes made before the fixed cut-off date are accepted', async () => {
+      prisma.verificationToken.findFirst.mockResolvedValue(live({ codeHash: sha('482913'), createdAt: new Date('2027-01-01T00:00:00Z') }));
+      await expect(make().consume('u1', 'PHONE_VERIFY', '482913')).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
+      prisma.verificationToken.findFirst.mockResolvedValue(live({ codeHash: sha('482913'), createdAt: new Date('2026-12-31T23:59:00Z') }));
+      await make().consume('u1', 'PHONE_VERIFY', '482913');
     });
 
     it('still accepts a live code stored with plain SHA-256 before this release, until it expires', async () => {

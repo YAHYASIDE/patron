@@ -64,23 +64,33 @@ describe('OTP per-account cap (integration)', () => {
 
   beforeEach(async () => {
     captureOutbox.clear();
-    await prisma.role.upsert({ where: { name: 'super_admin' }, update: {}, create: { name: 'super_admin', isSystem: true } });
+    for (const name of ['super_admin', 'support']) {
+      await prisma.role.upsert({ where: { name }, update: {}, create: { name, isSystem: true } });
+    }
     await prisma.currency.upsert({
       where: { code: 'USD' }, update: {},
       create: { code: 'USD', nameAr: 'دولار', nameEn: 'US Dollar', symbol: '$', isBase: true },
     });
   });
 
-  async function owner() {
+  /** حساب محميّ (رقم موثّق وكلمة مرور): زبون افتراضيًا، أو بدور موظف/مالك. */
+  async function account(role?: string) {
     const number = phone();
-    const role = await prisma.role.findUniqueOrThrow({ where: { name: 'super_admin' } });
+    const r = role ? await prisma.role.findUniqueOrThrow({ where: { name: role } }) : null;
     const user = await prisma.user.create({
       data: {
-        phone: number, fullName: 'Owner', phoneVerifiedAt: new Date(), passwordHash: await crypto.hashPassword(password),
-        roles: { create: { roleId: role.id } },
+        phone: number, fullName: role ?? 'Customer', phoneVerifiedAt: new Date(), passwordHash: await crypto.hashPassword(password),
+        ...(r && { roles: { create: { roleId: r.id } } }),
       },
     });
     return { user, number };
+  }
+
+  /** حساب بلغ سقف التخمينات مباشرة (سجلات تخمين خاطئة على الحساب). */
+  async function capped(userId: string, wrong = 20) {
+    await prisma.loginAttempt.createMany({
+      data: Array.from({ length: wrong }, () => ({ identifier: `otp:access:${userId}`, ipAddress: 'account', success: false })),
+    });
   }
 
   /** يُرجع الزمن: كل ما سُجّل لهذا الحساب يصير أقدم بـ`minutes` (أطول من أي مهلة بين رموز). */
@@ -122,7 +132,7 @@ describe('OTP per-account cap (integration)', () => {
     auth.resetPassword({ identifier: number, code: await wrongCode(number), newPassword: `Xx${randomUUID()}1` }, { ip });
 
   it('repeating "ask for a code → 5 wrong guesses" from new IPs stops at the account cap; password login still works', async () => {
-    const { user, number } = await owner();
+    const { user, number } = await account();
     const maxWrong = config.get<number>('security.codeBudget.maxWrongGuesses') as number;
     const maxCodes = config.get<number>('security.codeBudget.maxCodes') as number;
     expect(maxWrong).toBeGreaterThan(0);
@@ -159,7 +169,7 @@ describe('OTP per-account cap (integration)', () => {
     expect(await issuedFor(user.id)).toBe(issued);
 
     // تنبيه واحد للمالك، بلا الرقم كاملًا ولا أي رمز
-    const notices = await prisma.staffNotification.findMany({ where: { type: 'auth.code_limit' } });
+    const notices = await prisma.staffNotification.findMany({ where: { type: 'auth.code_limit', entityType: 'User' } });
     expect(notices).toHaveLength(1);
     expect(notices[0]).toMatchObject({ entityType: 'User', entityId: user.id });
     const text = JSON.stringify(notices[0]);
@@ -167,12 +177,12 @@ describe('OTP per-account cap (integration)', () => {
     expect(text).not.toContain(number.slice(4, 10));
 
     // الدخول بكلمة المرور لا يتأثر بالسقف
-    const pair = await auth.login({ identifier: number, password }, { ip: freshIp(), userAgent: 'owner-phone' });
+    const pair = await auth.login({ identifier: number, password }, { ip: freshIp(), userAgent: 'customer-phone' });
     expect(pair.accessToken).toBeDefined();
   });
 
   it('the cap covers forgot-password + reset-password the same way, with an identical answer', async () => {
-    const { user, number } = await owner();
+    const { user, number } = await account();
     const maxWrong = config.get<number>('security.codeBudget.maxWrongGuesses') as number;
 
     let issued = 0;
@@ -191,7 +201,7 @@ describe('OTP per-account cap (integration)', () => {
   });
 
   it('an escalating wait between codes applies in relay mode too, without changing the sign-in answer', async () => {
-    const { user, number } = await owner();
+    const { user, number } = await account();
     const start = () => auth.phoneStart({ phone: number }, { ip: freshIp() });
     await expect(start()).resolves.toEqual({ status: 'CODE_REQUIRED' });
     await guessAndBurn(phoneGuess(number));
@@ -212,6 +222,106 @@ describe('OTP per-account cap (integration)', () => {
     expect(await issuedFor(user.id)).toBe(3);
   });
 
+  it('a staff account never signs in by code alone: no PHONE_LOGIN code, the same answer, and a generic refusal', async () => {
+    const { user, number } = await account('support');
+    const customer = await account();
+    const forStaff = await auth.phoneStart({ phone: number }, { ip: freshIp() });
+    const forCustomer = await auth.phoneStart({ phone: customer.number }, { ip: freshIp() });
+    expect(forStaff).toEqual(forCustomer);
+    expect(await issuedFor(user.id)).toBe(0);
+    expect(await issuedFor(customer.user.id)).toBe(1);
+
+    // حتى لو بقي رمز دخول حيّ من قبل (أُصدر قبل هذا الإصدار) لا يفتح الحساب
+    await prisma.verificationToken.create({
+      data: { userId: user.id, purpose: 'PHONE_LOGIN', codeHash: codes.digest(user.id, 'PHONE_LOGIN', '424242'), expiresAt: new Date(Date.now() + 600_000) },
+    });
+    await expect(auth.phoneLogin({ phone: number, code: '424242' }, { ip: freshIp() })).rejects.toMatchObject({
+      response: { error: 'INVALID_CODE' },
+    });
+    expect(await prisma.verificationToken.count({ where: { userId: user.id, consumedAt: null } })).toBe(1);
+  });
+
+  it("the owner's reset codes have a stricter budget; the owner's password still works", async () => {
+    const { user, number } = await account('super_admin');
+    const staffWrong = config.get<number>('security.codeBudget.staffMaxWrongGuesses') as number;
+    expect(staffWrong).toBe(5);
+
+    let issued = 0;
+    for (let i = 0; i < 4; i++) {
+      expect(await auth.forgotPassword({ identifier: number })).toEqual(await auth.forgotPassword({ identifier: phone() }));
+      const now = await issuedFor(user.id);
+      if (now === issued) break;
+      issued = now;
+      await guessAndBurn(resetGuess(number));
+      await age(user.id, 61);
+    }
+    // جولة واحدة (5 تخمينات) ثم لا رمز جديد
+    expect(issued).toBe(1);
+    const notice = await prisma.staffNotification.findFirstOrThrow({ where: { type: 'auth.code_limit', entityId: user.id } });
+    expect(notice.priority).toBe('URGENT');
+    await expect(auth.login({ identifier: number, password }, { ip: freshIp() })).resolves.toHaveProperty('accessToken');
+  });
+
+  it('staff can reopen a blocked customer: the count starts again after a marker, audited, nothing deleted', async () => {
+    const { user, number } = await account();
+    const { user: boss } = await account('super_admin');
+    await capped(user.id);
+    await auth.forgotPassword({ identifier: number });
+    expect(await issuedFor(user.id)).toBe(0);
+    expect(await prisma.staffNotification.count({ where: { type: 'auth.code_limit', entityId: user.id, resolvedAt: null } })).toBe(1);
+
+    await expect(codes.reopenBudget(user.id, { id: boss.id, roles: ['super_admin'] })).resolves.toEqual({ reopened: ['access', 'verify'] });
+    await auth.forgotPassword({ identifier: number });
+    expect(await issuedFor(user.id)).toBe(1);
+    // لا حذف: التخمينات القديمة باقية، وعلامة إعادة الفتح فوقها
+    expect(await prisma.loginAttempt.count({ where: { identifier: `otp:access:${user.id}`, success: false } })).toBe(20);
+    expect(await prisma.auditLog.count({ where: { action: 'auth.code_budget_reset', entityId: user.id, userId: boss.id } })).toBe(1);
+    expect(await prisma.staffNotification.count({ where: { type: 'auth.code_limit', entityId: user.id, resolvedAt: null } })).toBe(0);
+
+    // سقف جديد في اليوم نفسه بعد إعادة الفتح: تنبيه جديد (بعد أن احترق الرمز الحي بالتخمينات)
+    await prisma.verificationToken.updateMany({ where: { userId: user.id }, data: { consumedAt: new Date() } });
+    await age(user.id, 1);
+    await capped(user.id);
+    await age(user.id, 61);
+    await auth.forgotPassword({ identifier: number });
+    expect(await prisma.staffNotification.count({ where: { type: 'auth.code_limit', entityId: user.id, resolvedAt: null } })).toBe(1);
+  });
+
+  it("only the owner can reopen a staff account's codes", async () => {
+    const { user } = await account('support');
+    const { user: helper } = await account('support');
+    await expect(codes.reopenBudget(user.id, { id: helper.id, roles: ['support'] })).rejects.toMatchObject({
+      response: { error: 'CODE_BUDGET_STAFF_ACCOUNT' },
+    });
+  });
+
+  it('past a few accounts a day the per-account notices turn into one urgent summary', async () => {
+    const perDay = config.get<number>('security.codeBudget.alertAccountsPerDay') as number;
+    for (let i = 0; i < perDay + 2; i++) {
+      const { user, number } = await account();
+      await capped(user.id);
+      await auth.forgotPassword({ identifier: number });
+    }
+    expect(await prisma.staffNotification.count({ where: { type: 'auth.code_limit', entityType: 'User' } })).toBe(perDay);
+    const summary = await prisma.staffNotification.findMany({ where: { type: 'auth.code_limit', entityType: null } });
+    expect(summary).toHaveLength(1);
+    expect(summary[0].priority).toBe('URGENT');
+  });
+
+  it('a platform-wide wave of wrong guesses raises one urgent notice an hour', async () => {
+    const limit = config.get<number>('security.codeBudget.globalWrongPerHour') as number;
+    await prisma.loginAttempt.createMany({
+      data: Array.from({ length: limit - 1 }, (_, i) => ({ identifier: `otp:access:${randomUUID()}-${i}`, ipAddress: 'account', success: false })),
+    });
+    const { number } = await account();
+    await auth.phoneStart({ phone: number }, { ip: freshIp() });
+    await expect(phoneGuess(number)(freshIp())).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
+    await expect(phoneGuess(number)(freshIp())).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
+    const spikes = await prisma.staffNotification.findMany({ where: { type: 'auth.code_spike' } });
+    expect(spikes).toHaveLength(1);
+    expect(spikes[0].priority).toBe('URGENT');
+  });
+
   it('parallel requests for one account issue a single code', async () => {
     const number = phone();
     const user = await prisma.user.create({ data: { phone: number, fullName: 'Racer', phoneVerifiedAt: new Date() } });
@@ -220,6 +330,8 @@ describe('OTP per-account cap (integration)', () => {
       Array.from({ length: 8 }, () => direct.issue(user, 'PASSWORD_RESET', { kind: 'phone', to: number }, { onCooldown: 'skip' })),
     );
     expect(results.filter((r) => r === 'SENT')).toHaveLength(1);
+    // من لم يحصل على القفل فورًا يُرد كالمهلة، دون انتظار يمسك اتصالات المجمع
+    expect(results.filter((r) => r !== 'SENT').every((r) => r === 'COOLDOWN')).toBe(true);
     expect(await issuedFor(user.id)).toBe(1);
   });
 
@@ -232,6 +344,10 @@ describe('OTP per-account cap (integration)', () => {
     const row = await prisma.verificationToken.findFirstOrThrow({ where: { userId: user.id } });
     expect(row.codeHash).not.toBe(crypto.sha256(code));
     expect(row.codeHash.startsWith('h1:')).toBe(true);
+    // بصمة غرض لا تصلح لغرض آخر ولا لحساب آخر
+    expect(direct.digest(user.id, 'PASSWORD_RESET', code)).not.toBe(row.codeHash);
+    expect(direct.digest(randomUUID(), 'PHONE_LOGIN', code)).not.toBe(row.codeHash);
+    expect(direct.digest(user.id, 'PHONE_LOGIN', code)).toBe(row.codeHash);
     await direct.consume(user.id, 'PHONE_LOGIN', code, { kind: 'phone', to: number });
   });
 });

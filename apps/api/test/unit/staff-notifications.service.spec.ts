@@ -17,6 +17,17 @@ describe('StaffNotificationsService', () => {
     service = new StaffNotificationsService(prisma);
   });
 
+  describe('countSince', () => {
+    it('counts the notices of one type (optionally one entity type) since a time; never throws', async () => {
+      const since = new Date('2026-12-19T00:00:00Z');
+      prisma.staffNotification.count = jest.fn().mockResolvedValue(4);
+      expect(await service.countSince('auth.code_limit', since, 'User')).toBe(4);
+      expect(prisma.staffNotification.count.mock.calls[0][0]).toEqual({ where: { type: 'auth.code_limit', createdAt: { gte: since }, entityType: 'User' } });
+      prisma.staffNotification.count = jest.fn().mockRejectedValue(new Error('db down'));
+      expect(await service.countSince('auth.code_limit', since)).toBe(0);
+    });
+  });
+
   describe('notifyOnce', () => {
     it('creates the notice only if its key is new, never reopening or refreshing an old one', async () => {
       prisma.staffNotification.createMany = jest.fn().mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
