@@ -299,11 +299,12 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
         // لا طلب بهذا المفتاح الآن: لا يثبت وحده أنه لن يظهر؛ المحرّك يحرّره بعد نافذة آمنة وإجابات متتالية
         return fail('order_not_found', 'GamesDrop has no order for this transaction', true, order);
       }
-      if (code) return { status: 'PENDING', providerRef, raw: { order_id: providerRef, error: code } };
+      // رمز خطأ من order-status لا يقول شيئًا عن الطلب نفسه: تعذّر السؤال
+      if (code) return { status: 'PENDING', providerRef, raw: { order_id: providerRef, error: code, lookupFailed: true } };
       return this.toOutcome(order, order.isReturnDataForCustomer);
     } catch (err) {
       // a failed lookup proves nothing: keep waiting
-      return { status: 'PENDING', providerRef, raw: { order_id: providerRef, note: (err as Error).message } };
+      return { status: 'PENDING', providerRef, raw: { order_id: providerRef, lookupFailed: true, note: (err as Error).message } };
     }
   }
 

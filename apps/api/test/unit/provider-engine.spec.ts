@@ -742,23 +742,60 @@ describe('ProviderEngine', () => {
         expect(staff.notify).not.toHaveBeenCalled();
       });
 
-      it('the closed order itself still pending under its own ref (deliver-and-close, or a failed lookup) is not a duplicate', async () => {
-        const staff = { notify: jest.fn().mockResolvedValue(null), resolve: jest.fn().mockResolvedValue(undefined) };
-        engine = new ProviderEngine(prisma, registry, crypto, metrics, tracing, undefined, undefined, staff as any);
-        prisma.providerCall.findUnique = jest.fn().mockResolvedValue(row({ errorCode: null, responseBody: { order_id: 'be-9' } }));
-        prisma.orderItem.findUnique.mockResolvedValue({ productNameAr: 'بطاقة', quantity: 1, unitPrice: '10', order: { id: 'o-1', orderNumber: 'PTN-1', currency: 'USD' } });
-        prisma.provider.findUnique = jest.fn().mockResolvedValue({ name: 'Bulk Epin', code: 'bulkepin' });
-        primary.checkStatus = jest.fn()
-          .mockResolvedValueOnce({ status: 'PENDING', providerRef: 'be-9', raw: { order_id: 'be-9', needsStaff: 'أكواد ناقصة' } })
-          .mockRejectedValueOnce(new Error('supplier down'))
-          .mockResolvedValueOnce({ status: 'PENDING', providerRef: 'be-10', raw: { order_id: 'be-10' } });
+      describe('the closed order itself still pending under its own ref', () => {
+        let staff: { notify: jest.Mock; resolve: jest.Mock };
+        beforeEach(() => {
+          staff = { notify: jest.fn().mockResolvedValue(null), resolve: jest.fn().mockResolvedValue(undefined) };
+          engine = new ProviderEngine(prisma, registry, crypto, metrics, tracing, undefined, undefined, staff as any);
+          prisma.orderItem.findUnique.mockResolvedValue({ productNameAr: 'بطاقة', quantity: 1, unitPrice: '10', order: { id: 'o-1', orderNumber: 'PTN-1', currency: 'USD' } });
+          prisma.provider.findUnique = jest.fn().mockResolvedValue({ name: 'Bulk Epin', code: 'bulkepin' });
+        });
+        const pendingAt = (ref: string, raw: Record<string, unknown> = {}) => ({ status: 'PENDING', providerRef: ref, raw: { order_id: ref, ...raw } });
 
-        expect(await engine.watchReleased('call-rel')).toBeNull();
-        expect(await engine.watchReleased('call-rel')).toBeNull();
-        expect(staff.notify).not.toHaveBeenCalled();
-        // مرجع آخر غير الطلب المغلق: ظهور حقيقي، فيُنبَّه
-        await engine.watchReleased('call-rel');
-        expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.duplicate_purchase', priority: 'URGENT' }));
+        it('after «supplier confirmed not executed» (errorCode null) it is an urgent duplicate alert: another supplier may have bought since', async () => {
+          prisma.providerCall.findUnique = jest.fn().mockResolvedValue(row({ errorCode: null, responseBody: { order_id: 'be-9' } }));
+          primary.checkStatus = jest.fn().mockResolvedValue(pendingAt('be-9'));
+
+          expect(await engine.watchReleased('call-rel')).toBeNull();
+          expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'supplier.duplicate_purchase', priority: 'URGENT', dedupeKey: 'supplier.duplicate_purchase:item-1:be-9:pending',
+          }));
+        });
+
+        it('after deliver-and-close (closed_staff_delivered) it is not a duplicate; another ref is', async () => {
+          prisma.providerCall.findUnique = jest.fn().mockResolvedValue(row({ errorCode: 'closed_staff_delivered', responseBody: { order_id: 'be-9' } }));
+          primary.checkStatus = jest.fn()
+            .mockResolvedValueOnce(pendingAt('be-9', { needsStaff: 'أكواد ناقصة' }))
+            .mockResolvedValueOnce(pendingAt('be-10'));
+
+          expect(await engine.watchReleased('call-rel')).toBeNull();
+          expect(staff.notify).not.toHaveBeenCalled();
+          await engine.watchReleased('call-rel');
+          expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.duplicate_purchase', priority: 'URGENT' }));
+        });
+
+        it('a failed lookup (exception, or an adapter answer marked lookupFailed) is never an alert, whatever the close', async () => {
+          prisma.providerCall.findUnique = jest.fn().mockResolvedValue(row({ errorCode: null, responseBody: { order_id: 'be-9' } }));
+          primary.checkStatus = jest.fn()
+            .mockRejectedValueOnce(new Error('supplier down'))
+            .mockResolvedValueOnce(pendingAt('be-9', { lookupFailed: true, note: 'HTTP 503' }));
+
+          expect(await engine.watchReleased('call-rel')).toBeNull();
+          expect(await engine.watchReleased('call-rel')).toBeNull();
+          expect(staff.notify).not.toHaveBeenCalled();
+        });
+
+        it('deliver-and-close with no real ref: the first order found by key is the same order (ref kept, no alert)', async () => {
+          prisma.providerCall.findUnique = jest.fn().mockResolvedValue(row({ errorCode: 'closed_staff_delivered', responseBody: { order_id: 'unconfirmed:K1' } }));
+          primary.lookupByKey.mockResolvedValue(pendingAt('gd-8'));
+
+          expect(await engine.watchReleased('call-rel')).toBeNull();
+          expect(primary.lookupByKey.mock.calls[0][0]).toBe('K1');
+          expect(staff.notify).not.toHaveBeenCalled();
+          expect(prisma.providerCall.update).toHaveBeenCalledWith({
+            where: { id: 'call-rel' }, data: { responseBody: { order_id: 'gd-8', refFoundByWatch: true } },
+          });
+        });
       });
 
       it('skips rows whose watch ended, and items with a new open order', async () => {
@@ -806,13 +843,38 @@ describe('ProviderEngine', () => {
       expect(prisma.providerCall.create).toHaveBeenCalledTimes(1);
     });
 
-    it('re-sends the offer first sent, not one the product was relinked to at the same supplier meanwhile', async () => {
-      prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending('unconfirmed:K1', 'PROCESSING', false, { requestBody: { idempotencyKey: 'K1', sku: 'SKU_FIRST' } }));
+    it('re-sends with the max unit cost first sent, not a link cost raised meanwhile', async () => {
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending('unconfirmed:K1', 'PROCESSING', false, {
+        requestBody: { idempotencyKey: 'K1', sku: 'SKU_A', maxUnitCost: 5 },
+      }));
       primary.fulfil.mockResolvedValue(delivered('ext-9'));
 
       await engine.pollItem('item-1');
 
-      expect(primary.fulfil.mock.calls[0][0]).toMatchObject({ idempotencyKey: 'K1', providerSku: 'SKU_FIRST' });
+      expect(primary.fulfil.mock.calls[0][0]).toMatchObject({ idempotencyKey: 'K1', providerSku: 'SKU_A', maxUnitCost: 5 });
+    });
+
+    it.each([
+      ['the offer was changed at the same supplier', 'sku_changed', () => prisma.productProvider.findFirst.mockResolvedValue({ providerId: 'prov-1', providerSku: 'SKU_NEW', providerCost: '8' })],
+      ['the link was removed', 'link_removed', () => prisma.productProvider.findFirst.mockResolvedValue(null)],
+    ])('never re-sends when %s: urgent notice once, still open', async (_why, reason, arrange) => {
+      const staff = { notify: jest.fn().mockResolvedValue(null), resolve: jest.fn().mockResolvedValue(undefined) };
+      engine = new ProviderEngine(prisma, registry, crypto, metrics, tracing, undefined, undefined, staff as any);
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending('unconfirmed:K1', 'PROCESSING', false, { requestBody: { idempotencyKey: 'K1', sku: 'SKU_A' } }));
+      prisma.orderItem.findUnique.mockResolvedValue({ productNameAr: 'بطاقة', quantity: 1, order: { id: 'o-1', orderNumber: 'PTN-1' } });
+      prisma.provider.findUnique = jest.fn().mockResolvedValue({ name: 'FazerCards', code: 'fazercards' });
+      arrange();
+
+      expect((await engine.pollItem('item-1')).status).toBe('PROCESSING');
+      expect(primary.fulfil).not.toHaveBeenCalled();
+      expect(secondary.fulfil).not.toHaveBeenCalled();
+      expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'supplier.no_resend', priority: 'URGENT', dedupeKey: `supplier.no_resend:item-1:call-open:${reason}`,
+      }));
+      prisma.staffNotification.findUnique.mockResolvedValue({ id: 'n-1' });
+      staff.notify.mockClear();
+      await engine.pollItem('item-1');
+      expect(staff.notify).not.toHaveBeenCalled();
     });
 
     it('a transport error while re-asking keeps it pending, with no new log row', async () => {

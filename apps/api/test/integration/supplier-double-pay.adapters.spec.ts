@@ -270,6 +270,96 @@ describe('Supplier double payment guard per adapter (Postgres, real adapters ove
     });
   });
 
+  // ─────────── المراقبة بعد الإغلاق: «المورّد أكّد عدم التنفيذ» مقابل «سلّم وأغلق» ───────────
+  describe('watch after a staff close (Bulk Epin)', () => {
+    const HOST = 'https://bulkepin.test';
+    const API = '/api/public/v1';
+    const creds = { baseUrl: `${HOST}${API}`, apiKey: 'k', timeoutMs: 300, config: {} };
+    const SKU = 'giftcards:steam-us:card5';
+    const quote = () => nock(HOST).post(`${API}/quote`).reply(200, { ok: true, quote: { unit_price_usd: 0.4, total_usd: 0.4, quantity: 1, can_pay: true } });
+    const beOrder = (id: string, status: string, codes: unknown[] = [], title?: string) =>
+      ({ id, kind: 'giftcards', product_key: 'steam-us', quantity: 1, status, total_usd: 0.4, codes, ...(title && { title }) });
+
+    it('«supplier confirmed not executed», a purchase elsewhere, then the first order still processing under its ref → one urgent duplicate alert', async () => {
+      const be = await supplier('bulkepin', 0, '0.5', SKU);
+      const other = await supplier('gamesdrop', 1);
+      const second = { fulfil: jest.fn(() => Promise.resolve(delivered('gd-new'))) };
+      const engine = engineFor([{ id: be, adapter: new BulkEpinAdapter(), code: 'bulkepin', creds }, { id: other, adapter: second, code: 'gamesdrop' }]);
+      const { orderId, itemId } = await paidOrder();
+      quote();
+      nock(HOST).post(`${API}/orders`).reply(200, { ok: true, order: beOrder('be-41', 'processing') });
+      await engine.fulfilItem(itemId);
+      await prisma.$executeRaw`UPDATE "order_items" SET "updatedAt" = NOW() - INTERVAL '20 minutes' WHERE "id" = ${itemId}::uuid`;
+      await age(itemId, 20);
+      await orders.closeSupplierOrder(orderId, itemId, adminId, 'قال المورّد إنه لم ينفّذه');
+      // Bulk Epin أولًا بمفتاح جديد يرفض، فيشتري GamesDrop (شراء مشروع بعد تأكيد المورّد)
+      quote();
+      nock(HOST).post(`${API}/orders`).reply(402, { ok: false, code: 'insufficient_balance' });
+      await engine.retry(itemId);
+      expect(second.fulfil).toHaveBeenCalledTimes(1);
+      expect((await item(itemId)).status).toBe('DELIVERED');
+
+      nock(HOST).get(`${API}/orders/be-41`).reply(200, { ok: true, order: beOrder('be-41', 'processing') });
+      await dueWatch(itemId);
+      await reconcile(engine);
+      const alerts = await urgent('supplier.duplicate_purchase');
+      expect(alerts.map((a) => a.dedupeKey)).toEqual([`supplier.duplicate_purchase:${itemId}:be-41:pending`]);
+      // مرة واحدة: لا يُعاد في الساعة التالية
+      nock(HOST).get(`${API}/orders/be-41`).reply(200, { ok: true, order: beOrder('be-41', 'processing') });
+      await dueWatch(itemId);
+      await reconcile(engine);
+      expect(await urgent('supplier.duplicate_purchase')).toHaveLength(1);
+    });
+
+    it('deliver-and-close of an unconfirmed order: the first order found by key is that order (ref kept, no alert); its late codes are held with one alert', async () => {
+      const be = await supplier('bulkepin', 0, '0.5', SKU);
+      const engine = engineFor([{ id: be, adapter: new BulkEpinAdapter(), code: 'bulkepin', creds }]);
+      const { orderId, itemId } = await paidOrder();
+      quote();
+      nock(HOST).post(`${API}/orders`).delay(1000).reply(200, { ok: true, order: beOrder('be-55', 'processing') });
+      await engine.fulfilItem(itemId);
+      const [intent] = await openRows(itemId);
+      const key = keyOf(intent);
+      await age(itemId, 20);
+      await orders.deliverManually(orderId, itemId, { values: ['OWN'] }, adminId, { note: 'نفّذه المورّد وسلّمته يدويًا' });
+      const [row] = await prisma.providerCall.findMany({ where: { orderItemId: itemId, endpoint: 'fulfil' } });
+      expect(row.errorCode).toBe('closed_staff_delivered');
+
+      nock(HOST).get(`${API}/orders`).query(true).reply(200, { ok: true, orders: [beOrder('be-55', 'processing', [], `Patron ${key}`)] });
+      nock(HOST).get(`${API}/orders/be-55`).reply(200, { ok: true, order: beOrder('be-55', 'processing') });
+      await dueWatch(itemId);
+      await reconcile(engine);
+      expect(await urgent('supplier.duplicate_purchase')).toHaveLength(0);
+      expect((await prisma.providerCall.findUniqueOrThrow({ where: { id: row.id } })).responseBody).toMatchObject({ order_id: 'be-55' });
+
+      // بعدها يُسأل بالمرجع المحفوظ: ما زال يُنفَّذ، ثم يسلّم
+      nock(HOST).get(`${API}/orders/be-55`).reply(200, { ok: true, order: beOrder('be-55', 'processing') });
+      await dueWatch(itemId);
+      await reconcile(engine);
+      expect(await urgent('supplier.duplicate_purchase')).toHaveLength(0);
+      nock(HOST).get(`${API}/orders/be-55`).reply(200, { ok: true, order: beOrder('be-55', 'completed', ['BE-LATE-55']) });
+      await dueWatch(itemId);
+      await reconcile(engine);
+      const held = await prisma.supplierHeldResult.findMany({ where: { orderItemId: itemId } });
+      expect(held.map((h) => crypto.decrypt(h.valueEnc))).toEqual(['BE-LATE-55']);
+      expect(await urgent('supplier.duplicate_purchase')).toHaveLength(1);
+    });
+
+    it('deliver-and-close counts in today\'s supplier spend exactly as before the marker', async () => {
+      const be = await supplier('bulkepin', 0, '0.5', SKU);
+      const engine = engineFor([{ id: be, adapter: new BulkEpinAdapter(), code: 'bulkepin', creds }]);
+      const { orderId, itemId } = await paidOrder();
+      quote();
+      nock(HOST).post(`${API}/orders`).reply(200, { ok: true, order: beOrder('be-60', 'completed', []) });
+      await engine.fulfilItem(itemId);
+      const before = await engine.spentToday(be);
+      expect(before).toBeCloseTo(0.4);
+      await age(itemId, 20);
+      await orders.deliverManually(orderId, itemId, { values: ['OWN'] }, adminId, { note: 'أكواد ناقصة' });
+      expect(await engine.spentToday(be)).toBeCloseTo(before);
+    });
+  });
+
   // ─────────── FazerCards ───────────
   describe('FazerCards', () => {
     const FZ = 'https://api.fzr.cards';
@@ -413,21 +503,57 @@ describe('Supplier double payment guard per adapter (Postgres, real adapters ove
       expect(second.fulfil).not.toHaveBeenCalled();
     });
 
-    it('the product is relinked to another FazerCards offer while unconfirmed: the re-send carries the offer first sent, not the new one', async () => {
+    it('the product is relinked to another FazerCards offer while unconfirmed: nothing is re-sent (neither offer); staff are told once', async () => {
       const sent: Sent[] = [];
-      const { itemId, engine, fz } = await timedOut(sent);
+      const { itemId, engine, fz, second } = await timedOut(sent);
       // المالك (أو «ربط العروض الأرخص») يغيّر عرض المنتج عند المورّد نفسه أثناء الانتظار
       const setupSvc = new ProviderSetupService(prisma, {} as any, crypto, {} as any, staff);
       await setupSvc.link(fz, { productId, providerSku: 'gc:gc_steam_1:card_2usd', providerCost: 0.5 }, adminId);
 
-      offers();
-      orderPosts(sent, () => [200, completed('ord-1', ['FZ-ORIGINAL'])]);
+      const any = nock(FZ).persist().post(/.*/).reply(200, completed('ord-1', ['X']));
+      await age(itemId, 1);
+      await reconcile(engine);
+      await reconcile(engine);
+
+      expect(sent).toHaveLength(1);
+      expect(any.isDone()).toBe(false);
+      expect((await item(itemId)).status).toBe('PROCESSING');
+      expect(await openRows(itemId)).toHaveLength(1);
+      expect((await urgent('supplier.no_resend')).map((n) => (n.data as { why: string }).why)).toEqual(['sku_changed']);
+      expect(second.fulfil).not.toHaveBeenCalled();
+    });
+
+    it('the FazerCards link is removed while unconfirmed: nothing is re-sent, the item stays with the supplier, staff are told once', async () => {
+      const sent: Sent[] = [];
+      const { itemId, engine, fz, second } = await timedOut(sent);
+      await prisma.productProvider.deleteMany({ where: { productId, providerId: fz } });
+      const any = nock(FZ).persist().post(/.*/).reply(200, completed('ord-1', ['X']));
+      await age(itemId, 1);
+      await reconcile(engine);
+      await reconcile(engine);
+
+      expect(any.isDone()).toBe(false);
+      expect((await item(itemId)).status).toBe('PROCESSING');
+      expect(await openRows(itemId)).toHaveLength(1);
+      expect((await urgent('supplier.no_resend')).map((n) => (n.data as { why: string }).why)).toEqual(['link_removed']);
+      expect(second.fulfil).not.toHaveBeenCalled();
+    });
+
+    it('a re-send carries the max unit cost first sent, not a link cost the price watch raised meanwhile', async () => {
+      const sent: Sent[] = [];
+      const { itemId, engine, fz } = await timedOut(sent);
+      await prisma.productProvider.updateMany({ where: { productId, providerId: fz }, data: { providerCost: 0.9 } });
+      // سعر العرض الآن 0.6: فوق الحد الأول (0.5) وتحت الحد الجديد. إعادة الإرسال تفحص السعر فلا تُرسل
+      nock(FZ).get('/api/v2/giftcards/cards').query({ category_id: 'gc_steam_1' })
+        .reply(200, { ok: true, offers: [{ card_id: 'card_1usd', name: '$1', price_usd: '0.6', stock: 5, min_order_quantity: 1, max_order_quantity: 10 }] });
+      const any = nock(FZ).persist().post(/.*/).reply(200, completed('ord-1', ['X']));
       await age(itemId, 1);
       await reconcile(engine);
 
-      expect(sent.map((s) => s.body.card_id)).toEqual(['card_1usd', 'card_1usd']);
-      expect(new Set(sent.map((s) => s.key)).size).toBe(1);
-      expect((await item(itemId)).status).toBe('DELIVERED');
+      expect(sent).toHaveLength(1);
+      expect(any.isDone()).toBe(false);
+      expect((await item(itemId)).status).toBe('PROCESSING');
+      expect(await openRows(itemId)).toHaveLength(1);
     });
   });
 

@@ -16,7 +16,7 @@ import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { TRANSFER_UNDER_REVIEW_SQL, transferUnderReview } from '../payments/transfer-review';
 import { STAFF_CLOSED_CODE, UNCONFIRMED_REF_PREFIX } from '../providers/adapters/provider-adapter.interface';
 import {
-  RELEASE_UNPINNED_CODE, STAFF_DELIVERED_CODE, findOpenSupplierOrder, findReleasedOrder, resolveUnresolvedNotice,
+  CLOSED_STAFF_DELIVERED_CODE, RELEASE_UNPINNED_CODE, STAFF_DELIVERED_CODE, findOpenSupplierOrder, findReleasedOrder, resolveUnresolvedNotice,
   supplierOrderOpen, watchUntilFromNow,
 } from '../providers/supplier-order';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
@@ -430,7 +430,11 @@ export class OrdersService {
         // يُغلق الطلب المفتوح (لا يجدّد المفتاح: نفّذه المورّد) ويُسجَّل الحسم والسبب، ثم يُسلَّم كالعادة.
         // يبقى تحت المراقبة 72 ساعة: إن سلّم المورّد بعدُ تُحجز أكواده ويُنبَّه المالك (لا دفع مزدوج صامت)
         await tx.providerCall.updateMany({ where: { orderItemId, openOrder: true }, data: { openOrder: false } });
-        await tx.providerCall.updateMany({ where: { id: open.id }, data: { tracked: true, watchUntil: watchUntilFromNow() } });
+        // وسم الحسم على سطر الشراء نفسه: المراقبة تميّزه عن «المورّد أكّد عدم التنفيذ» (لا تنبيه لبقاء طلبه هو)
+        await tx.providerCall.updateMany({
+          where: { id: open.id },
+          data: { tracked: true, watchUntil: watchUntilFromNow(), errorCode: CLOSED_STAFF_DELIVERED_CODE },
+        });
         await tx.providerCall.create({
           data: {
             providerId: open.providerId,

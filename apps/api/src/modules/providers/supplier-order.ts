@@ -17,6 +17,13 @@ export const OPEN_ORDER_INDEX = 'provider_calls_one_open_per_item';
 /** حسم الموظف «نفّذه المورّد وسلّمتُه يدويًا»: سطر status بهذا الرمز، لا يجدّد مفتاح المورّد. */
 export const STAFF_DELIVERED_CODE = 'supplier_order_closed_staff_delivered';
 
+/**
+ * سطر الشراء نفسه بعد «سلّم يدويًا وأغلق طلب المورّد»: نفّذ المورّد الطلب (أكواد ناقصة أو عالقة) وسلّم الموظف.
+ * يميّزه عن «المورّد أكّد عدم التنفيذ» (errorCode فارغ): بقاء طلبه نفسه «قيد التنفيذ» بمرجعه ليس شراءً ثانيًا،
+ * أمّا بعد تأكيد عدم التنفيذ فهو تنبيه عاجل. يبقى ضمن صرف اليوم (ProviderEngine.spentToday) كما كان قبل الوسم.
+ */
+export const CLOSED_STAFF_DELIVERED_CODE = 'closed_staff_delivered';
+
 /** «غير موجود» حرّر الطلب: الشراء التالي عند المورّد نفسه فقط ما دام تحت المراقبة. */
 export const RELEASED_CODE = 'order_not_found';
 /** حرّر الموظف الحصر بعد «غير موجود» (يبقى الطلب تحت المراقبة، ويبقى خارج صرف اليوم). */
@@ -52,6 +59,8 @@ export interface OpenSupplierOrder {
    * يُنشئ عند المورّد طلبًا ثانيًا. null لسطر قديم بلا هذا الحقل.
    */
   sku: string | null;
+  /** حدّ سعر القطعة الذي أُرسل به الطلب (requestBody.maxUnitCost)، فتُعاد بالحدّ نفسه. null لسطر قديم. */
+  maxUnitCost: number | null;
   createdAt: Date;
   checks: number;
   notFoundCount: number;
@@ -88,7 +97,7 @@ function toOpen(row: {
   id: string; providerId: string; idempotencyKey: string | null; requestBody: Prisma.JsonValue; responseBody: Prisma.JsonValue;
   createdAt: Date; checks: number; notFoundCount: number;
 }, legacy: boolean): OpenSupplierOrder {
-  const body = row.requestBody as { idempotencyKey?: unknown; sku?: unknown } | null;
+  const body = row.requestBody as { idempotencyKey?: unknown; sku?: unknown; maxUnitCost?: unknown } | null;
   const sent = body?.idempotencyKey;
   let key = row.idempotencyKey ?? (typeof sent === 'string' ? sent : null);
   const ref = refOf(row.responseBody);
@@ -104,6 +113,7 @@ function toOpen(row: {
     key,
     ref,
     sku: typeof body?.sku === 'string' && body.sku ? body.sku : null,
+    maxUnitCost: typeof body?.maxUnitCost === 'number' && body.maxUnitCost > 0 ? body.maxUnitCost : null,
     createdAt: row.createdAt,
     checks: row.checks,
     notFoundCount: row.notFoundCount,

@@ -310,7 +310,7 @@ describe('FazerCardsAdapter', () => {
 
     it('a failed lookup or a foreign ref proves nothing: the order stays pending', async () => {
       mockApi({ '/orders/ord-1': [new Error('down')] });
-      expect(await adapter.checkStatus('ord-1', creds)).toMatchObject({ status: 'PENDING', providerRef: 'ord-1' });
+      expect(await adapter.checkStatus('ord-1', creds)).toMatchObject({ status: 'PENDING', providerRef: 'ord-1', raw: { lookupFailed: true } });
       expect(await adapter.checkStatus('O1', creds)).toMatchObject({ status: 'PENDING', providerRef: 'O1' });
     });
   });

@@ -112,9 +112,12 @@ export abstract class BaseHttpAdapter {
     return this.toTransportFailure(err);
   }
 
-  /** تعذّر السؤال عن طلب قائم: لا يثبت ذلك شيئًا، فيبقى «قيد الانتظار» كما في GamesDrop. */
+  /**
+   * تعذّر السؤال عن طلب قائم: لا يثبت ذلك شيئًا، فيبقى «قيد الانتظار» كما في GamesDrop. `lookupFailed` يقرؤه
+   * المحرّك فلا يعدّ هذا الرد ظهورًا لطلب أثناء المراقبة.
+   */
   protected lookupFailed(providerRef: string, err: unknown): FulfilOutcome {
-    return { status: 'PENDING', providerRef, raw: { order_id: providerRef, note: (err as Error)?.message ?? 'lookup failed' } };
+    return { status: 'PENDING', providerRef, raw: { order_id: providerRef, lookupFailed: true, note: (err as Error)?.message ?? 'lookup failed' } };
   }
 
   /** Strip credentials before anything is persisted to provider_calls. */

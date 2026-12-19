@@ -633,6 +633,8 @@ describe('OrdersService', () => {
       await service.closeSupplierOrder('o1', 'i1', 'admin1');
       const watched = tx.providerCall.updateMany.mock.calls.find((c: any[]) => c[0].where.id === 'call-1');
       expect(watched[0].data).toMatchObject({ tracked: true, watchUntil: expect.any(Date) });
+      // «المورّد أكّد عدم التنفيذ» لا يوسم سطر الشراء: بقاء طلبه «قيد التنفيذ» تنبيه عاجل في المراقبة
+      expect(watched[0].data).not.toHaveProperty('errorCode');
     });
 
     it('closes an open order left on a REFUNDED item (close only, the item keeps its state), so it stops being polled', async () => {
@@ -739,7 +741,8 @@ describe('OrdersService', () => {
       expect(tx.providerCall.updateMany).toHaveBeenCalledWith({ where: { orderItemId: 'i1', openOrder: true }, data: { openOrder: false } });
       // يبقى تحت المراقبة 72 ساعة: إن سلّم المورّد بعدُ تُحجز أكواده
       const watched = tx.providerCall.updateMany.mock.calls.find((c: any[]) => c[0].where.id === 'call-1')[0];
-      expect(watched.data).toMatchObject({ tracked: true, watchUntil: expect.any(Date) });
+      // موسوم «سلّم وأغلق»: المراقبة لا تعدّ بقاء طلبه نفسه «قيد التنفيذ» شراءً ثانيًا
+      expect(watched.data).toMatchObject({ tracked: true, watchUntil: expect.any(Date), errorCode: 'closed_staff_delivered' });
       expect(watched.data.watchUntil.getTime() - Date.now()).toBeGreaterThan(71 * 3_600_000);
       // لا success:false (لا تجديد للمفتاح): نفّذ المورّد الطلب
       expect(tx.providerCall.updateMany.mock.calls.some((c: any[]) => c[0].data.success === false)).toBe(false);

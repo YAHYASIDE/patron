@@ -188,13 +188,19 @@ describe('GamesDropAdapter', () => {
     mockApi({ '/api/v1/offers/order-status': [resp({ orderId: 1, status: 'CANCELED', failureReason: 'supplier out' })] });
     expect(await adapter.checkStatus('1', creds)).toMatchObject({ status: 'FAILED', retryable: false });
     mockApi({ '/api/v1/offers/order-status': [resp({ orderId: 1, status: 'SUBMITTED' })] });
-    expect(await adapter.checkStatus('1', creds)).toMatchObject({ status: 'PENDING', providerRef: '1' });
+    const running = await adapter.checkStatus('1', creds);
+    expect(running).toMatchObject({ status: 'PENDING', providerRef: '1' });
+    // جواب حقيقي عن الطلب: ليس «تعذّر السؤال»
+    expect((running as { raw: { lookupFailed?: boolean } }).raw.lookupFailed).toBeUndefined();
     mockApi({ '/api/v1/offers/order-status': [resp({ orderId: 1, status: 'COMPLETED', isReturnDataForCustomer: true })] });
     expect(await adapter.checkStatus('1', creds)).toMatchObject({ status: 'PENDING' });
     mockApi({ '/api/v1/offers/order-status': [resp({ error: 'ORDER_NOT_FOUND' })] });
     expect(await adapter.checkStatus('tx:never', creds)).toMatchObject({ status: 'FAILED', errorCode: 'order_not_found' });
     mockApi({ '/api/v1/offers/order-status': [new Error('down')] });
-    expect(await adapter.checkStatus('1', creds)).toMatchObject({ status: 'PENDING' });
+    // تعذّر السؤال يُوسم فلا تعدّه المراقبة ظهورًا لطلب
+    expect(await adapter.checkStatus('1', creds)).toMatchObject({ status: 'PENDING', raw: { lookupFailed: true } });
+    mockApi({ '/api/v1/offers/order-status': [resp({ error: 'RATE_LIMIT' })] });
+    expect(await adapter.checkStatus('1', creds)).toMatchObject({ status: 'PENDING', raw: { lookupFailed: true } });
   });
 
   it('balance and health check use GET /offers/balance', async () => {

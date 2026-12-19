@@ -16,7 +16,7 @@ import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import {
-  OpenSupplierOrder, RELEASED_CODE, RELEASE_UNPINNED_CODE, findOpenSupplierOrder, findReleasedOrder, isUnconfirmed, refOf, resolveUnresolvedNotice,
+  CLOSED_STAFF_DELIVERED_CODE, OpenSupplierOrder, RELEASED_CODE, RELEASE_UNPINNED_CODE, findOpenSupplierOrder, findReleasedOrder, isUnconfirmed, refOf, resolveUnresolvedNotice,
   supplierOrderOpen, unresolvedNoticeKey, watchUntilFromNow,
 } from './supplier-order';
 
@@ -357,14 +357,24 @@ export class ProviderEngine {
         where: { productId: item.productId, providerId: open.providerId },
         include: { provider: { select: { isActive: true } } },
       });
-      if (!link) return { status: 'PROCESSING' }; // حُذف الربط: يبقى البند للموظف ليحسمه مع المورّد
+      if (!link) {
+        // حُذف الربط: لا إعادة إرسال، يبقى البند للموظف ليحسمه مع المورّد (لا «فشل» يفتح باب شراء ثانٍ)
+        await this.alertNoResend(item.id, open.providerId, 'link_removed', open.id);
+        return { status: 'PROCESSING' };
+      }
       // مورّد أو ربط عطّله المالك: إعادة الإرسال شراءٌ محتمل، فلا تُرسل إليه؛ يبقى للموظف
       if (link.isActive === false || link.provider?.isActive === false) {
         await this.alertNoResend(item.id, open.providerId, 'supplier_inactive', open.id);
         return waiting;
       }
-      // العرض الذي أُرسل به الطلب أول مرة، لا ربط المنتج الحالي: المفتاح نفسه بعرض آخر قد يكون طلبًا ثانيًا
-      const sent = open.sku && open.sku !== link.providerSku ? { ...link, providerSku: open.sku } : link;
+      // غيّر المالك عرض المنتج عند المورّد بعد الإرسال (ربما كان خاطئًا أو لمنطقة أخرى): لا إعادة إرسال بعرض آخر
+      // (المفتاح نفسه بعرض آخر قد يكون طلبًا ثانيًا) ولا بالعرض القديم دون علمه؛ يبقى للموظف
+      if (open.sku && open.sku !== link.providerSku) {
+        await this.alertNoResend(item.id, open.providerId, 'sku_changed', open.id);
+        return waiting;
+      }
+      // يُعاد ما أُرسل أول مرة تمامًا: العرض نفسه وحدّ السعر نفسه (لا حدّ الربط بعد أن رفعته مراقبة الأسعار)
+      const sent = { ...link, providerSku: open.sku ?? link.providerSku, providerCost: open.maxUnitCost ?? link.providerCost };
       outcome = (await this.submit(item, sent, supplier, this.decryptInputs(item.inputs), key)).outcome;
       // رفضُ إعادة الإرسال ليس رفضًا للطلب الأول (ربما نُفِّذ، والمورّد يرفض المفتاح المكرر): لا إغلاق ولا
       // مفتاح جديد، يبقى مفتوحًا وينبَّه الموظف مرة واحدة ليحسمه مع المورّد
@@ -573,6 +583,8 @@ export class ProviderEngine {
       : key && supplier.adapter.lookupByKey ? await this.lookup(supplier, key) : null;
     if (!outcome) return null;
     const released = row.errorCode === RELEASED_CODE || row.errorCode === RELEASE_UNPINNED_CODE;
+    // «سلّم يدويًا وأغلق»: المورّد نفّذ هذا الطلب، فبقاؤه هو نفسه «قيد التنفيذ» ليس شراءً ثانيًا
+    const staffDelivered = row.errorCode === CLOSED_STAFF_DELIVERED_CODE;
     const reason = released ? 'after_release' : 'after_staff_close';
     if (outcome.status === 'DELIVERED') {
       await this.prisma.providerCall.update({
@@ -583,12 +595,27 @@ export class ProviderEngine {
       await this.deliver(row.orderItemId, row.providerId, outcome, undefined, undefined, reason);
       return row.orderItemId;
     }
-    // الطلب المغلق نفسه ما زال «قيد التنفيذ» بمرجعه نفسه (مثل «سلّم يدويًا وأغلق» لطلب نفّذه المورّد بأكواد
-    // ناقصة، أو تعذّر السؤال): ليس طلبًا ثانيًا ولا دفعًا مزدوجًا. يُنبَّه فقط إن سلّم (أعلاه) أو ظهر طلب بمرجع آخر
-    const appeared = outcome.status === 'PENDING' && !outcome.providerRef.startsWith(UNCONFIRMED_REF_PREFIX)
-      && !(key && outcome.providerRef.endsWith(key)) && outcome.providerRef !== realRef;
+    if (outcome.status !== 'PENDING' || outcome.providerRef.startsWith(UNCONFIRMED_REF_PREFIX) || (key && outcome.providerRef.endsWith(key))) {
+      return null;
+    }
+    // تعذّر السؤال (شبكة، خطأ المورّد): لا يثبت شيئًا عن أي طلب
+    if ((outcome.raw as { lookupFailed?: unknown } | null)?.lookupFailed === true) return null;
+    if (staffDelivered) {
+      // طلب «سلّم وأغلق» بلا مرجع حقيقي: أول ما يجده السؤال بالمفتاح هو الطلب نفسه، فيُحفظ مرجعه ويُتابَع به
+      if (!realRef) {
+        const body = row.responseBody && typeof row.responseBody === 'object' && !Array.isArray(row.responseBody) ? row.responseBody : {};
+        await this.prisma.providerCall.update({
+          where: { id: row.id },
+          data: { responseBody: { ...body, order_id: outcome.providerRef, refFoundByWatch: true } as Prisma.InputJsonValue },
+        });
+        return null;
+      }
+      if (outcome.providerRef === realRef) return null;
+    }
+    // ما عدا ذلك ظهر طلب ما زال يُنفَّذ: بعد «المورّد أكّد عدم التنفيذ» أو «غير موجود» حتى بمرجعه نفسه (ربما اشتُري
+    // البند من مورّد آخر بعدها)، أو بمرجع آخر غير طلب «سلّم وأغلق»
     // مرة واحدة لكل مرجع: تنبيه حسمه المالك لا يُعاد فتحه كل ساعة
-    if (appeared) await this.alertDuplicate(row.orderItemId, row.providerId, outcome.providerRef, reason, outcome.raw, { once: 'pending' });
+    await this.alertDuplicate(row.orderItemId, row.providerId, outcome.providerRef, reason, outcome.raw, { once: 'pending' });
     return null;
   }
 
@@ -641,7 +668,7 @@ export class ProviderEngine {
       this.metrics.providerCalls.inc({ provider: code, operation: 'status', result: outcome.status.toLowerCase() });
       return outcome;
     } catch (err) {
-      return { status: 'PENDING', providerRef: ref, raw: { order_id: ref, note: `status_exception: ${(err as Error).message}` } };
+      return { status: 'PENDING', providerRef: ref, raw: { order_id: ref, lookupFailed: true, note: `status_exception: ${(err as Error).message}` } };
     }
   }
 
@@ -909,7 +936,7 @@ export class ProviderEngine {
       WHERE "providerId" = ${providerId}::uuid
         AND endpoint = 'fulfil'
         AND success = true
-        AND "errorCode" IS NULL
+        AND ("errorCode" IS NULL OR "errorCode" = ${CLOSED_STAFF_DELIVERED_CODE})
         AND "createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC')`;
     return Number(row?.spent ?? 0);
   }
@@ -1178,6 +1205,8 @@ export class ProviderEngine {
     const reason: Record<string, string> = {
       too_old: 'مضى على إرساله أكثر من 3 أيام فلا يُعاد إرساله',
       supplier_inactive: 'المورّد أو ربطه بالمنتج معطّل فلا يُعاد إرساله إليه',
+      link_removed: 'حُذف ربط المنتج بهذا المورّد فلا يُعاد إرساله إليه',
+      sku_changed: 'تغيّر عرض المنتج عند المورّد بعد الإرسال، فلا يُعاد الإرسال بعرض آخر ولا بالقديم دون موظف',
       order_refunded: 'استُرجع مبلغ الطلب',
       order_cancelled: 'أُلغي الطلب',
     };
