@@ -5,7 +5,7 @@ import { ProviderSetupService } from './provider-setup.service';
 import { RELOADLY_CENSUS_KEY } from './reloadly-census';
 import { CONNECTABLE as CONNECTABLE_CODES } from './dto/provider-setup.dto';
 import {
-  CALL_COST_SQL, COMPARE_PAGE_SIZE, STOP_FLAGS, catalogKeysFor, catalogStats, compareHavingSql, compareWhereSql, filterPairs, liveRow,
+  CALL_COST_SQL, SPENT_CALL_SQL, COMPARE_PAGE_SIZE, STOP_FLAGS, catalogKeysFor, catalogStats, compareHavingSql, compareWhereSql, filterPairs, liveRow,
   liveSummary, pageWindow, scanPairs, scanRow, stopReasonOf, type CompareFilters, type LiveRaw,
 } from './supplier-board';
 
@@ -39,7 +39,7 @@ export class SupplierBoardService {
         (SELECT count(*) FROM product_providers pp JOIN products pr ON pr.id = pp."productId" AND pr."deletedAt" IS NULL
           WHERE pp."providerId" = v.id AND pp."isActive" AND pr."isActive" AND pr.delivery = 'AUTO_PROVIDER') AS selling,
         (SELECT COALESCE(SUM(${CALL_COST_SQL}), 0) FROM provider_calls c
-          WHERE c."providerId" = v.id AND c.endpoint = 'fulfil' AND c.success
+          WHERE c."providerId" = v.id AND c.endpoint = 'fulfil' AND ${SPENT_CALL_SQL}
             AND c."createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC')) AS "spentToday",
         (SELECT count(*) FROM provider_calls c
           WHERE c."providerId" = v.id AND c.endpoint = 'fulfil' AND NOT c.success
@@ -164,10 +164,10 @@ export class SupplierBoardService {
       SELECT
         count(*) FILTER (WHERE c.success AND c."createdAt" >= now() - interval '7 days') AS ok7,
         count(*) FILTER (WHERE NOT c.success AND c."createdAt" >= now() - interval '7 days') AS failed7,
-        COALESCE(SUM(${CALL_COST_SQL}) FILTER (WHERE c.success AND c."createdAt" >= now() - interval '7 days'), 0) AS spend7,
+        COALESCE(SUM(${CALL_COST_SQL}) FILTER (WHERE ${SPENT_CALL_SQL} AND c."createdAt" >= now() - interval '7 days'), 0) AS spend7,
         count(*) FILTER (WHERE c.success) AS ok30,
         count(*) FILTER (WHERE NOT c.success) AS failed30,
-        COALESCE(SUM(${CALL_COST_SQL}) FILTER (WHERE c.success), 0) AS spend30,
+        COALESCE(SUM(${CALL_COST_SQL}) FILTER (WHERE ${SPENT_CALL_SQL}), 0) AS spend30,
         max(c."createdAt") FILTER (WHERE c.success) AS "lastOkAt"
       FROM provider_calls c
       WHERE c."providerId" = ${providerId}::uuid AND c.endpoint = 'fulfil' AND c."createdAt" >= now() - interval '30 days'`;

@@ -813,6 +813,23 @@ describe('ProviderEngine', () => {
       expect(secondary.fulfil).not.toHaveBeenCalled();
     });
 
+    it('a pinned supplier whose balance is short buys nothing anywhere: the item fails for staff, the pin stays', async () => {
+      prisma.providerCall.findFirst.mockImplementation((args: any) => Promise.resolve(args?.where?.errorCode ? releasedRow : null));
+      prisma.productProvider.findMany.mockResolvedValue([
+        { providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '8', provider: { code: 'bulkepin', balance: 1, balanceCurrency: 'USD', balanceAt: new Date() } },
+      ]);
+      secondary.fulfil.mockResolvedValue(delivered('ext-2'));
+
+      const result = await engine.fulfilItem('item-1');
+
+      // الحصر يبقى: لا انتقال إلى مورّد ممول آخر، ولا إرسال عند المورّد المحصور
+      expect(result).toMatchObject({ status: 'FAILED', error: expect.stringContaining('balance_short') });
+      expect(registry.candidatesFor).not.toHaveBeenCalled();
+      expect(primary.fulfil).not.toHaveBeenCalled();
+      expect(secondary.fulfil).not.toHaveBeenCalled();
+      expect(prisma.providerCall.create).not.toHaveBeenCalled();
+    });
+
     describe('watchReleased', () => {
       const row = (over: Record<string, unknown> = {}) => ({
         id: 'call-rel', providerId: 'prov-1', orderItemId: 'item-1', idempotencyKey: 'K1', requestBody: {}, responseBody: null,
@@ -1131,6 +1148,26 @@ describe('ProviderEngine', () => {
       expect(primary.checkStatus).not.toHaveBeenCalled();
       expect(secondary.fulfil).not.toHaveBeenCalled();
       expect(prisma.providerCall.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('a re-send ignores the balance snapshot and never moves to another supplier', async () => {
+      // رصيد المورّد صفر ومجهول عند مورّد يعلن رصيده: حارس الرصيد للشراء الجديد فقط، والطلب المفتوح يُستأنف عند مورّده
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending('unconfirmed:K1'));
+      prisma.productProvider.findFirst.mockResolvedValue({
+        providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '8', provider: { isActive: true, code: 'bulkepin', balance: 0, balanceCurrency: null, balanceAt: null },
+      });
+      registry.candidatesFor.mockResolvedValue([
+        { providerId: 'prov-2', providerSku: 'sku-a', providerCost: '8.2', priority: 0, provider: { code: 'fazercards', balance: 100, balanceCurrency: 'USD', balanceAt: new Date() } },
+      ]);
+      primary.fulfil.mockResolvedValue(delivered('ext-9'));
+
+      const result = await engine.fulfilItem('item-1');
+
+      expect(result.status).toBe('DELIVERED');
+      expect(primary.fulfil).toHaveBeenCalledTimes(1);
+      expect(primary.fulfil.mock.calls[0][0]).toMatchObject({ idempotencyKey: 'K1' });
+      expect(secondary.fulfil).not.toHaveBeenCalled();
+      expect(registry.candidatesFor).not.toHaveBeenCalled();
     });
 
     it('re-sends with the max unit cost first sent, not a link cost raised meanwhile', async () => {
