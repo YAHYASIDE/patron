@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
-import { OrderItemStatus, OrderStatus, Prisma } from '@prisma/client';
+import { OrderItemStatus, OrderStatus, PaymentGateway, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
@@ -23,6 +23,16 @@ import {
   CLOSED_STAFF_DELIVERED_CODE, OpenSupplierOrder, RELEASED_CODE, RELEASE_UNPINNED_CODE, findOpenSupplierOrder, findReleasedOrder, isUnconfirmed, refOf, resolveUnresolvedNotice,
   supplierOrderOpen, unresolvedNoticeKey, watchUntilFromNow,
 } from './supplier-order';
+import { purchaseCap } from './purchase-cap';
+import { DeferredSettingsService } from '../catalog/deferred-settings.service';
+import { deferredDeadline } from '../catalog/deferred';
+import { DeferredAwaitingService } from './deferred-awaiting.service';
+
+// حدّ الشراء في ملفه (يقرؤه أيضًا حساب «بانتظار الرصيد» دون دورة استيراد مع المحرّك)
+export { purchaseCap };
+
+/** وسائل دفع يجوز معها انتظار الرصيد ثم الاسترجاع الآلي إلى المحفظة (التسليم المؤجَّل). */
+export const DEFERRABLE_GATEWAYS: PaymentGateway[] = ['WALLET', 'MANUAL'];
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
 const OPEN_PAID_STATUSES: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
@@ -46,8 +56,6 @@ const trialOpened = (item: object) => {
 /** مفتاح علامة إيقاف الربط في metadata المنتج: { <providerId>: { at, orderNumber, unitPrice, cap } }. */
 export const CAP_STOP_KEY = 'supplierCapStop';
 
-/** هامش يبقى بين ما دفعه الزبون في القطعة وما يُدفع للمورّد (سنت بعملة الأساس). */
-const SALE_MARGIN = new Prisma.Decimal('0.01');
 /** حقول الطلب التي يقرأها حدّ الشراء (purchaseCap)، ومنها حدّ طلبات الجملة. */
 const CAP_ORDER_SELECT = { fxRate: true, fxMarkup: true, wholesaleMinMarginPercent: true } as const;
 
@@ -136,6 +144,9 @@ export class ProviderEngine {
     @Optional() private staff?: StaffNotificationsService,
     // بيانات دخول الزبون تُمحى فور التسليم
     @Optional() private sensitive?: SensitiveInputsService,
+    // التسليم المؤجَّل: بند بلا مورّد مموّل ينتظر الرصيد بدل أن يفشل؛ غيابهما = السلوك السابق
+    @Optional() private deferredSettings?: DeferredSettingsService,
+    @Optional() private awaiting?: DeferredAwaitingService,
   ) {}
 
   /**
@@ -144,7 +155,7 @@ export class ProviderEngine {
   async retry(orderItemId: string, forceProviderId?: string): Promise<FulfilmentResult & { orderId: string }> {
     const paid = await this.prisma.orderItem.findFirst({
       where: { id: orderItemId, order: { is: PAID_ORDER } },
-      select: { orderId: true, status: true },
+      select: { orderId: true, status: true, deferredRefundId: true },
     });
     if (!paid) {
       const exists = await this.prisma.orderItem.count({ where: { id: orderItemId } });
@@ -158,7 +169,7 @@ export class ProviderEngine {
         message: 'هذا البند عند المورّد ولم تُعرف نتيجته بعد. انتظر النتيجة، أو إن أكّد لك المورّد أنه لم ينفّذه فاضغط «المورّد أكّد عدم التنفيذ» ثم أعد الشراء أو استرجع المبلغ.',
       });
     }
-    if (paid.status !== 'PENDING' && paid.status !== 'FAILED') {
+    if (paid.status !== 'PENDING' && paid.status !== 'FAILED' || paid.deferredRefundId) {
       throw new BadRequestException({ error: 'ITEM_NOT_RETRYABLE', message: 'هذا البند سُلّم أو أُلغي أو استُرجع، فلا شراء له من المورّد.' });
     }
     // طلب مفتوح عند المورّد (أيًا كان حال البند): لا شراء جديد ولا إعادة إرسال من هنا. يحسمه المسوّي عند
@@ -175,6 +186,10 @@ export class ProviderEngine {
   }
 
   async fulfilItem(orderItemId: string, forceProviderId?: string): Promise<FulfilmentResult> {
+    // التسليم المؤجَّل: لا مورّد رصيده يكفي الآن → لا سؤال ولا شراء عند أي مورّد، والبند ينتظر الرصيد
+    const parked = forceProviderId ? null : await this.parkIfUnfunded(orderItemId);
+    if (parked) return parked;
+
     const item = await this.claim(orderItemId);
     if (!item) return { status: 'PROCESSING' }; // another worker owns it
 
@@ -660,6 +675,69 @@ export class ProviderEngine {
   // ─────────────── internals ───────────────
 
   /**
+   * التسليم المؤجَّل (قرار المالك، 19 ديسمبر 2026): بند مدفوع لم يُرسل بعد (PENDING)، ولا طلب مفتوح له عند مورّد،
+   * وكل روابطه المفعّلة عند مورّدين رصيدهم لا يكفي (supplier-balance.ts) → لا يُرسل إلى أي مورّد ولا يُعدّ فشلًا: يُعلَّم
+   * «بانتظار الرصيد» مع آخر موعد (وقت الدفع + المهلة) ويُنبَّه المالك بالمبلغ الناقص، وتسلّمه الدورة الدقيقية حين
+   * يُشحن الرصيد أو تسترجع ثمنه إلى المحفظة بعد الموعد. يعمل للبند المبيع مؤجَّلًا دائمًا، ولغيره ما دام الإعداد مفعّلًا.
+   * بند فشل سابقًا (FAILED) يبقى على السلوك القديم (يتولاه الموظف). null = يُكمل الشراء كالمعتاد.
+   */
+  private async parkIfUnfunded(orderItemId: string): Promise<FulfilmentResult | null> {
+    if (!this.deferredSettings) return null;
+    const item = await this.prisma.orderItem.findUnique({
+      where: { id: orderItemId },
+      select: {
+        id: true, orderId: true, productId: true, quantity: true, status: true, deferred: true,
+        awaitingBalanceAt: true, deferredDeadline: true, deferredRefundId: true,
+        order: {
+          select: {
+            paidAt: true, status: true,
+            payments: { where: { status: { in: ['CAPTURED', 'PARTIALLY_REFUNDED'] } }, select: { gateway: true } },
+          },
+        },
+      },
+    });
+    if (!item || item.status !== 'PENDING' || item.deferredRefundId || !item.order.paidAt) return null;
+    if (!OPEN_PAID_STATUSES.includes(item.order.status)) return null;
+    // الاسترجاع الآلي يعود إلى المحفظة: لا ينتظر الرصيد إلا ما دُفع من المحفظة أو بالتحويل اليدوي. ما دُفع ببطاقة
+    // (أو غيرها) يبقى على السلوك القديم (balance_short → فشل يتولاه الموظف)، فلا يتحوّل ماله رصيدًا في المتجر بلا موافقته
+    const gateway = item.order.payments[0]?.gateway;
+    if (!gateway || !DEFERRABLE_GATEWAYS.includes(gateway)) return null;
+    // أي طلب شراء ذهب إلى مورّد لهذا البند (مفتوح، غير مؤكد، محرَّر بـ«غير موجود»، أو محسوم): لا تعليم أبدًا. يمضي
+    // البند في مسار الشراء العادي بضماناته (لا شراء ثانٍ، ولا انتقال إلى مورّد آخر لطلب مفتوح أو محصور)
+    if (await this.prisma.providerCall.count({ where: { orderItemId: item.id, endpoint: 'fulfil' } })) return null;
+    const candidates = await this.registry.candidatesFor(item.productId);
+    // بلا رابط صالح: الفشل المعتاد (no_provider) يتولاه الموظف
+    if (candidates.length === 0) return null;
+    if (candidates.some((c) => funded(c.provider, Number(c.providerCost) * item.quantity))) return null;
+    const settings = await this.deferredSettings.settings();
+    if (!item.deferred && !settings.enabled) return null;
+
+    const now = new Date();
+    const deadline = item.deferredDeadline ?? deferredDeadline(item.order.paidAt, settings);
+    const parked = await this.prisma.$transaction(async (tx) => {
+      // قفل الطلب كما في الحجز: استرجاع متزامن إمّا يسبق (فلا تعليم) وإمّا ينتظر
+      await acquireLocks(tx, [{ rank: LockRank.ORDER, id: item.orderId }]);
+      // تحت القفل مرة أخرى: لا تعليم لبند ذهب طلب شرائه إلى مورّد بين القراءة والقفل
+      if (await tx.providerCall.count({ where: { orderItemId: item.id, endpoint: 'fulfil' } })) return false;
+      const { count } = await tx.orderItem.updateMany({
+        where: { id: item.id, status: 'PENDING', deferredRefundId: null, order: { is: PAID_ORDER } },
+        data: {
+          awaitingBalanceAt: item.awaitingBalanceAt ?? now,
+          deferredDeadline: deadline,
+          lastError: `awaiting_balance: no linked supplier has the balance for ${item.quantity} unit(s)`,
+        },
+      });
+      return count > 0;
+    });
+    if (!parked) return null;
+    this.logger.warn(`item ${item.id} awaits supplier balance until ${deadline.toISOString()}; no supplier was called`);
+    this.metrics.fulfilmentAttempts.inc({ result: 'awaiting_balance' });
+    // أول مرة فقط: إعادة الدورة لبند ينتظر لا تعيد الإشعار
+    if (!item.awaitingBalanceAt) await this.awaiting?.notifyOwner(item.id);
+    return { status: 'PENDING', error: 'awaiting_balance' };
+  }
+
+  /**
    * هل يكفي رصيد المورّد لشراء تكلفته `need` (بالدولار)؟ null = يكفي، وإلا السبب. يُقرأ الرصيد حيًا (5 ثوانٍ)،
    * وإن تعذّر فآخر رصيد حفظه فحص الصحة خلال 6 ساعات؛ رصيد مجهول أو بعملة أخرى = لا شراء آلي.
    */
@@ -1009,7 +1087,8 @@ export class ProviderEngine {
       if (!OPEN_PAID_STATUSES.includes(order.status)) return 0;
       const claimed = await tx.orderItem.updateMany({
         // لا شراء من المورّد لطلب لم يُدفع أو أُلغي أو استُرجع، حتى عبر «إعادة المحاولة» اليدوية
-        where: { id: orderItemId, status: { in: ['PENDING', 'FAILED'] }, order: { is: PAID_ORDER } },
+        // ولا لبند بدأ استرجاعه التلقائي بعد انتهاء مهلة التسليم المؤجَّل
+        where: { id: orderItemId, status: { in: ['PENDING', 'FAILED'] }, deferredRefundId: null, order: { is: PAID_ORDER } },
         data: { status: 'PROCESSING', attemptCount: { increment: 1 }, claimedAt: new Date() },
       });
       return claimed.count;
@@ -1502,43 +1581,6 @@ function purchaseCapOfLink(providerCost: Prisma.Decimal.Value): number {
 function dailyLimit(config: Record<string, unknown> | undefined): number | null {
   const v = config?.dailyLimit;
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
-}
-
-/**
- * أقصى ما يُدفع للمورّد في القطعة: التكلفة المتفق عليها (providerCost بعملة الأساس)، ولا
- * يتجاوز ما دفعه الزبون فعلًا في القطعة — سعرها في الطلب (unitPrice بعملة الطلب) مقسومًا على
- * سعر صرف الطلب (fxRate: وحدات عملة الطلب لكل وحدة أساس) ناقص سنت. فرفع المالك للتكلفة
- * والسعر معًا لاحقًا لا يجعل إعادة محاولة طلب قديم شراءً بخسارة.
- */
-export function purchaseCap(
-  item: {
-    unitPrice: Prisma.Decimal.Value;
-    order: {
-      fxRate: Prisma.Decimal.Value;
-      /** طلب بسعر الجملة: هامش الصرف والحد الأدنى للهامش المجمّدان مع العرض (null لطلب الزبون). */
-      fxMarkup?: Prisma.Decimal.Value | null;
-      wholesaleMinMarginPercent?: Prisma.Decimal.Value | null;
-    };
-  },
-  providerCost: Prisma.Decimal.Value,
-): { maxUnitCost: number; saleCeiling?: number } {
-  const cost = new Prisma.Decimal(providerCost);
-  const rate = new Prisma.Decimal(item.order.fxRate);
-  if (!rate.gt(0)) return { maxUnitCost: cost.toNumber() };
-  let ceiling = new Prisma.Decimal(item.unitPrice).div(rate).minus(SALE_MARGIN).toDecimalPlaces(4, Prisma.Decimal.ROUND_DOWN);
-  // سعر الجملة: لا يُدفع للمورّد أكثر مما قبضناه (بعد هامش الصرف) ÷ (1 + الحد الأدنى)، فلا يُشترى من رابط أغلى
-  // بهامش أقل من الحد الأدنى، ولا بخسارة في عملة يضاف إليها هامش صرف
-  const min = item.order.wholesaleMinMarginPercent;
-  if (min !== null && min !== undefined) {
-    const markup = new Prisma.Decimal(item.order.fxMarkup ?? 1);
-    const factor = new Prisma.Decimal(1).plus(new Prisma.Decimal(min).div(100));
-    const wholesale = new Prisma.Decimal(item.unitPrice)
-      .div(rate.mul(markup.gt(0) ? markup : 1))
-      .div(factor)
-      .toDecimalPlaces(4, Prisma.Decimal.ROUND_DOWN);
-    ceiling = Prisma.Decimal.min(ceiling, wholesale);
-  }
-  return { maxUnitCost: Prisma.Decimal.min(cost, ceiling).toNumber(), saleCeiling: ceiling.toNumber() };
 }
 
 /**

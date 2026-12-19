@@ -23,7 +23,10 @@ export const PAYMENT_WINDOW_MIN = 30;
  * own page, never here.
  * سعر الجملة (walletOnly): المحفظة وحدها، وتغيب إن لم يكفِ الرصيد فتعرض الصفحة رابط الشحن.
  */
-export function useUsableMethods(amount: number | null, currency: string | null, walletOnly = false) {
+/** وسائل الدفع المسموحة لطلب فيه منتج «يُسلَّم خلال ساعة» (تسليم مؤجَّل): يعود ماله إلى المحفظة إن تأخّر. */
+export const DEFERRED_METHODS = ['WALLET', 'MANUAL'];
+
+export function useUsableMethods(amount: number | null, currency: string | null, walletOnly = false, deferred = false) {
   const [methods, setMethods] = useState<string[] | null>(null);
 
   useEffect(() => {
@@ -33,13 +36,17 @@ export function useUsableMethods(amount: number | null, currency: string | null,
       ([codes, wallets]) => {
         if (!alive) return;
         const balance = Number(wallets.find((w) => w.currencyCode === currency)?.balance ?? 0);
-        setMethods(codes.filter((c) => (c !== 'WALLET' ? !walletOnly : balance >= amount)));
+        setMethods(
+          codes
+            .filter((c) => !deferred || DEFERRED_METHODS.includes(c))
+            .filter((c) => (c !== 'WALLET' ? !walletOnly : balance >= amount)),
+        );
       },
     );
     return () => {
       alive = false;
     };
-  }, [amount, currency, walletOnly]);
+  }, [amount, currency, walletOnly, deferred]);
 
   return methods;
 }

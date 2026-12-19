@@ -6,6 +6,8 @@ import { useIsNew } from '@/lib/fresh';
 import { money } from '@/lib/format';
 import { useT } from '@/lib/i18n';
 import FavoriteButton from './FavoriteButton';
+import { ClockIcon } from './discovery-icons';
+import { useDeferredBadge } from './DeferredNotice';
 
 const SIZES = {
   // four to a row on phones, like app icons
@@ -21,6 +23,8 @@ export default function BrandTile({ brand, size = 'md' }: { brand: Brand; size?:
   // the lowest price the customer can actually order (products are sorted by price)
   const from = brand.products.find((p) => p.inStock !== false) ?? brand.products[0];
   const isNew = useIsNew(brand);
+  const deferredBadge = useDeferredBadge();
+  const deferredOnly = !allOut && brand.products.filter((p) => p.inStock !== false).every((p) => p.deferredDelivery === true);
 
   // the heart is a sibling of the link (a button inside a link is not allowed)
   return (
@@ -59,7 +63,13 @@ export default function BrandTile({ brand, size = 'md' }: { brand: Brand; size?:
               {t('غير متوفّر')}
             </span>
           )}
-          {isNew && !allOut && (
+          {/* كل ما يُطلب منها يُسلَّم خلال ساعة (لا مورّد رصيده يكفي الآن) */}
+          {!allOut && deferredOnly && (
+            <span className="absolute inset-x-1.5 bottom-1.5 inline-flex items-center justify-center gap-1 rounded-full bg-ink-950/70 px-1.5 py-0.5 text-center text-[10px] font-extrabold leading-tight text-white">
+              <ClockIcon size={10} /> {deferredBadge(from.deferredMinutes)}
+            </span>
+          )}
+          {isNew && !allOut && !deferredOnly && (
             <span className="absolute bottom-1.5 start-1.5 rounded-full bg-teal-soft px-1.5 py-0.5 text-[10px] font-extrabold leading-none text-teal-ink">
               {t('جديد')}
             </span>

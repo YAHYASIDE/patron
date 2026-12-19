@@ -9,6 +9,7 @@ import { BulkCatalogService } from '../../src/modules/providers/bulk-catalog.ser
 import { TrialCatalogService } from '../../src/modules/providers/trial-catalog.service';
 import { ReloadlyAdapter } from '../../src/modules/providers/adapters/reloadly.adapter';
 import { SupplyFeasibilityService } from '../../src/modules/providers/supply-feasibility.service';
+import { DEFERRED_KEY, resetDeferredGate } from '../../src/modules/catalog/deferred';
 import type { CensusOffer } from '../../src/modules/providers/catalog-census';
 
 /**
@@ -164,6 +165,9 @@ describe('Trial mode: show every supplier product', () => {
     const crypto = new CryptoService({ getOrThrow: () => 'a'.repeat(64) } as any);
     const checked = new QuotesService(prisma, pricing, crypto, new ReferenceService(prisma), supply, trial);
     await trial.set(true, ownerId);
+    // قاعدة الرصيد كما قبل التسليم المؤجَّل: يطفئه المالك (وتُفحص حالة التشغيل في آخر الاختبار)
+    await prisma.systemSetting.create({ data: { key: DEFERRED_KEY, value: { enabled: false }, group: 'orders' } });
+    resetDeferredGate();
 
     // رصيد Reloadly صفر: كل منتجاته «غير متوفّر» حتى في وضع التجربة، وعرض السعر يرفض قبل الدفع
     await prisma.provider.update({ where: { code: 'reloadly' }, data: { balance: 0 } });
@@ -182,6 +186,13 @@ describe('Trial mode: show every supplier product', () => {
     // رصيد GamesDrop المعروف الذي لا يكفي يمنع أيضًا
     await prisma.provider.update({ where: { code: 'gamesdrop' }, data: { balance: 1, balanceCurrency: 'USD', balanceAt: new Date() } });
     expect((await listed())['GD-OK']).toBe(false);
+
+    // التسليم المؤجَّل مفعّل (الافتراضي): ما حجبه الرصيد وحده يظهر «يُسلَّم خلال ساعة»
+    await prisma.systemSetting.delete({ where: { key: DEFERRED_KEY } });
+    resetDeferredGate();
+    const page = await products.findAllPublic({ page: 1, limit: 50, skip: 0 } as any);
+    const shown = page.data.find((p: any) => p.sku === 'GD-OK') as any;
+    expect(shown).toMatchObject({ inStock: true, deferredDelivery: true });
   });
 
   it('owner-hidden products stay hidden in trial mode, including one the owner hides during the trial', async () => {

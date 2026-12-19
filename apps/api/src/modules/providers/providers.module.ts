@@ -30,11 +30,14 @@ import { SupplierMatchService } from './supplier-match.service';
 import { SupplierTopupsController } from './supplier-topups.controller';
 import { SupplierTopupsService } from './supplier-topups.service';
 import { SensitiveInputsService } from './sensitive-inputs.service';
+import { DeferredAwaitingService } from './deferred-awaiting.service';
+import { CatalogModule } from '../catalog/catalog.module';
 
 @Module({
-  imports: [OrdersModule], // إعادة احتساب حالة الطلب بعد «إعادة المحاولة» اليدوية
+  // OrdersModule: إعادة احتساب حالة الطلب بعد «إعادة المحاولة» اليدوية؛ CatalogModule: إعداد التسليم المؤجَّل
+  imports: [OrdersModule, CatalogModule],
   controllers: [PriceExportController, SupplierTopupsController, ProvidersController, SupplierBoardController, SupplierMatchController],
-  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, ReloadlyGiftcardsService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, PriceExportService, LegacyCodeRedactionService, SupplierMatchService, SupplierTopupsService, SensitiveInputsService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter, BulkEpinAdapter],
-  exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, SupplierTopupsService, SensitiveInputsService, BulkCatalogService, IntlAirtimeService, ReloadlyGiftcardsService, LiveQuoteService, SupplyFeasibilityService],
+  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, ReloadlyGiftcardsService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, PriceExportService, LegacyCodeRedactionService, SupplierMatchService, SupplierTopupsService, SensitiveInputsService, DeferredAwaitingService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter, BulkEpinAdapter],
+  exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, SupplierTopupsService, SensitiveInputsService, BulkCatalogService, IntlAirtimeService, ReloadlyGiftcardsService, LiveQuoteService, SupplyFeasibilityService, DeferredAwaitingService],
 })
 export class ProvidersModule {}

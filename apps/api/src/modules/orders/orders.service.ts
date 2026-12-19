@@ -160,6 +160,8 @@ export class OrdersService {
               listUnitPrice: qi.listUnitPrice,
               taxAmount: qi.taxAmount,
               plannedProviderId: qi.plannedProviderId,
+              // التسليم المؤجَّل مجمّد من عرض السعر
+              deferred: qi.deferred,
               inputs: {
                 create: qi.inputs.map((input) => ({
                   fieldKey: input.fieldKey,
@@ -1154,7 +1156,7 @@ export class OrdersService {
 /** Order columns only staff may read; the customer's API never carries them. */
 const STAFF_ONLY_ORDER_FIELDS = ['adminNote', 'idempotencyKey', 'ipAddress', 'userAgent', 'fxRateId', 'quoteId', 'version', 'agentId', 'fxMarkup', 'wholesaleMinMarginPercent'] as const;
 /** Order line columns only staff may read: what it cost us and how it was routed. */
-const STAFF_ONLY_ITEM_FIELDS = ['unitCost', 'plannedProviderId', 'fulfilledByProviderId', 'attemptCount', 'lastError', 'version', 'claimedAt'] as const;
+const STAFF_ONLY_ITEM_FIELDS = ['unitCost', 'plannedProviderId', 'fulfilledByProviderId', 'attemptCount', 'lastError', 'version', 'claimedAt', 'deferredRefundId'] as const;
 
 /** 409: أُرسل إلى المورّد للتو وربما ما زال يجيب، فلا يُغلق طلبه بعد. */
 function tooRecent() {

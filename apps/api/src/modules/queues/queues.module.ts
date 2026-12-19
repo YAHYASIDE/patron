@@ -26,6 +26,7 @@ import { CustomerModule } from '../customer/customer.module';
 import { AdminToolsModule } from '../admin-tools/admin-tools.module';
 import { AgentsModule } from '../agents/agents.module';
 import { IntelligenceModule } from '../intelligence/intelligence.module';
+import { DeferredModule } from '../deferred/deferred.module';
 
 /**
  * In production the workers run as a separate process (`npm run start:worker`)
@@ -75,6 +76,7 @@ import { IntelligenceModule } from '../intelligence/intelligence.module';
     AdminToolsModule,
     AgentsModule, // its queue: the relay hands it order events
     IntelligenceModule, // the daily scan
+    DeferredModule, // دورة التسليم المؤجَّل
   ],
   providers: [
     OutboxRelay,
@@ -142,6 +144,14 @@ export class QueuesModule implements OnModuleInit {
     await this.fulfilment.add(JOBS.POLL_PENDING, {}, {
       repeat: { pattern: '* * * * *' },
       jobId: `cron-${JOBS.POLL_PENDING}`,
+      removeOnComplete: { count: 50 },
+      removeOnFail: { count: 200 },
+    });
+
+    // التسليم المؤجَّل: تسليم ما كفى رصيد مورّده واسترجاع ما انتهت مهلته، كل دقيقة (بقفل يمنع دورتين معًا)
+    await this.fulfilment.add(JOBS.DEFERRED_SWEEP, {}, {
+      repeat: { pattern: '* * * * *' },
+      jobId: `cron-${JOBS.DEFERRED_SWEEP}`,
       removeOnComplete: { count: 50 },
       removeOnFail: { count: 200 },
     });

@@ -722,17 +722,25 @@ model OrderItem {
   product   Product @relation(fields: [productId], references: [id], onDelete: Restrict)
 
   // price/name snapshot — catalog changes must never rewrite history
-  productNameAr String
-  productNameEn String
-  quantity      Int             @default(1)
-  unitPrice     Decimal         @db.Decimal(14, 4)
-  unitCost      Decimal         @db.Decimal(14, 4)
-  lineTotal     Decimal         @db.Decimal(14, 4)
-  taxAmount     Decimal         @default(0) @db.Decimal(14, 4)
-  taxRate       Decimal?        @db.Decimal(6, 4)
-  status        OrderItemStatus @default(PENDING)
+  productNameAr     String
+  productNameEn     String
+  quantity          Int             @default(1)
+  unitPrice         Decimal         @db.Decimal(14, 4)
+  unitCost          Decimal         @db.Decimal(14, 4)
+  lineTotal         Decimal         @db.Decimal(14, 4)
+  taxAmount         Decimal         @default(0) @db.Decimal(14, 4)
+  taxRate           Decimal?        @db.Decimal(6, 4)
+  status            OrderItemStatus @default(PENDING)
   /// سعر الزبون للقطعة بعملة الطلب (للتقارير) حين بيعت بسعر الجملة.
-  listUnitPrice Decimal?        @db.Decimal(14, 4)
+  listUnitPrice     Decimal?        @db.Decimal(14, 4)
+  /// بيع «تسليمًا مؤجَّلًا» (لا مورّد رصيده يكفي عند التسعير)، مجمّد من عرض السعر.
+  deferred          Boolean         @default(false)
+  /// متى أوقفه المحرّك بانتظار رصيد المورّد (لم يُرسل إلى أي مورّد).
+  awaitingBalanceAt DateTime?
+  /// آخر موعد للتسليم: وقت الدفع + المهلة؛ بعده يُسترجع ثمنه إلى المحفظة تلقائيًا.
+  deferredDeadline  DateTime?
+  /// الاسترجاع التلقائي الوحيد لهذا البند بعد انتهاء المهلة (فريد: لا يُسترجع مرتين).
+  deferredRefundId  String?         @unique @db.Uuid
 
   // Provider chosen when the quote was priced. The engine may fail over to a
   // different one, but the cost we committed to is the frozen unitCost.
@@ -759,6 +767,7 @@ model OrderItem {
   @@index([orderId])
   @@index([status])
   @@index([productId])
+  @@index([awaitingBalanceAt])
   @@map("order_items")
 }
 
@@ -875,9 +884,12 @@ model Refund {
   status     RefundStatus @default(REQUESTED)
   gatewayRef String?
   toWallet   Boolean      @default(false)
+  /// استرجاع آلي ينسبه النظام لنفسه (انتهاء مهلة التسليم المؤجَّل): وحده يجوز بلا موظف طلبه أو نفّذه.
+  automatic  Boolean      @default(false)
 
-  requestedById String  @db.Uuid
-  requestedBy   User    @relation("RefundRequester", fields: [requestedById], references: [id], onDelete: Restrict)
+  /// null = النظام (استرجاع تلقائي، مثل انتهاء مهلة التسليم المؤجَّل)؛ مسموح فقط حين automatic.
+  requestedById String? @db.Uuid
+  requestedBy   User?   @relation("RefundRequester", fields: [requestedById], references: [id], onDelete: Restrict)
   processedById String? @db.Uuid
   processedBy   User?   @relation("RefundProcessor", fields: [processedById], references: [id], onDelete: SetNull)
 
@@ -1252,6 +1264,8 @@ model QuoteItem {
   taxAmount     Decimal  @default(0) @db.Decimal(14, 4)
   /// سعر الزبون للقطعة بعملة العرض (للتقارير) حين بيعت بسعر الجملة.
   listUnitPrice Decimal? @db.Decimal(14, 4)
+  /// لا مورّد رصيده يكفي الآن: يُباع «تسليمًا مؤجَّلًا» (محفظة أو تحويل فقط).
+  deferred      Boolean  @default(false)
 
   plannedProviderId String? @db.Uuid
 

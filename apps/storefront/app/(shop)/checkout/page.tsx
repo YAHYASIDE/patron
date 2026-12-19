@@ -9,6 +9,9 @@ import { useCart } from '@/lib/hooks';
 import { money } from '@/lib/format';
 import type { Order, Quote } from '@/lib/types';
 import { gatewayLabel, useUsableMethods } from '@/lib/payments';
+import { DEFERRED_CAP_FIX, DEFERRED_PAY_NOTE } from '@/lib/deferred';
+import DeferredNotice, { useDeferredBadge, useDeferredMinutes } from '@/components/DeferredNotice';
+import { ClockIcon } from '@/components/discovery-icons';
 import { getCurrency, repriceCart, setCurrency } from '@/lib/currency';
 import { servedCurrencies } from '@/lib/regions';
 import { dropUnavailable, removeProduct, takeRemovedNotice } from '@/lib/cart-check';
@@ -53,6 +56,8 @@ type ItemProblem = {
   max?: number;
   available?: number;
   fieldLabelAr?: string;
+  /** سبب «غير متوفر» (deferred_cap: بلغ التسليم المؤجَّل حدّه الآن). */
+  reason?: string;
 };
 function itemProblem(err: unknown): ItemProblem | null {
   if (!(err instanceof ApiError) || err.status !== 400 || !err.body) return null;
@@ -66,6 +71,7 @@ function itemProblem(err: unknown): ItemProblem | null {
     max: typeof b.max === 'number' ? b.max : undefined,
     available: typeof b.available === 'number' ? b.available : undefined,
     fieldLabelAr: typeof b.fieldLabelAr === 'string' ? b.fieldLabelAr : undefined,
+    reason: typeof b.reason === 'string' ? b.reason : undefined,
   };
 }
 
@@ -84,7 +90,12 @@ export default function CheckoutPage() {
   const [order, setOrder] = useState<Order | null>(null);
   // سعر الجملة للمندوب: المحفظة وحدها، ولا كود خصم
   const isWholesale = quote?.priceTier === 'WHOLESALE';
-  const usable = useUsableMethods(quote ? Number(quote.total) : null, quote?.currency ?? null, isWholesale);
+  // منتج «يُسلَّم خلال ساعة» (تسليم مؤجَّل): المحفظة أو التحويل فقط، فيعود المال إلى المحفظة إن تأخّر
+  const hasDeferred = !!quote?.items.some((i) => i.deferred);
+  const usable = useUsableMethods(quote ? Number(quote.total) : null, quote?.currency ?? null, isWholesale, hasDeferred);
+  // «يُسلَّم خلال …» بالمهلة التي ضبطها المالك
+  const deferredMinutes = useDeferredMinutes(hasDeferred);
+  const deferredBadge = useDeferredBadge();
   const methods = usable ?? [];
   const [gateway, setGateway] = useState<string>('');
   const [coupon, setCoupon] = useState('');
@@ -167,7 +178,10 @@ export default function CheckoutPage() {
         if (line.code === 'PRODUCT_UNAVAILABLE' || (line.code === 'OUT_OF_STOCK' && !line.available)) {
           removeProduct(line.productId, line.name);
           takeRemovedNotice(); // told here, not again on the next page
-          setFixes((f) => [...f, tNow('{name} لم يعد متوفرًا، فأزلناه من سلّتك.', { name })]);
+          setFixes((f) => [
+            ...f,
+            line.reason === 'deferred_cap' ? tNow(DEFERRED_CAP_FIX, { name }) : tNow('{name} لم يعد متوفرًا، فأزلناه من سلّتك.', { name }),
+          ]);
           return buildQuote(couponCode, attempt + 1);
         }
         // لا مورّد يبيعه الآن بأقل مما سيدفعه الزبون: يُزال من السلّة مع السبب، ويكمل الزبون الباقي
@@ -420,6 +434,11 @@ export default function CheckoutPage() {
                     <div>
                       <div className="text-[15px] font-bold">{lang === 'ar' ? it.productNameAr || it.productNameEn : it.productNameEn || it.productNameAr}</div>
                       <div className="text-xs text-muted">{t('الكمية: {n}', { n: it.quantity })}</div>
+                      {it.deferred && (
+                        <div className="mt-0.5 inline-flex items-center gap-1 text-xs font-bold text-muted">
+                          <ClockIcon size={12} /> {deferredBadge(deferredMinutes)}
+                        </div>
+                      )}
                       {(it.inputs?.length ?? 0) > 0 && (
                         <div className="mt-0.5 text-xs text-muted">
                           {it.inputs!.map((x) => (x.isSensitive || x.value === '••••' ? t('محجوب') : x.value)).join(' · ')}
@@ -447,6 +466,14 @@ export default function CheckoutPage() {
               <Link href="/wallet" className="mt-3 inline-block rounded-xl bg-teal px-5 py-2.5 text-sm font-bold text-white">
                 {t('اشحن محفظتك')}
               </Link>
+            </div>
+          )}
+
+          {/* تسليم مؤجَّل: متى يصل، وما يحدث إن تأخّر، ولماذا لا بطاقة */}
+          {quote && hasDeferred && (
+            <div className="mt-4 flex flex-col gap-2">
+              <DeferredNotice minutes={deferredMinutes} />
+              {!isWholesale && <DeferredNotice text={DEFERRED_PAY_NOTE} />}
             </div>
           )}
 

@@ -99,6 +99,27 @@ describe('RefundsService', () => {
       expect(data.fxRate).toBe(order.fxRate);
     });
 
+    it('استرجاع آلي (بلا موظف) لطلب دُفع ببطاقة: مرفوض، فلا يتحوّل مال البطاقة رصيدًا', async () => {
+      await expect(service.request('ord1', 10, 'auto', null, true)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'AUTOMATIC_REFUND_NOT_ALLOWED' }),
+      });
+      expect(prisma.refund.create).not.toHaveBeenCalled();
+    });
+
+    it('استرجاع آلي لطلب دُفع من المحفظة أو بالتحويل: إلى المحفظة، ومعلَّم آليًا', async () => {
+      for (const gateway of ['WALLET', 'MANUAL']) {
+        prisma.refund.create.mockClear();
+        prisma.order.findUnique.mockResolvedValue({ ...order, payments: [{ id: 'pay1', gateway, gatewayRef: null }] });
+        await service.request('ord1', 10, 'auto', null, true);
+        expect(prisma.refund.create.mock.calls[0][0].data).toMatchObject({ automatic: true, toWallet: true, requestedById: null });
+      }
+      // ولا آلي إلى غير المحفظة حتى للتحويل
+      prisma.order.findUnique.mockResolvedValue({ ...order, payments: [{ id: 'pay1', gateway: 'MANUAL', gatewayRef: null }] });
+      await expect(service.request('ord1', 10, 'auto', null, false)).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'AUTOMATIC_REFUND_NOT_ALLOWED' }),
+      });
+    });
+
     it('creates a partial refund for an explicit amount', async () => {
       await service.request('ord1', 30, 'partial', 'admin');
       const data = prisma.refund.create.mock.calls[0][0].data;
@@ -406,6 +427,14 @@ describe('RefundsService', () => {
     it('throws NotFound for a missing refund', async () => {
       prisma.refund.findUnique.mockResolvedValue(null);
       await expect(service.reject('ref1', 'admin', 'no')).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('لا يُرفض استرجاع آلي (التسليم المؤجَّل)', async () => {
+      prisma.refund.findUnique.mockResolvedValue({ orderId: 'ord1', automatic: true });
+      await expect(service.reject('ref1', 'admin', 'no')).rejects.toMatchObject({
+        response: expect.objectContaining({ error: 'AUTOMATIC_REFUND_NOT_REJECTABLE' }),
+      });
+      expect(tx.refund.updateMany).not.toHaveBeenCalled();
     });
   });
 
