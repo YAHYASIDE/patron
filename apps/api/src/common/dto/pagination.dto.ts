@@ -35,6 +35,6 @@ export interface Paginated<T> {
   meta: { page: number; limit: number; total: number; pages: number };
 }
 
-export function paginate<T>(data: T[], total: number, dto: PaginationDto): Paginated<T> {
+export function paginate<T>(data: T[], total: number, dto: Pick<PaginationDto, 'page' | 'limit'>): Paginated<T> {
   return { data, meta: { page: dto.page, limit: dto.limit, total, pages: Math.ceil(total / dto.limit) } };
 }

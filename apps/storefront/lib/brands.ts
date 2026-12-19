@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { ApiError, catalog } from './api';
 import { BULK_CATEGORIES, bulkOf } from './bulk';
+import { LoadMemo, loadAllPages, type Loaded, type LoadOptions } from './catalog-load';
 import aliases from './brand-aliases.json';
 import { tNow } from './i18n';
 import type { Product } from './types';
@@ -105,26 +106,48 @@ export function groupBrands(products: Product[]): Brand[] {
   return brands;
 }
 
-// The whole active catalog, once per currency per visit: a hundred-odd rows in two pages.
+// The whole active catalog, once per currency per visit.
 // الأقسام الكبيرة (مفاتيح الألعاب، بطاقات الدول الأخرى) مستبعدة منه، فلا تُحمَّل آلافها في الذاكرة.
-const cache = new Map<string, Promise<Product[]>>();
+const cache = new LoadMemo<Product>();
 
-async function loadPages(currency: string, excludeBulk: boolean): Promise<Product[]> {
-  const query = { limit: 100, currency, excludeCategory: excludeBulk ? BULK_CATEGORIES.join(',') : undefined };
-  const first = await catalog.products({ ...query, page: 1 });
-  const rest = await Promise.all(
-    Array.from({ length: Math.max(0, first.meta.pages - 1) }, (_, i) => catalog.products({ ...query, page: i + 2 })),
-  );
-  return [first, ...rest].flatMap((r) => r.data);
+/** صفحة عرض المتجر (view=store): الكتالوج اليوم نحو 6 صفحات بدل 58. */
+const STORE_LIMIT = 1000;
+/** صفحة الخادم الأقدم الذي لا يعرف view=store (حدّه 100). */
+const LEGACY_LIMIT = 100;
+/** طلبات الكتالوج المتزامنة بعد الصفحة الأولى. */
+const CONCURRENCY = 3;
+
+const LOAD_OPTIONS: LoadOptions = {
+  concurrency: CONCURRENCY,
+  retryDelaysMs: [600, 1800],
+  // انقطاع (0)، أو ضغط على الخادم (408، 429، 5xx): تُعاد الصفحة. 400 وأخواته جواب دائم
+  isRetryable: (err) => !(err instanceof ApiError) || err.status === 0 || err.status === 408 || err.status === 429 || err.status >= 500,
+  retryAfterMs: (err) => (err instanceof ApiError ? err.retryAfterMs : undefined),
+};
+
+type Mode = 'store' | 'full' | 'legacy';
+
+function loadPages(currency: string, mode: Mode): Promise<Loaded<Product>> {
+  const query = {
+    currency,
+    view: mode === 'store' ? ('store' as const) : undefined,
+    limit: mode === 'store' ? STORE_LIMIT : LEGACY_LIMIT,
+    excludeCategory: mode === 'legacy' ? undefined : BULK_CATEGORIES.join(','),
+  };
+  return loadAllPages((page) => catalog.products({ ...query, page }), LOAD_OPTIONS);
 }
 
-async function loadAll(currency: string): Promise<Product[]> {
-  // خادم أقدم لا يعرف excludeCategory يرفض الطلب (400): نطلب كالسابق ونستبعد الأقسام الكبيرة هنا
-  const products = await loadPages(currency, true).catch((err: unknown) => {
-    if (err instanceof ApiError && err.status === 400) return loadPages(currency, false);
+async function loadAll(currency: string): Promise<Loaded<Product>> {
+  // خادم أقدم لا يعرف view=store يرفض الطلب (400): نطلب العرض الكامل كالسابق. وأقدم منه لا يعرف
+  // excludeCategory (400 أيضًا): نطلب كل شيء ونستبعد الأقسام الكبيرة هنا
+  const fallback = (next: () => Promise<Loaded<Product>>) => (err: unknown) => {
+    if (err instanceof ApiError && err.status === 400) return next();
     throw err;
-  });
-  return products.filter((p) => !bulkOf(p.category?.slug));
+  };
+  const loaded = await loadPages(currency, 'store').catch(
+    fallback(() => loadPages(currency, 'full').catch(fallback(() => loadPages(currency, 'legacy')))),
+  );
+  return { ...loaded, items: loaded.items.filter((p) => !bulkOf(p.category?.slug)) };
 }
 
 export function useCatalog(currency: string) {
@@ -137,13 +160,9 @@ export function useCatalog(currency: string) {
   useEffect(() => {
     let alive = true;
     setState((s) => ({ products: s.products?.[0]?.currency === currency ? s.products : null, error: null }));
-    let p = cache.get(currency);
-    if (!p) {
-      p = loadAll(currency);
-      cache.set(currency, p);
-      p.catch(() => cache.delete(currency)); // a failed load is retried next time
-    }
-    p.then((products) => alive && setState({ products, error: null })).catch(
+    // التحميل الفاشل أو الناقص صفحةً يُعاد بعد 30 ثانية (أو بزر «إعادة المحاولة»)، لا مع كل صفحة تُفتح
+    const p = cache.get(currency, () => loadAll(currency));
+    p.then((r) => alive && setState({ products: r.items, error: null })).catch(
       () => alive && setState({ products: null, error: tNow('تعذّر تحميل المنتجات. حاول مرة أخرى.') }),
     );
     return () => {
@@ -151,5 +170,12 @@ export function useCatalog(currency: string) {
     };
   }, [currency, tick]);
 
-  return { ...state, loading: !state.products && !state.error, reload: () => setTick((t) => t + 1) };
+  return {
+    ...state,
+    loading: !state.products && !state.error,
+    reload: () => {
+      cache.forgetFailed(currency);
+      setTick((t) => t + 1);
+    },
+  };
 }

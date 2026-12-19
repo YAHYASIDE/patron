@@ -1,16 +1,17 @@
-import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { DEFAULT_MARGIN_PERCENT, MARGIN_KEY, marginOf, marginPrices, priceLockOf } from '../providers/price-follow';
 import { currencyStepsOf, usdRatesOf } from '../providers/price-context';
 import { funded, type BalanceSnapshot } from '../providers/supplier-balance';
 import { COST_SLACK } from '../../bootstrap/supplier-pack';
 import { PrismaService } from '../../common/prisma/prisma.service';
-import { paginate } from '../../common/dto/pagination.dto';
+import { paginate, type Paginated } from '../../common/dto/pagination.dto';
 import { PricingService } from './pricing.service';
-import { CreateProductDto, QueryCatalogDto, UpdateProductDto } from './dto/catalog.dto';
+import { CreateProductDto, QueryCatalogDto, type StoreViewQuery, UpdateProductDto } from './dto/catalog.dto';
 import { toAuditJson } from '../../common/audit/audit.service';
 import { isUUID } from 'class-validator';
-import { availabilityDetails } from './availability';
+import { availabilityDetails, type AvailabilityProduct } from './availability';
+import { StoreCache, StoreCacheBusyError, storeCacheKey } from './store-cache';
 import { forAvailability, OWNER_HIDDEN, visibleSql, visibleWhere } from './trial-mode';
 import { TrialModeService } from './trial-mode.service';
 
@@ -57,6 +58,101 @@ export function publicMetadata(metadata: unknown): Record<string, unknown> | nul
   const out: Record<string, unknown> = {};
   for (const k of PUBLIC_METADATA_KEYS) if (src[k] !== undefined) out[k] = src[k];
   return Object.keys(out).length ? out : null;
+}
+
+/** مدة بقاء صفحة عرض المتجر في الذاكرة، وعدد الصفحات المحفوظة. */
+export const STORE_CACHE_MS = 30_000;
+export const STORE_CACHE_ENTRIES = 48;
+/** مجموع الصفوف المخزّنة (نحو 40 ميغابايت): يكفي الكتالوج كله بعملتين مع هامش. */
+export const STORE_CACHE_ROWS = 20_000;
+/** صفحات تُحسب في آن واحد (من 5 اتصالات في الإنتاج)، وأخرى تنتظر دورها؛ ما زاد يُرد بـ 503. */
+export const STORE_CACHE_LOADS = 2;
+export const STORE_CACHE_WAITING = 32;
+/** صفحة انتهت مدتها ولم يجد تحديثها دورًا تُعطى كما هي حتى هذا العمر (عشر دقائق) بدل 503. */
+export const STORE_CACHE_STALE_MS = 10 * 60_000;
+/** ثوانٍ يطلب رد 503 من المتجر أن ينتظرها قبل الإعادة (Retry-After). */
+export const STORE_BUSY_RETRY_AFTER_S = 5;
+
+/** ينسخ الحقول المذكورة وحدها (قائمة سماح)، فلا يصل حقل جديد في الجدول إلى الزبون إلا بإضافته عمدًا. */
+function pickFields<T extends object, K extends string>(row: T, fields: readonly K[]): Pick<T, Extract<K, keyof T>> {
+  const src = row as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const k of fields) if (src[k] !== undefined) out[k] = src[k];
+  return out as Pick<T, Extract<K, keyof T>>;
+}
+
+/**
+ * حقول المنتج في العرض العام الكامل (القائمة دون view وصفحة المنتج الواحد): كما كانت تمامًا قبل قائمة السماح
+ * (كل أعمدة المنتج إلا التكلفة و«أسلّمه بنفسي» وحد تنبيه المخزون، مع القسم واللعبة والسعر والتوفّر).
+ */
+export const PUBLIC_FIELDS = [
+  'id', 'sku', 'type', 'delivery', 'nameAr', 'nameEn', 'description', 'imageUrl', 'sellPrice', 'listPrice',
+  'discountPercent', 'currency', 'priceIsOverride', 'inStock', 'stockQty', 'maxPerOrder', 'isActive', 'isFeatured',
+  'sortOrder', 'metadata', 'categoryId', 'gameId', 'etaMinutes', 'createdAt', 'updatedAt', 'deletedAt', 'category', 'game',
+  // التسليم المؤجَّل (#89): شارة «يُسلَّم خلال ساعة» في المتجر
+  'deferredDelivery', 'deferredMinutes',
+] as const;
+
+/**
+ * حقول عرض المتجر (view=store): ما يقرؤه المتجر من المنتج فقط. قائمة سماح تُطبَّق بعد withoutCost، فلا يصل
+ * حقل جديد في الجدول إلى الزبون من هذا المسار إلا بإضافته هنا عمدًا.
+ */
+export const STORE_FIELDS = [
+  'id', 'sku', 'type', 'delivery', 'nameAr', 'nameEn', 'description', 'imageUrl', 'categoryId', 'gameId', 'stockQty',
+  'maxPerOrder', 'metadata', 'isActive', 'isFeatured', 'etaMinutes', 'createdAt', 'category', 'game',
+  'sellPrice', 'listPrice', 'discountPercent', 'currency', 'inStock', 'deferredDelivery', 'deferredMinutes',
+] as const;
+export type StoreProduct = Partial<Record<(typeof STORE_FIELDS)[number], unknown>>;
+
+export function storeFields(product: Record<string, unknown>): StoreProduct {
+  return pickFields(product, STORE_FIELDS);
+}
+
+/** ما يضيفه التسعير إلى صف القائمة العامة (prices الداخلية تُحذف). */
+type PricedFields = {
+  prices: undefined;
+  sellPrice: Prisma.Decimal;
+  listPrice: Prisma.Decimal;
+  discountPercent: number;
+  currency: string;
+  priceIsOverride: boolean;
+  inStock: boolean;
+  deferredDelivery: boolean;
+  deferredMinutes?: number;
+};
+/** صف القائمة العامة: المنتج بعد withoutCost، وحقول السعر مكان حقوله الأصلية. */
+type PublicRow<P> = Omit<P, 'costPrice' | 'selfDelivery' | 'lowStockAlert' | keyof PricedFields> & PricedFields;
+
+/** شروط القائمة العامة التي يقرؤها publicWhere. */
+type PublicFilter = Partial<
+  Pick<QueryCatalogDto, 'categoryId' | 'category' | 'excludeCategory' | 'gameId' | 'type' | 'isFeatured' | 'brand' | 'area' | 'search'>
+>;
+
+/** شرط ظهور قائمة المتجر العامة، مشترك بين العرض الكامل وعرض المتجر. */
+function publicWhere(query: PublicFilter, trial: boolean): Prisma.ProductWhereInput {
+  const where: Prisma.ProductWhereInput = {
+    deletedAt: null,
+    ...visibleWhere(trial),
+    ...(query.categoryId && { categoryId: query.categoryId }),
+    ...(query.category && { category: { slug: query.category } }),
+    ...(query.excludeCategory && { NOT: { category: { slug: { in: query.excludeCategory.split(',') } } } }),
+    ...(query.gameId && { gameId: query.gameId }),
+    ...(query.type && { type: query.type }),
+    ...(query.isFeatured !== undefined && { isFeatured: query.isFeatured }),
+  };
+  // العلامة والمنطقة والبحث كلها شروط AND: تُجمع في مصفوفة واحدة كي لا يمحو أحدها الآخر
+  const and: Prisma.ProductWhereInput[] = [
+    ...(query.brand ? [{ metadata: { path: ['cardBrand', 'key'], equals: query.brand } }] : []),
+    ...(query.area ? [{ metadata: { path: ['area', 'code'], equals: query.area } }] : []),
+    ...(query.search ? (searchWords(query.search).AND as Prisma.ProductWhereInput[]) : []),
+  ];
+  if (and.length) where.AND = and;
+  return where;
+}
+
+/** بطاقات علامة واحدة: مرتبة بالاسم (الدولة والفئة فيه) ثم السعر. */
+function publicOrder(query: Pick<PublicFilter, 'brand'>): Prisma.ProductOrderByWithRelationInput[] {
+  return query.brand ? [{ nameAr: 'asc' }, { sellPrice: 'asc' }] : [{ sortOrder: 'asc' }, { nameEn: 'asc' }];
 }
 
 @Injectable()
@@ -129,32 +225,14 @@ export class ProductsService {
     const currency = query.currency ?? this.pricing.baseCurrency;
     await this.pricing.assertSupported(currency);
     const trial = await this.trialOn();
-
-    const where: Prisma.ProductWhereInput = {
-      deletedAt: null,
-      ...visibleWhere(trial),
-      ...(query.categoryId && { categoryId: query.categoryId }),
-      ...(query.category && { category: { slug: query.category } }),
-      ...(query.excludeCategory && { NOT: { category: { slug: { in: query.excludeCategory.split(',') } } } }),
-      ...(query.gameId && { gameId: query.gameId }),
-      ...(query.type && { type: query.type }),
-      ...(query.isFeatured !== undefined && { isFeatured: query.isFeatured }),
-    };
-    // العلامة والمنطقة والبحث كلها شروط AND: تُجمع في مصفوفة واحدة كي لا يمحو أحدها الآخر
-    const and: Prisma.ProductWhereInput[] = [
-      ...(query.brand ? [{ metadata: { path: ['cardBrand', 'key'], equals: query.brand } }] : []),
-      ...(query.area ? [{ metadata: { path: ['area', 'code'], equals: query.area } }] : []),
-      ...(query.search ? (searchWords(query.search).AND as Prisma.ProductWhereInput[]) : []),
-    ];
-    if (and.length) where.AND = and;
+    const where = publicWhere(query, trial);
 
     const [products, total] = await this.prisma.$transaction([
       this.prisma.product.findMany({
         where,
         skip: query.skip,
         take: query.limit,
-        // بطاقات علامة واحدة: مرتبة بالاسم (الدولة والفئة فيه) ثم السعر
-        orderBy: query.brand ? [{ nameAr: 'asc' }, { sellPrice: 'asc' }] : [{ sortOrder: 'asc' }, { nameEn: 'asc' }],
+        orderBy: publicOrder(query),
         include: {
           category: { select: { id: true, slug: true, nameAr: true, nameEn: true } },
           game: { select: { id: true, slug: true, nameAr: true, nameEn: true, inputSchema: true } },
@@ -164,6 +242,79 @@ export class ProductsService {
       this.prisma.product.count({ where }),
     ]);
 
+    const priced = await this.pricePublic(products, currency, trial);
+    return paginate(priced.map((row) => pickFields(row, PUBLIC_FIELDS)), total, query);
+  }
+
+  /** صفحات عرض المتجر (view=store) مخزّنة في الذاكرة لكل (عملة، وضع التجربة، صفحة، أقسام مستبعدة). */
+  private readonly storeCache = new StoreCache<Paginated<StoreProduct>>({
+    ttlMs: STORE_CACHE_MS,
+    maxEntries: STORE_CACHE_ENTRIES,
+    maxWeight: STORE_CACHE_ROWS,
+    weigh: (page) => page.data.length,
+    maxLoads: STORE_CACHE_LOADS,
+    maxWaiting: STORE_CACHE_WAITING,
+    maxStaleMs: STORE_CACHE_STALE_MS,
+  });
+
+  /**
+   * عرض المتجر: المنتجات نفسها بالشروط والترتيب والسعر نفسها، لكن بالحقول التي يقرؤها المتجر فقط (STORE_FIELDS)
+   * وبصفحات من STORE_PAGE_MAX، فيحمّل المتجر كتالوجه بطلبات قليلة بدل عشرات. يقبل الشروط المطبّعة وحدها
+   * (storeViewQuery في المتحكم)، وتُحسب الصفحة مرة كل STORE_CACHE_MS مهما كثر الزوار (store-cache.ts).
+   */
+  async findStorePage(query: StoreViewQuery): Promise<Paginated<StoreProduct>> {
+    const currency = query.currency ?? this.pricing.baseCurrency;
+    const trial = await this.trialOn();
+    try {
+      return await this.storeCache.get(storeCacheKey(currency, trial, query), () => this.loadStorePage(query, currency, trial));
+    } catch (e) {
+      // صفحات كثيرة تُحسب الآن: يُعاد الطلب بعد قليل (المتجر يعيد 503 وحده) بدل أن ينتظر اتصالًا من المجمع
+      if (e instanceof StoreCacheBusyError) throw new ServiceUnavailableException('The catalogue is busy, retry shortly');
+      throw e;
+    }
+  }
+
+  private async loadStorePage(query: StoreViewQuery, currency: string, trial: boolean): Promise<Paginated<StoreProduct>> {
+    await this.pricing.assertSupported(currency);
+    const where = publicWhere(query, trial);
+    const [products, total] = await this.prisma.$transaction([
+      this.prisma.product.findMany({
+        where,
+        skip: query.skip,
+        take: query.limit,
+        orderBy: publicOrder({}),
+        // ما يلزم للعرض وللسعر والتوفّر فقط؛ التكلفة و«أسلّمه بنفسي» يحذفهما withoutCost قبل الرد كالعادة
+        select: {
+          id: true, sku: true, type: true, delivery: true, nameAr: true, nameEn: true, description: true, imageUrl: true,
+          categoryId: true, gameId: true, stockQty: true, maxPerOrder: true, metadata: true, isActive: true,
+          isFeatured: true, etaMinutes: true, createdAt: true, costPrice: true, sellPrice: true, discountPercent: true,
+          selfDelivery: true,
+          category: { select: { id: true, slug: true, nameAr: true, nameEn: true } },
+          game: { select: { id: true, slug: true, nameAr: true, nameEn: true, inputSchema: true } },
+          prices: { where: { currencyCode: currency, isActive: true } },
+        },
+      }),
+      this.prisma.product.count({ where }),
+    ]);
+    const priced = await this.pricePublic(products, currency, trial);
+    return paginate(priced.map(storeFields), total, query);
+  }
+
+  /**
+   * سعر الصفحة بالعملة المطلوبة وتوفّرها، بعد منقّي الحقول العامة (withoutCost). مشترك بين العرض الكامل
+   * وعرض المتجر، فلا يختلف السعر ولا ما يُكشف بينهما.
+   */
+  private async pricePublic<
+    P extends AvailabilityProduct & {
+      costPrice?: Prisma.Decimal;
+      sellPrice: Prisma.Decimal;
+      discountPercent: number | null;
+      isActive: boolean;
+      metadata: Prisma.JsonValue;
+      maxPerOrder: number;
+      prices: Array<{ currencyCode: string; sellPrice: Prisma.Decimal; isActive: boolean }>;
+    },
+  >(products: P[], currency: string, trial: boolean): Promise<Array<PublicRow<P>>> {
     // One rate lookup, one markup read and one stock query for the whole page.
     // Previously each product triggered its own product fetch plus rate lookup:
     // 20 products meant ~41 queries to render one page.
@@ -171,11 +322,10 @@ export class ProductsService {
     // ما فتحه وضع التجربة يُحسب توفّره كمنتج ظاهر، إلا النافد عند المورّد فيبقى «غير متوفّر»
     const stock = await availabilityDetails(this.prisma, products.map((p) => forAvailability(p, trial)));
 
-    const priced = await Promise.all(
+    return Promise.all(
       products.map(async (product) => {
         const price = await this.pricing.priceLoadedProduct(product, currency, ctx);
-        return {
-          ...withoutCost(product),
+        const priced: PricedFields = {
           prices: undefined,
           sellPrice: price.amount,
           listPrice: price.listAmount,
@@ -187,10 +337,9 @@ export class ProductsService {
           deferredDelivery: stock.get(product.id)?.deferred === true,
           ...(stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
         };
+        return { ...withoutCost(product), ...priced } as PublicRow<P>;
       }),
     );
-
-    return paginate(priced, total, query);
   }
 
   async findOnePublic(idOrSku: string, currencyCode?: string) {
@@ -208,17 +357,21 @@ export class ProductsService {
     const price = await this.pricing.priceProduct(product.id, currency);
     const stock = await availabilityDetails(this.prisma, [forAvailability(product, trial)]);
 
-    return {
-      ...withoutCost(product),
-      sellPrice: price.amount,
-      listPrice: price.listAmount,
-      discountPercent: price.discountPercent,
-      currency: price.currency,
-      priceIsOverride: price.isOverride,
-      inStock: stock.get(product.id)?.available === true,
-      deferredDelivery: stock.get(product.id)?.deferred === true,
-      ...(stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
-    };
+    // قائمة السماح نفسها للقائمة الكاملة: حقل جديد في الجدول لا يصل الزبون إلا بإضافته إلى PUBLIC_FIELDS
+    return pickFields(
+      {
+        ...withoutCost(product),
+        sellPrice: price.amount,
+        listPrice: price.listAmount,
+        discountPercent: price.discountPercent,
+        currency: price.currency,
+        priceIsOverride: price.isOverride,
+        inStock: stock.get(product.id)?.available === true,
+        deferredDelivery: stock.get(product.id)?.deferred === true,
+        ...(stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
+      },
+      PUBLIC_FIELDS,
+    );
   }
 
   /** Admin listing — includes cost, margin and inactive rows. */

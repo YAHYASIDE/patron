@@ -1,9 +1,12 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import {
+  BadRequestException, Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Patch, Post, Query, Res, ServiceUnavailableException,
+} from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 
 import { CategoriesService } from './categories.service';
 import { GamesService } from './games.service';
-import { ProductsService } from './products.service';
+import { ProductsService, STORE_BUSY_RETRY_AFTER_S } from './products.service';
 import { MARGIN_MAX, MARGIN_MIN } from '../providers/price-follow';
 import { PricingService } from './pricing.service';
 import { CodeStockService } from './code-stock.service';
@@ -12,8 +15,8 @@ import { DeferredSettingsService } from './deferred-settings.service';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import {
-  AddCodesDto, CreateCategoryDto, CreateGameDto, CreateProductDto, PriceLockDto, ProductMarginDto, QueryCatalogDto,
-  UpdateCategoryDto, UpdateGameDto, UpdateProductDto,
+  AddCodesDto, CreateCategoryDto, CreateGameDto, CreateProductDto, FULL_PAGE_MAX, PriceLockDto, ProductMarginDto,
+  PublicProductsQueryDto, QueryCatalogDto, storeViewQuery, UpdateCategoryDto, UpdateGameDto, UpdateProductDto,
 } from './dto/catalog.dto';
 
 // ─────────────── Storefront (public) ───────────────
@@ -68,7 +71,20 @@ export class CatalogPublicController {
     return this.products.brandAreas(key, query.category);
   }
 
-  @Header('Cache-Control', CATALOG_CACHE) @Get('products') productList(@Query() query: QueryCatalogDto) {
+  @Header('Cache-Control', CATALOG_CACHE) @Get('products')
+  productList(@Query() query: PublicProductsQueryDto, @Res({ passthrough: true }) res?: Response) {
+    // view=store: الحقول التي يقرؤها المتجر، بصفحات كبيرة مخزّنة قليلًا في الخادم، وبشروط المتجر وحدها
+    if (query.view === 'store') {
+      const store = storeViewQuery(query);
+      if ('error' in store) throw new BadRequestException(store.error);
+      return this.products.findStorePage(store).catch((e: unknown) => {
+        // 503 «الكتالوج مشغول»: يقول للمتجر متى يعيد (يحترم Retry-After) بدل أن يعيد فورًا
+        if (e instanceof ServiceUnavailableException) res?.setHeader('Retry-After', String(STORE_BUSY_RETRY_AFTER_S));
+        throw e;
+      });
+    }
+    // العرض الكامل يبقى بحده القديم (100)، فلا يُطلب الكتالوج كله بحقوله كلها في طلب واحد
+    if (query.limit > FULL_PAGE_MAX) throw new BadRequestException(`limit must not be greater than ${FULL_PAGE_MAX}`);
     return this.products.findAllPublic(query);
   }
 

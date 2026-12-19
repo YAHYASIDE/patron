@@ -13,7 +13,10 @@ description: >-
 - API: `curl -s -o /dev/null -w '%{time_starttransfer} %{size_download}\n' -H 'accept-encoding: gzip' <url>`;
   the catalogue page (`/catalog/products?limit=100&currency=MRU`) must stay ~40 KB gzipped
   (compression middleware in main.ts; `Cache-Control: public, max-age=60, stale-while-revalidate=300`
-  on public catalogue routes).
+  on public catalogue routes). The store loads the catalogue with
+  `/catalog/products?view=store&limit=1000&currency=MRU&excludeCategory=…` (≈6 requests for ~5.7k
+  products, cached 30 s in the API per currency and query); count requests per page view, not just
+  bytes — dozens of parallel pages drain the Prisma pool (P2024) and the per-IP throttle (429).
 - Store: Playwright at 390×844 with CPU ×4 and 4G throttling (CDP), cold and warm, reading
   FCP, LCP (element), CLS, transferred bytes. Targets: CLS < 0.1, LCP < 2.5 s on 4G.
 - DB: `EXPLAIN (ANALYZE, BUFFERS)` on new queries with realistic rows; reports use raw SQL

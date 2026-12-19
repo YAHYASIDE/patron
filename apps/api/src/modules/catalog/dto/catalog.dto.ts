@@ -1,7 +1,7 @@
 import { PartialType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsEnum, IsInt, IsNumber, IsObject, IsOptional,
+  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsEnum, IsIn, IsInt, IsNumber, IsObject, IsOptional,
   IsPositive, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateNested, ValidationOptions, registerDecorator,
 } from 'class-validator';
 import { DeliveryMode, ProductType } from '@prisma/client';
@@ -143,6 +143,77 @@ export class QueryCatalogDto extends PaginationDto {
 
   /** Currency the customer is shopping in; defaults to the base currency. */
   @IsOptional() @IsString() @Length(3, 3) currency?: string;
+}
+
+/** حجم صفحة عرض المتجر (view=store): ثابت، و`limit` المرسل يُتجاهل فيه فلا يُنوَّع به التخزين. */
+export const STORE_PAGE_MAX = 1000;
+/** آخر صفحة يقبلها عرض المتجر: 50 ألف منتج (الكتالوج اليوم 5,726 في 6 صفحات)، وسقف لتنويع المفاتيح. */
+export const STORE_MAX_PAGE = 50;
+/** أكبر صفحة للعرض الكامل، كما كانت قبل عرض المتجر (PaginationDto). */
+export const FULL_PAGE_MAX = 100;
+/**
+ * الأقسام الكبيرة التي يستبعدها المتجر من كتالوجه، وحدها المقبولة في excludeCategory مع view=store
+ * (تطابق KEYS_CATEGORY وINTL_CATEGORY وAIRTIME_CATEGORY في وحدات المورّدين؛ يثبته اختبار).
+ */
+export const STORE_EXCLUDABLE = ['intl-airtime', 'intl-cards', 'pc-keys'] as const;
+
+/**
+ * قائمة المنتجات العامة (GET /catalog/products). `view=store`: الحقول التي يقرؤها المتجر فقط، بصفحات من
+ * STORE_PAGE_MAX مخزّنة قليلًا في الخادم، فيحمّل المتجر كتالوجه بطلبات قليلة. دون view يبقى العرض الكامل
+ * بحد 100 كما كان (المتحكم يرفض أكثر منه)، فلا يتغيّر شيء على لوحة الإدارة وتطبيق الهاتف والمتاجر القديمة.
+ * خادم أقدم لا يعرف view يرفض الطلب بـ 400، والمتجر يعود عندها إلى الطريقة القديمة.
+ */
+export class PublicProductsQueryDto extends QueryCatalogDto {
+  // إعادة تعريف القيد تحل محل قيد PaginationDto (class-validator يُسقط القيود الموروثة للحقل نفسه)
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(STORE_PAGE_MAX)
+  limit = 20;
+
+  @IsOptional() @IsIn(['store']) view?: 'store';
+}
+
+/**
+ * كل حقل في PublicProductsQueryDto مصنّف لعرض المتجر (اختبار يفشل إن أُضيف حقل دون تصنيفه):
+ * - STORE_VIEW_PARAMS: ما يرسله المتجر، وكلها في مفتاح التخزين (limit ثابت على STORE_PAGE_MAX).
+ * - STORE_VIEW_IGNORED: بقيمة افتراضية ولا أثر لها على القائمة ولا على المفتاح.
+ * - STORE_VIEW_REJECTED: شروط تُنوّع النتيجة، فتُرفض مع view=store (400) كي لا يتجاوز أحد التخزين بها.
+ */
+export const STORE_VIEW_PARAMS = ['view', 'currency', 'excludeCategory', 'page', 'limit'] as const;
+export const STORE_VIEW_IGNORED = ['order'] as const;
+export const STORE_VIEW_REJECTED = [
+  'search', 'categoryId', 'category', 'brand', 'area', 'gameId', 'type', 'isActive', 'isFeatured',
+] as const;
+
+/** شروط عرض المتجر بعد التطبيع: ما يدخل مفتاح التخزين وحده. */
+export interface StoreViewQuery {
+  currency?: string;
+  /** الأقسام المستبعدة مرتبة بلا تكرار (`intl-cards,pc-keys`)، أو undefined. */
+  excludeCategory?: string;
+  page: number;
+  limit: number;
+  skip: number;
+}
+
+/** يتحقق من طلب view=store ويطبّعه، أو يعيد سبب الرفض (400). */
+export function storeViewQuery(q: PublicProductsQueryDto): StoreViewQuery | { error: string } {
+  const record = q as unknown as Record<string, unknown>;
+  for (const k of STORE_VIEW_REJECTED) {
+    if (record[k] !== undefined) return { error: `${k} is not allowed with view=store` };
+  }
+  if (q.page > STORE_MAX_PAGE) return { error: `page must not be greater than ${STORE_MAX_PAGE} with view=store` };
+  let excludeCategory: string | undefined;
+  if (q.excludeCategory !== undefined) {
+    const slugs = [...new Set(q.excludeCategory.split(','))].sort();
+    const unknown = slugs.find((s) => !(STORE_EXCLUDABLE as readonly string[]).includes(s));
+    if (unknown) return { error: `excludeCategory accepts only ${STORE_EXCLUDABLE.join(', ')} with view=store` };
+    excludeCategory = slugs.join(',');
+  }
+  return {
+    currency: q.currency,
+    excludeCategory,
+    page: q.page,
+    limit: STORE_PAGE_MAX,
+    skip: (q.page - 1) * STORE_PAGE_MAX,
+  };
 }
 
 export class AddCodesDto {

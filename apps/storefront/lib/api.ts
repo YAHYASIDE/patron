@@ -67,6 +67,8 @@ export class ApiError extends Error {
     public code?: string,
     /** The whole error body, for details beyond the message (e.g. which cart line). */
     public body?: Record<string, unknown>,
+    /** مهلة Retry-After بالمللي ثانية حين يرسلها الخادم (429، 503). */
+    public retryAfterMs?: number,
   ) {
     super(message);
   }
@@ -229,9 +231,24 @@ export async function request<T>(path: string, opts: Opts = {}): Promise<T> {
     const msg = Array.isArray(d.message)
       ? d.message.join(getLang() === 'ar' ? '، ' : ', ')
       : d.message || d.error || tNow('خطأ {status}', { status: res.status });
-    throw new ApiError(res.status, msg, d.error, typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : undefined);
+    throw new ApiError(
+      res.status,
+      msg,
+      d.error,
+      typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : undefined,
+      retryAfterMs(res.headers.get('retry-after')),
+    );
   }
   return data as T;
+}
+
+/** Retry-After بالثواني أو بتاريخ HTTP، إلى مللي ثانية (undefined إن غاب أو لم يُفهم). */
+function retryAfterMs(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
 }
 
 function signInAgain() {
@@ -380,6 +397,8 @@ export const catalog = {
       brand?: string;
       /** منطقة تفعيل واحدة من العلامة (GLOBAL، EU، AU…). */
       area?: string;
+      /** عرض المتجر: الحقول التي يقرؤها المتجر فقط، بصفحة حتى 1000 (الخادم الأقدم يرفضه بـ 400). */
+      view?: 'store';
     } = {},
   ) {
     return request<Paginated<Product>>(`/catalog/products${qs(params)}`).then((r) => ({

@@ -1,3 +1,4 @@
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { CatalogAdminController, CatalogPublicController } from '../../src/modules/catalog/catalog.controller';
 
 describe('CatalogPublicController', () => {
@@ -50,6 +51,41 @@ describe('CatalogPublicController', () => {
     const q = { currency: 'EUR' } as any;
     expect(controller.productList(q)).toBe('products');
     expect(products.findAllPublic).toHaveBeenCalledWith(q);
+  });
+
+  it('view=store goes to the store page with the normalised store query only', async () => {
+    products.findStorePage = jest.fn().mockResolvedValue('store-page');
+    const q = { currency: 'MRU', view: 'store', limit: 7, page: 2, excludeCategory: 'pc-keys,intl-cards' } as any;
+    expect(await controller.productList(q)).toBe('store-page');
+    expect(products.findStorePage).toHaveBeenCalledWith({
+      currency: 'MRU', excludeCategory: 'intl-cards,pc-keys', page: 2, limit: 1000, skip: 1000,
+    });
+    expect(products.findAllPublic).not.toHaveBeenCalled();
+  });
+
+  it('view=store refuses another filter, a far page or an unknown section (400)', () => {
+    products.findStorePage = jest.fn();
+    expect(() => controller.productList({ view: 'store', page: 1, search: 'pubg' } as any)).toThrow('search is not allowed with view=store');
+    expect(() => controller.productList({ view: 'store', page: 51 } as any)).toThrow('page must not be greater than 50');
+    expect(() => controller.productList({ view: 'store', page: 1, excludeCategory: 'games' } as any)).toThrow(BadRequestException);
+    expect(products.findStorePage).not.toHaveBeenCalled();
+  });
+
+  it('a busy catalogue answers 503 with Retry-After, so the store waits before retrying', async () => {
+    products.findStorePage = jest.fn().mockRejectedValue(new ServiceUnavailableException('The catalogue is busy, retry shortly'));
+    const res = { setHeader: jest.fn() } as any;
+    await expect(controller.productList({ view: 'store', page: 1 } as any, res)).rejects.toThrow(ServiceUnavailableException);
+    expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '5');
+    // خطأ آخر لا يحمل Retry-After
+    products.findStorePage = jest.fn().mockRejectedValue(new BadRequestException('Currency XYZ is not supported'));
+    const other = { setHeader: jest.fn() } as any;
+    await expect(controller.productList({ view: 'store', page: 1 } as any, other)).rejects.toThrow(BadRequestException);
+    expect(other.setHeader).not.toHaveBeenCalled();
+  });
+
+  it('the full view keeps its old limit of 100', () => {
+    expect(() => controller.productList({ limit: 101 } as any)).toThrow('limit must not be greater than 100');
+    expect(controller.productList({ limit: 100 } as any)).toBe('products');
   });
 
   it('resolves a single product with an optional currency', () => {
