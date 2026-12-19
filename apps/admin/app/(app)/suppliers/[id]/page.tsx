@@ -14,6 +14,7 @@ import {
 } from '@/components/suppliers/SupplierTools';
 import { BULKEPIN_KINDS, BulkEpinStatus } from '@/components/suppliers/BulkEpinTools';
 import { FazerCardsStatus } from '@/components/suppliers/FazerCards';
+import { MatchSuggestions } from '@/components/suppliers/MatchSuggestions';
 
 type Tab = 'status' | 'catalog' | 'products' | 'orders';
 const TABS: ReadonlyArray<[Tab, string]> = [
@@ -395,7 +396,12 @@ function ProductsTab({ data, active, dailyLimit }: { data: SupplierOverview; act
         )}
         {p.total === 0 && <Empty>لا منتج مربوط بهذا المورّد بعد.</Empty>}
       </section>
-      {data.provider.code === 'fazercards' && <LinksSection providerId={data.provider.id} active={active} supplier="FazerCards" kinds={BULKEPIN_KINDS} />}
+      {data.provider.code === 'fazercards' && (
+        <>
+          <MatchSuggestions providerId={data.provider.id} supplier="FazerCards" active={active} />
+          <LinksSection providerId={data.provider.id} active={active} supplier="FazerCards" kinds={BULKEPIN_KINDS} />
+        </>
+      )}
       {data.provider.code === 'gamesdrop' && (
         <>
           <ActivateAvailable providerId={data.provider.id} active={active} dailyLimit={dailyLimit} />
@@ -403,7 +409,10 @@ function ProductsTab({ data, active, dailyLimit }: { data: SupplierOverview; act
         </>
       )}
       {data.provider.code === 'bulkepin' && (
-        <LinksSection providerId={data.provider.id} active={active} supplier="Bulk Epin" kinds={BULKEPIN_KINDS} />
+        <>
+          <MatchSuggestions providerId={data.provider.id} supplier="Bulk Epin" active={active} />
+          <LinksSection providerId={data.provider.id} active={active} supplier="Bulk Epin" kinds={BULKEPIN_KINDS} />
+        </>
       )}
     </div>
   );

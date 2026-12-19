@@ -289,6 +289,32 @@ export const suppliers = {
   products: (q: string) =>
     api.get<{ data: ProductHit[] }>(`/admin/catalog/products?limit=8&search=${encodeURIComponent(q.trim())}`),
   startPriceExport: () => api.post<{ started: boolean; status: PriceExportStatus | null }>('/admin/providers/price-export'),
+  matchSuggestions: (id: string) => api.get<MatchList>(`/admin/providers/${id}/match-suggestions`),
+  applyMatches: (id: string, items: Array<{ productId: string; providerSku: string }>) =>
+    api.post<MatchApplyResult>(`/admin/providers/${id}/match-suggestions/apply`, { items }),
+};
+
+/** Contract: apps/api/src/modules/providers/supplier-match.service.ts (MatchList). */
+export type MatchSuggestion = {
+  productId: string;
+  productSku: string;
+  productName: string;
+  sellPrice: number;
+  sellCurrency: string;
+  currentSupplier: string;
+  currentCost: number;
+  providerSku: string;
+  offerName: string;
+  newCost: number;
+  savingPercent: number;
+};
+
+export type MatchList = { exportFinishedAt: string | null; reason?: string; items: MatchSuggestion[] };
+
+export type MatchApplyResult = {
+  linked: number;
+  items: Array<{ productId: string; providerSku: string; linkId: string; providerCost: number; newCost: number }>;
+  skipped: Array<{ productId: string; reason: string }>;
 };
 
 /** Contract: apps/api/src/modules/providers/price-export.service.ts (ExportStatus). */
