@@ -16,5 +16,8 @@
       "mcp__github__pull_request_read",
       "mcp__Claude_Code_Remote__read_documentation"
     ]
+  },
+  "enabledPlugins": {
+    "typescript-lsp@claude-plugins-official": true
   }
 }
