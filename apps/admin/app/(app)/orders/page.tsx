@@ -20,6 +20,8 @@ type OrderRow = {
   payments?: { id: string; gateway: string; status: string }[];
   adminNote?: string | null;
   country?: string | null;
+  /** WHOLESALE = شراء مندوب بسعر الجملة. */
+  priceTier?: 'RETAIL' | 'WHOLESALE';
 };
 type OrdersResp = { data: OrderRow[]; meta?: { hasMore: boolean; nextCursor: string | null } };
 
@@ -395,6 +397,7 @@ export default function OrdersPage() {
                       تحويل للتأكيد
                     </span>
                   )}
+                  {o.priceTier === 'WHOLESALE' && <WholesaleBadge />}
                 </div>
               </div>
               <div className="flex items-end justify-between gap-2">
@@ -470,6 +473,11 @@ export default function OrdersPage() {
                       >
                         {o.orderNumber}
                       </Link>
+                      {o.priceTier === 'WHOLESALE' && (
+                        <span className="ms-1.5">
+                          <WholesaleBadge />
+                        </span>
+                      )}
                       <div className="mt-0.5 text-xs font-normal text-muted sm:hidden">
                         {o.user?.fullName ?? o.user?.email ?? '—'} · {date(o.createdAt)}
                       </div>
@@ -541,5 +549,14 @@ export default function OrdersPage() {
         )}
       </div>
     </div>
+  );
+}
+
+/** شارة «جملة»: طلب مندوب بسعر الجملة (دفع من المحفظة، بلا عمولة). */
+function WholesaleBadge() {
+  return (
+    <span title="شراء مندوب بسعر الجملة" className="whitespace-nowrap rounded-full bg-teal/12 px-2 py-0.5 text-[11px] font-bold text-teal">
+      جملة
+    </span>
   );
 }

@@ -42,6 +42,9 @@ function Agent({ a, reload }: { a: AgentDetail; reload: () => void }) {
             <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${a.isActive ? 'bg-ok/12 text-ok' : 'bg-ink-400/15 text-muted'}`}>
               {a.isActive ? 'نشط' : 'موقوف'}
             </span>
+            {a.wholesaleEnabled && (
+              <span className="rounded-full bg-teal/12 px-2 py-0.5 text-[11px] font-bold text-teal">جملة</span>
+            )}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
             {a.user.phone && <span dir="ltr">{a.user.phone}</span>}
@@ -82,6 +85,7 @@ function Agent({ a, reload }: { a: AgentDetail; reload: () => void }) {
       <div className="grid gap-5 lg:grid-cols-5">
         <div className="flex flex-col gap-5 lg:col-span-2">
           <RuleEditor a={a} onSaved={reload} />
+          <WholesaleEditor a={a} onSaved={reload} />
         </div>
         <div className="lg:col-span-3">
           <RecordPayout a={a} onPaid={reload} />
@@ -249,6 +253,76 @@ function RuleEditor({ a, onSaved }: { a: AgentDetail; onSaved: () => void }) {
           مراجعة العمولات
         </button>
       </div>
+      {msg && <Notice text={msg.text} tone={msg.ok ? 'ok' : 'bad'} />}
+    </section>
+  );
+}
+
+/** سعر الجملة لهذا المندوب: مفتاح وهامش خاص اختياري؛ لا يعمل إلا مع تفعيل الإعداد العام في الإعدادات. */
+function WholesaleEditor({ a, onSaved }: { a: AgentDetail; onSaved: () => void }) {
+  const [margin, setMargin] = useState(a.wholesaleMarginPercent === null ? '' : String(Number(a.wholesaleMarginPercent)));
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const trimmed = margin.trim();
+  const parsed = trimmed === '' ? null : parsePositive(trimmed);
+  const invalid = trimmed !== '' && (parsed === null || parsed > 100);
+  const saved = a.wholesaleMarginPercent === null ? null : Number(a.wholesaleMarginPercent);
+  const changed = parsed !== saved;
+
+  async function patch(body: Record<string, unknown>, done: string) {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await api.patch(`/admin/agents/${a.id}`, body);
+      setMsg({ ok: true, text: done });
+      onSaved();
+    } catch (e) {
+      setMsg({ ok: false, text: agentError(e, 'تعذّر الحفظ.') });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const input = 'surface-2 hairline min-h-11 w-full min-w-0 rounded-xl border px-3 py-2.5 text-base outline-none focus:border-teal';
+  return (
+    <section className="surface flex flex-col gap-3 rounded-2xl p-5 shadow-card">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-base font-bold">سعر الجملة</h2>
+        <button
+          disabled={busy}
+          role="switch"
+          aria-checked={a.wholesaleEnabled}
+          onClick={() =>
+            void patch(
+              { wholesaleEnabled: !a.wholesaleEnabled },
+              a.wholesaleEnabled ? 'أُطفئ سعر الجملة لهذا المندوب.' : 'فُعِّل سعر الجملة لهذا المندوب.',
+            )
+          }
+          className={`min-h-9 rounded-full px-4 text-sm font-bold ${a.wholesaleEnabled ? 'bg-teal text-white' : 'border border-[rgb(var(--line))] text-muted'}`}
+        >
+          {a.wholesaleEnabled ? 'مفعّل' : 'مطفأ'}
+        </button>
+      </div>
+      <p className="text-xs text-muted">
+        يشتري المندوب من محفظته بسعر أقل من سعر الزبون ثم يعيد البيع. لا قسائم ولا عمولة على مشترياته بالجملة. يعمل فقط حين
+        يكون «سعر الجملة للمندوبين» مفعّلًا في <Link href="/settings" className="font-semibold text-teal hover:underline">الإعدادات</Link>.
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (invalid) return;
+          void patch({ wholesaleMarginPercent: parsed }, parsed === null ? 'يُستعمل الهامش العام.' : 'حُفظ الهامش الخاص.');
+        }}
+        className="flex flex-col gap-2"
+      >
+        <label className="flex flex-col gap-1">
+          <span className="text-xs font-semibold text-muted">هامش خاص فوق التكلفة % (فارغ = الهامش العام)</span>
+          <input dir="ltr" inputMode="decimal" value={margin} onChange={(e) => setMargin(e.target.value)} className={input} placeholder="5" />
+        </label>
+        <button disabled={busy || !changed || invalid} className="min-h-11 rounded-xl bg-teal px-4 text-sm font-bold text-white disabled:opacity-50">
+          حفظ الهامش
+        </button>
+      </form>
       {msg && <Notice text={msg.text} tone={msg.ok ? 'ok' : 'bad'} />}
     </section>
   );
