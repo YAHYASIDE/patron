@@ -306,7 +306,38 @@ export default function BrandView({
                 }}
               />
               <div className="grid gap-3 sm:grid-cols-2">
-                {schema.map((f) => (
+                {schema.map((f) => f.type === 'consent' ? (
+                  // بيانات دخول الحساب: تحذير واضح وموافقة إلزامية قبل الشراء (يرفض الخادم عرض السعر بدونها)
+                  <div key={f.key} className="flex min-w-0 flex-col gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3 sm:col-span-2">
+                    {helpOf(f) && <p role="note" className="text-sm font-semibold leading-relaxed">{helpOf(f)}</p>}
+                    <label className="flex cursor-pointer items-start gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        ref={(el) => {
+                          fieldRefs.current[f.key] = el;
+                        }}
+                        checked={inputs[f.key] === 'yes'}
+                        aria-invalid={fieldErr?.key === f.key || undefined}
+                        aria-describedby={fieldErr?.key === f.key ? `err-${f.key}` : undefined}
+                        onChange={(e) => {
+                          setInputs((v) => ({ ...v, [f.key]: e.target.checked ? 'yes' : '' }));
+                          setErr(null);
+                          setFieldErr(null);
+                        }}
+                        className="mt-0.5 h-5 w-5 shrink-0 accent-teal"
+                      />
+                      <span>
+                        {labelOf(f)}
+                        {f.required && <span className="text-bad"> *</span>}
+                      </span>
+                    </label>
+                    {fieldErr?.key === f.key && (
+                      <span id={`err-${f.key}`} role="alert" className="text-sm font-semibold text-bad">
+                        {fieldErr.msg}
+                      </span>
+                    )}
+                  </div>
+                ) : (
                   <label key={f.key} className="flex min-w-0 flex-col gap-1.5">
                     <span className="text-sm font-semibold">
                       {labelOf(f)}
