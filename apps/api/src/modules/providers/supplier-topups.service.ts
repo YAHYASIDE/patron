@@ -20,7 +20,7 @@ import { requiresSecretLogin } from './sensitive-inputs';
 import { OWNER_HIDDEN } from '../catalog/trial-mode';
 import {
   BLOCKING_REASONS, excludeReason, followPlan, EXCLUDE_REASONS, gameSlugFor, gameSpec, GONE_FLAG, goneAllowed, goneDecisions, groupKeyOf, inputSchemaOf,
-  LINK_GONE_KEY, linkCap, mruPrice, planGroup, schemaFields, schemaSignature, splitGroup, SYSTEM_STOP_FLAGS, UNLINKED_KEY, TOPUP_META, TOPUP_SKU_PREFIX, TOPUPS_KEY, TOPUPS_LOCK_KEY, topupNames,
+  LINK_GONE_KEY, linkCap, mruPrice, planGroup, schemaFields, schemaSignature, splitGroup, SYSTEM_STOP_FLAGS, UNLINKED_KEY, TOPUP_META, TOPUP_SKU_PREFIX, TOPUPS_KEY, TOPUPS_LOCK_KEY, TOPUPS_PENDING_KEY, topupNames,
   type ExcludeReason, type GoneLink, type GoneProduct, type GroupPlan, type MergeCandidate, type PlanContext, type ReadOffer, type SnapshotOffer,
   type TopupSupplier,
 } from './supplier-topups';
@@ -29,6 +29,8 @@ import {
 const LOCK_STALE_MIN = 60;
 /** لا تشغيل مجدول مرتين في أقل من هذا. */
 const MIN_GAP_MS = 20 * 3600_000;
+/** محاولات الاستئناف لتشغيل منقطع قبل التوقف وتنبيه المالك (لا حلقة لا تنتهي إن كان الاستيراد نفسه يُسقط الخادم). */
+const MAX_RESUMES = 3;
 /** صفحة منتجات Bulk Epin (حدّه 200)، وحدّ أمان لعدد الفئات. */
 const BE_PAGE = 200;
 const BE_MAX_PRODUCTS = 1500;
@@ -98,6 +100,8 @@ function unlinkedOf(metadata: unknown): Set<string> {
   const m = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? (metadata as Record<string, unknown>)[UNLINKED_KEY] : null;
   return new Set(m && typeof m === 'object' && !Array.isArray(m) ? Object.keys(m) : []);
 }
+/** تشغيل بدأ ولم ينتهِ (TOPUPS_PENDING_KEY). */
+type Pending = { at: string; source: string; actorId: string | null; attempt: number };
 type SnapRow = Omit<SnapshotOffer, 'providerId' | 'supplier'>;
 type PriceRow = {
   id: string; sku: string; isActive: boolean; sellPrice: Prisma.Decimal; costPrice: Prisma.Decimal | null; discountPercent: number | null;
@@ -166,7 +170,7 @@ export class SupplierTopupsService {
   /**
    * التشغيل. المجدول لا يعمل قبل أول تشغيل بيد المالك، ولا مرتين في أقل من 20 ساعة، ولا أثناء تصدير الأسعار.
    */
-  async run(source: 'manual' | 'schedule', actorId: string | null = null) {
+  async run(source: 'manual' | 'schedule' | 'resume', actorId: string | null = null, attempt = 0) {
     if (source === 'schedule') {
       const last = await this.prisma.systemSetting.findUnique({ where: { key: TOPUPS_KEY } });
       const at = (last?.value as { at?: string } | null)?.at;
@@ -177,10 +181,57 @@ export class SupplierTopupsService {
     const token = await this.lock();
     if (!token) return { skipped: 'running' as const };
     try {
-      return await this.sync(source, actorId, token);
+      return await this.sync(source, actorId, token, attempt);
     } finally {
       await this.unlock(token).catch((e: Error) => this.log.warn(`supplier topups unlock failed: ${e.message}`));
     }
+  }
+
+  /**
+   * يستأنف تشغيلًا قطعته إعادة تشغيل الخادم (فحص كل 10 دقائق). التشغيل المنقطع: علامة TOPUPS_PENDING_KEY باقية،
+   * أو (قبل وجود العلامة) ضغطة زر في سجل التدقيق بعد آخر تشغيل انتهى. الإعادة آمنة: المنتج الموجود (BF-TU-) أو
+   * المربوط يُعرف فلا يُضاف مرتين. القفل نفسه يمنع تشغيلين معًا، ويُنتظر حتى يُعدّ قفل التشغيل الميت قديمًا.
+   */
+  async resumeIfInterrupted() {
+    const row = await this.prisma.systemSetting.findUnique({ where: { key: TOPUPS_PENDING_KEY } });
+    const p = (row?.value as unknown as Pending | null) ?? (await this.pressedNotFinished());
+    if (!p) return { skipped: 'nothing' as const };
+    if (p.attempt >= MAX_RESUMES) {
+      await this.prisma.systemSetting.deleteMany({ where: { key: TOPUPS_PENDING_KEY } });
+      await this.staff.notify({
+        type: 'supplier.topups_import',
+        priority: 'HIGH',
+        title: 'كل منتجات الشحن من المورّدين',
+        body: `انقطع الاستيراد ${p.attempt} مرات ولم يكتمل، فتوقفت محاولات الاستئناف. اضغط الزر مرة أخرى من صفحة المورّدين.`,
+        link: '/suppliers',
+        dedupeKey: `supplier.topups_import.gave_up:${p.at.slice(0, 16)}`,
+      });
+      this.log.warn(`supplier topups resume gave up after ${p.attempt} attempts`);
+      return { skipped: 'gave_up' as const };
+    }
+    this.log.log(`supplier topups resuming (attempt ${p.attempt + 1}, started ${p.at})`);
+    return this.run('resume', p.actorId, p.attempt + 1);
+  }
+
+  /** زر المالك ضُغط بعد آخر تشغيل انتهى (تشغيل قُطع قبل أن تُكتب علامة الاستئناف). */
+  private async pressedNotFinished(): Promise<Pending | null> {
+    const last = await this.prisma.systemSetting.findUnique({ where: { key: TOPUPS_KEY } });
+    const at = (last?.value as { at?: string } | null)?.at;
+    const press = await this.prisma.auditLog.findFirst({
+      where: { action: 'providers.supplier_topups.start', ...(at && { createdAt: { gt: new Date(at) } }) },
+      orderBy: { createdAt: 'desc' },
+      select: { userId: true, createdAt: true },
+    });
+    return press ? { at: press.createdAt.toISOString(), source: 'manual', actorId: press.userId, attempt: 0 } : null;
+  }
+
+  private async markPending(p: Pending) {
+    const value = p as unknown as Prisma.InputJsonValue;
+    await this.prisma.systemSetting.upsert({
+      where: { key: TOPUPS_PENDING_KEY },
+      create: { key: TOPUPS_PENDING_KEY, group: 'providers', value, description: 'استيراد الشحن: تشغيل بدأ ولم ينتهِ (للاستئناف)' },
+      update: { value },
+    });
   }
 
   // ─── القفل ───
@@ -214,8 +265,9 @@ export class SupplierTopupsService {
 
   // ─── التشغيل ───
 
-  private async sync(source: string, actorId: string | null, token: string): Promise<TopupsSummary> {
+  private async sync(source: string, actorId: string | null, token: string, attempt = 0): Promise<TopupsSummary> {
     const startedAt = new Date();
+    await this.markPending({ at: startedAt.toISOString(), source, actorId, attempt });
     const crawlId = randomUUID();
     const previous = (await this.prisma.systemSetting.findUnique({ where: { key: TOPUPS_KEY } }))?.value as unknown as TopupsSummary | null;
     const s: TopupsSummary = {
@@ -245,6 +297,7 @@ export class SupplierTopupsService {
     if (!found.length) {
       s.finishedAt = new Date().toISOString();
       await this.save(s);
+      await this.clearPending();
       return s;
     }
 
@@ -263,12 +316,17 @@ export class SupplierTopupsService {
     s.finishedAt = new Date().toISOString();
     s.errors = s.errors.slice(0, 30);
     await this.save(s);
+    await this.clearPending();
     await this.prisma.auditLog.create({
       data: { userId: actorId, action: 'providers.supplier_topups', entityType: 'Provider', after: s as unknown as Prisma.InputJsonValue },
     });
     await this.notify(s);
     this.log.log(`supplier topups ${JSON.stringify(s).slice(0, 4000)}`);
     return s;
+  }
+
+  private async clearPending() {
+    await this.prisma.systemSetting.deleteMany({ where: { key: TOPUPS_PENDING_KEY } });
   }
 
   private async save(s: TopupsSummary) {

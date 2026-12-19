@@ -70,7 +70,7 @@ const SECRET_SETTING = /secret|password|token|api[_-]?key|private|^backup\.gdriv
 export const isSecretSetting = (key: string) => SECRET_SETTING.test(key);
 /** صفوف عمل مؤقتة (أقفال) لا معنى لها في نسخة: استعادتها كانت ستُوقف المزامنة حتى تنتهي مهلتها. */
 // قفل «كل منتجات الشحن من المورّدين» مثله؛ ولقطة عروض المورّدين (supplier_offers) لا تدخل النسخة أصلًا: تُعاد من المورّدين
-const TRANSIENT_SETTINGS = new Set(['supplier.intl_airtime.lock', 'supplier.topups_import.lock']);
+const TRANSIENT_SETTINGS = new Set(['supplier.intl_airtime.lock', 'supplier.topups_import.lock', 'supplier.topups_import.pending']);
 
 /** صفوف الصفحة الواحدة عند التصدير: هذا أقصى ما يُحمَّل من جدول في الذاكرة في وقت واحد. */
 export const EXPORT_PAGE_SIZE = 500;
