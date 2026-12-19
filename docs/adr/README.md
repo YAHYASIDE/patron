@@ -27,3 +27,4 @@ Superseding a decision means adding a new record, not editing an old one.
 | [020](020-migration-drift-structural-gate.md) | Migration drift is a structural-only gate | Accepted |
 | [021](021-isolated-image-build-and-runtime.md) | Self-contained image build and an npm-free runtime | Accepted |
 | [022](022-coverage-gate-and-ci-database.md) | 80% coverage gate and the CI-provided test database | Accepted |
+| [023](023-deferred-delivery.md) | التسليم المؤجَّل (Deferred delivery) | Accepted |

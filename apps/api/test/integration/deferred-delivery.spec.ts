@@ -1,0 +1,398 @@
+import { Prisma } from '@prisma/client';
+
+import { PrismaService } from '../../src/common/prisma/prisma.service';
+import { CryptoService } from '../../src/common/crypto/crypto.service';
+import { OutboxService } from '../../src/common/outbox/outbox.service';
+import { AuditService } from '../../src/common/audit/audit.service';
+import { ReferenceService } from '../../src/common/reference/reference.service';
+import { OrdersService } from '../../src/modules/orders/orders.service';
+import { PaymentsService } from '../../src/modules/payments/payments.service';
+import { RefundsService } from '../../src/modules/refunds/refunds.service';
+import { WalletService } from '../../src/modules/wallet/wallet.service';
+import { ProviderEngine } from '../../src/modules/providers/provider-engine.service';
+import { ProviderRegistry } from '../../src/modules/providers/provider-registry.service';
+import { DeferredAwaitingService } from '../../src/modules/providers/deferred-awaiting.service';
+import { StaffNotificationsService } from '../../src/modules/staff-notifications/staff-notifications.service';
+import { DeferredSettingsService } from '../../src/modules/catalog/deferred-settings.service';
+import { DEFERRED_KEY, DEFERRED_REFUND_REASON, resetDeferredGate } from '../../src/modules/catalog/deferred';
+import { availabilityDetails } from '../../src/modules/catalog/availability';
+import { DeferredDeliveryService } from '../../src/modules/deferred/deferred-delivery.service';
+import { FulfilOutcome } from '../../src/modules/providers/adapters/provider-adapter.interface';
+
+/**
+ * التسليم المؤجَّل على Postgres حقيقي: الأقفال والفهرس الفريد deferredRefundId والتحديثات الشرطية هي ما يضمن أن
+ * البند إمّا يُسلَّم وإمّا يُسترجع ثمنه مرة واحدة، تحت التزامن وإعادة المحاولة بعد توقف في المنتصف.
+ */
+describe('Deferred delivery (التسليم المؤجَّل) on a real database', () => {
+  let prisma: PrismaService;
+  let wallet: WalletService;
+  let refunds: RefundsService;
+  let orders: OrdersService;
+  let engine: ProviderEngine;
+  let registry: ProviderRegistry;
+  let settings: DeferredSettingsService;
+  let awaiting: DeferredAwaitingService;
+  let staff: StaffNotificationsService;
+  let service: DeferredDeliveryService;
+  let payments: PaymentsService;
+  let adapter: { code: string; quotesLivePrice: boolean; fulfil: jest.Mock };
+  let userId: string;
+  let adminId: string;
+  let productId: string;
+  let providerId: string;
+  let seq = 0;
+
+  const delivered = (): FulfilOutcome => ({ status: 'DELIVERED', providerRef: `ext-${seq++}`, results: [{ resultType: 'code', value: 'CODE-1' }], raw: {} });
+
+  const build = () => {
+    const crypto = new CryptoService({ getOrThrow: () => 'a'.repeat(64) } as any);
+    const outbox = new OutboxService(prisma);
+    const audit = new AuditService(prisma);
+    wallet = new WalletService(prisma);
+    staff = new StaffNotificationsService(prisma);
+    refunds = new RefundsService(prisma, wallet, {} as any, outbox);
+    orders = new OrdersService(prisma, crypto, outbox, audit, new ReferenceService(prisma));
+    registry = new ProviderRegistry({} as any, prisma, crypto);
+    jest.spyOn(registry, 'credentialsFor').mockImplementation(() => Promise.resolve({ adapter: adapter as any, creds: {} as any, code: 'bulkepin' }));
+    settings = new DeferredSettingsService(prisma, audit);
+    awaiting = new DeferredAwaitingService(prisma, staff);
+    const metrics = {
+      providerCalls: { inc: jest.fn() }, providerDuration: { startTimer: () => jest.fn() }, providerFailovers: { inc: jest.fn() },
+      fulfilmentAttempts: { inc: jest.fn() },
+    };
+    const tracing = { withSpan: (_n: string, _a: unknown, fn: (s: any) => unknown) => fn({ setAttribute: jest.fn() }), traceId: () => undefined };
+    engine = new ProviderEngine(prisma, registry, crypto, metrics as any, tracing as any, undefined, undefined, staff, undefined, settings, awaiting);
+    service = new DeferredDeliveryService(prisma, engine, refunds, orders, awaiting, settings, audit, staff);
+    payments = new PaymentsService(
+      prisma, {} as any, outbox, { paymentsTotal: { inc: jest.fn() }, orderValue: { inc: jest.fn() } } as any, { record: jest.fn() } as any,
+      {} as any, {} as any, wallet,
+    );
+  };
+
+  beforeAll(async () => {
+    prisma = new PrismaService();
+    await prisma.$connect();
+  });
+
+  afterAll(() => prisma.$disconnect());
+
+  beforeEach(async () => {
+    resetDeferredGate();
+    adapter = { code: 'bulkepin', quotesLivePrice: false, fulfil: jest.fn().mockImplementation(() => Promise.resolve(delivered())) };
+    build();
+    await prisma.currency.upsert({
+      where: { code: 'USD' }, update: {},
+      create: { code: 'USD', nameAr: 'دولار', nameEn: 'US Dollar', symbol: '$', isBase: true },
+    });
+    const category = await prisma.category.create({ data: { slug: `dd-${seq++}`, nameAr: 'فئة', nameEn: 'Cat' } });
+    const product = await prisma.product.create({
+      data: {
+        sku: `DD-${seq++}`, type: 'GAME_TOPUP', delivery: 'AUTO_PROVIDER',
+        nameAr: 'شحن', nameEn: 'Top-up', costPrice: 9, sellPrice: 10, currency: 'USD', categoryId: category.id,
+      },
+    });
+    productId = product.id;
+    const provider = await prisma.provider.create({
+      data: { code: 'bulkepin', name: 'Bulk Epin', baseUrl: 'https://bulk.test', apiKeyEnc: 'x', balance: 0, balanceCurrency: 'USD', balanceAt: new Date() },
+    });
+    providerId = provider.id;
+    await prisma.productProvider.create({ data: { productId, providerId, providerSku: 'topups:a:b', providerCost: 9 } });
+    userId = (await newUser('buyer')).id;
+    adminId = (await newUser('admin')).id;
+  });
+
+  function newUser(tag: string) {
+    return prisma.user.create({ data: { email: `${tag}-${seq++}@test.local`, fullName: tag, passwordHash: 'x' } });
+  }
+
+  const setBalance = (balance: number) => prisma.provider.update({ where: { id: providerId }, data: { balance, balanceAt: new Date() } });
+
+  /** طلب مدفوع من المحفظة ببند مؤجَّل (أو أكثر)، كما بعد الدفع وقبل الدورة. */
+  async function paidOrder(opts: { paidMinutesAgo?: number; items?: Array<{ status?: 'PENDING' | 'DELIVERED'; lineTotal?: number }>; gateway?: 'WALLET' | 'MANUAL' } = {}) {
+    const lines = opts.items ?? [{}];
+    const total = lines.reduce((s, l) => s + (l.lineTotal ?? 10), 0);
+    const paidAt = new Date(Date.now() - (opts.paidMinutesAgo ?? 0) * 60_000);
+    const order = await prisma.order.create({
+      data: {
+        orderNumber: `PTN-DD-${seq++}`, userId, status: 'PAID', paidAt,
+        subtotal: total, total, currency: 'USD', baseCurrency: 'USD', fxRate: 1, totalBase: total,
+        items: {
+          create: lines.map((l) => ({
+            productId, productNameAr: 'شحن', productNameEn: 'Top-up', quantity: 1, unitPrice: l.lineTotal ?? 10, unitCost: 9,
+            lineTotal: l.lineTotal ?? 10, status: l.status ?? 'PENDING', deferred: true,
+            ...(l.status === 'DELIVERED' && { deliveredAt: new Date() }),
+          })),
+        },
+      },
+      include: { items: { orderBy: { lineTotal: 'asc' } } },
+    });
+    await prisma.payment.create({
+      data: {
+        orderId: order.id, userId, gateway: opts.gateway ?? 'WALLET', status: 'CAPTURED', amount: total, currency: 'USD', baseCurrency: 'USD',
+        fxRate: 1, amountBase: total, capturedAt: paidAt, gatewayRef: `wallet_${seq++}`,
+      },
+    });
+    return order;
+  }
+
+  const walletCredits = () => prisma.walletTransaction.count({ where: { userId, type: 'REFUND' } });
+
+  // ───────────── التوفّر في المتجر ─────────────
+  describe('availability', () => {
+    const view = async (id = productId) =>
+      (await availabilityDetails(prisma, [{ id, delivery: 'AUTO_PROVIDER', stockQty: null, isActive: true }])).get(id);
+
+    it('funded → instant, unfunded → deferred, no link → unavailable', async () => {
+      expect(await view()).toEqual({ available: true, deferred: true });
+      await setBalance(50);
+      resetDeferredGate();
+      expect(await view()).toEqual({ available: true, deferred: false });
+      await prisma.productProvider.updateMany({ where: { productId }, data: { isActive: false } });
+      expect(await view()).toEqual({ available: false, deferred: false });
+    });
+
+    it('an unhealthy supplier is not converted to deferred', async () => {
+      await prisma.provider.update({ where: { id: providerId }, data: { isHealthy: false } });
+      expect(await view()).toEqual({ available: false, deferred: false });
+    });
+
+    it('caps reached or switched off → unavailable until items clear', async () => {
+      await prisma.systemSetting.create({ data: { key: DEFERRED_KEY, value: { maxOpenItems: 1 }, group: 'orders' } });
+      expect(await view()).toEqual({ available: true, deferred: true });
+      await paidOrder();
+      resetDeferredGate();
+      expect(await view()).toEqual({ available: false, deferred: false });
+      await expect(settings.admit({ items: 1, valueUsd: 10 })).resolves.toBe('cap_items');
+      await settings.setSettings({ maxOpenItems: 5 }, adminId);
+      expect(await view()).toEqual({ available: true, deferred: true });
+      await settings.setSettings({ enabled: false }, adminId);
+      expect(await view()).toEqual({ available: false, deferred: false });
+      // التعديل مُسجَّل في سجل التدقيق
+      expect(await prisma.auditLog.count({ where: { action: 'orders.deferred_settings' } })).toBe(2);
+      const value = await settings.setSettings({ maxOpenValueUsd: 150 }, adminId);
+      expect(value).toEqual({ enabled: false, timeoutMinutes: 60, maxOpenItems: 5, maxOpenValueUsd: 150 });
+    });
+  });
+
+  // ───────────── المحرّك ─────────────
+  describe('engine', () => {
+    it('marks the item awaiting balance without calling any supplier, and notifies the owner once per supplier batch', async () => {
+      const order = await paidOrder();
+      const [item] = order.items;
+      await expect(engine.fulfilItem(item.id)).resolves.toEqual({ status: 'PENDING', error: 'awaiting_balance' });
+      expect(adapter.fulfil).not.toHaveBeenCalled();
+      expect(await prisma.providerCall.count()).toBe(0);
+      const after = await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } });
+      expect(after.status).toBe('PENDING');
+      expect(after.awaitingBalanceAt).not.toBeNull();
+      expect(after.deferredDeadline!.getTime()).toBe(order.paidAt!.getTime() + 60 * 60_000);
+
+      // بند ثانٍ عند المورّد نفسه: الإشعار نفسه يُحدَّث بالمبلغ الجديد ولا يتكرر
+      const second = await paidOrder();
+      await engine.fulfilItem(second.items[0].id);
+      await engine.fulfilItem(item.id); // إعادة الدورة لا تعيد الإشعار
+      const notices = await prisma.staffNotification.findMany({ where: { type: 'deferred.awaiting_balance' } });
+      expect(notices).toHaveLength(1);
+      expect(notices[0].dedupeKey).toBe(`deferred.awaiting_balance:${providerId}`);
+      expect(notices[0].priority).toBe('URGENT');
+      // حدّ الشراء min(التكلفة 9، ما دفعه الزبون − سنت 9.99) = 9 × 2 − رصيد 0 = 18$؛ وقيمة البيع 20$
+      expect(notices[0].title).toMatch(/^طلبات بانتظار الرصيد: 20\$ — اشحن Bulk Epin بـ 18\$ على الأقل خلال (59|60) دقيقة$/);
+
+      await orders.syncStatus(order.id);
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PROCESSING');
+    });
+
+    it('a funded product is bought as before (no awaiting mark)', async () => {
+      await setBalance(50);
+      const order = await paidOrder();
+      await expect(engine.fulfilItem(order.items[0].id)).resolves.toMatchObject({ status: 'DELIVERED' });
+      const after = await prisma.orderItem.findUniqueOrThrow({ where: { id: order.items[0].id } });
+      expect(after.awaitingBalanceAt).toBeNull();
+    });
+  });
+
+  // ───────────── الدورة الدقيقية ─────────────
+  describe('sweep', () => {
+    it('delivers an awaiting item once the supplier is funded, through the normal purchase', async () => {
+      const order = await paidOrder();
+      await engine.fulfilItem(order.items[0].id);
+      await expect(service.sweep()).resolves.toMatchObject({ delivered: 0, waiting: 1, refunded: 0 });
+      expect(adapter.fulfil).not.toHaveBeenCalled();
+
+      await setBalance(50);
+      await expect(service.sweep()).resolves.toMatchObject({ delivered: 1, refunded: 0 });
+      expect(adapter.fulfil).toHaveBeenCalledTimes(1);
+      // حدّ الشراء نفسه يُرسل إلى المورّد (لا شراء بخسارة)
+      expect(adapter.fulfil.mock.calls[0][0]).toMatchObject({ maxUnitCost: 9, saleCeiling: 9.99, quantity: 1 });
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('COMPLETED');
+      // لم يبقَ ما ينتظر: إشعار المورّد يُغلق
+      const notice = await prisma.staffNotification.findFirstOrThrow({ where: { type: 'deferred.awaiting_balance' } });
+      expect(notice.resolvedAt).not.toBeNull();
+      await service.sweep();
+      expect(adapter.fulfil).toHaveBeenCalledTimes(1);
+    });
+
+    it('refunds to the wallet exactly once after the deadline, under concurrent sweeps and direct calls', async () => {
+      const order = await paidOrder({ paidMinutesAgo: 61 });
+      const [item] = order.items;
+      await engine.fulfilItem(item.id);
+      // الموعد من وقت الدفع: انتهى
+      expect((await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } })).deferredDeadline!.getTime()).toBeLessThan(Date.now());
+
+      const other = new DeferredDeliveryService(prisma, engine, refunds, orders, awaiting, settings, new AuditService(prisma), staff);
+      const results = await Promise.all([
+        service.sweep(), other.sweep(),
+        service.refundItem(item.id, { actorId: null, force: false }), other.refundItem(item.id, { actorId: null, force: false }),
+      ]);
+      expect(results.filter((r) => r === 'refunded').length + results.reduce((n, r) => n + (typeof r === 'object' && 'refunded' in r ? r.refunded : 0), 0)).toBe(1);
+
+      expect(await prisma.refund.count({ where: { orderId: order.id } })).toBe(1);
+      expect(await walletCredits()).toBe(1);
+      const refund = await prisma.refund.findFirstOrThrow({ where: { orderId: order.id } });
+      expect(refund).toMatchObject({ status: 'PROCESSED', toWallet: true, requestedById: null, reason: DEFERRED_REFUND_REASON });
+      expect(refund.amount.toString()).toBe('10');
+      const balance = await prisma.wallet.findFirstOrThrow({ where: { userId, currencyCode: 'USD' } });
+      expect(balance.balance.toString()).toBe('10');
+      const after = await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } });
+      expect(after).toMatchObject({ status: 'CANCELLED', deferredRefundId: refund.id });
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('REFUNDED');
+      expect((await prisma.payment.findFirstOrThrow({ where: { orderId: order.id } })).status).toBe('REFUNDED');
+      expect(adapter.fulfil).not.toHaveBeenCalled();
+      // الزبون يُخبَر بنص خاص، والمالك بإشعار واحد
+      const event = await prisma.outboxEvent.findFirstOrThrow({ where: { eventType: 'refund.processed' } });
+      expect(event.payload).toMatchObject({ kind: 'deferred_timeout', destination: 'wallet' });
+      expect(await prisma.staffNotification.count({ where: { type: 'deferred.refunded' } })).toBe(1);
+
+      // دورة أخرى لاحقًا: لا شيء جديد، ولا شراء لبند استُرجع ثمنه
+      await setBalance(50);
+      await service.sweep();
+      await expect(engine.fulfilItem(item.id)).resolves.toEqual({ status: 'PROCESSING' });
+      expect(adapter.fulfil).not.toHaveBeenCalled();
+      expect(await walletCredits()).toBe(1);
+    });
+
+    it('finishes a refund that stopped half-way (crash after the refund row) on the next sweep, once', async () => {
+      const order = await paidOrder({ paidMinutesAgo: 61 });
+      const [item] = order.items;
+      await engine.fulfilItem(item.id);
+      jest.spyOn(refunds, 'process').mockRejectedValueOnce(new Error('worker killed'));
+      await expect(service.sweep()).resolves.toMatchObject({ refunded: 0, errors: 1 });
+      expect(await prisma.refund.count({ where: { orderId: order.id, status: 'REQUESTED' } })).toBe(1);
+      expect(await walletCredits()).toBe(0);
+      // البند محجوز للاسترجاع: لا شراء ولو كفى الرصيد الآن
+      await setBalance(50);
+      await engine.fulfilItem(item.id);
+      expect(adapter.fulfil).not.toHaveBeenCalled();
+
+      await expect(service.sweep()).resolves.toMatchObject({ resumed: 1 });
+      await service.sweep();
+      expect(await prisma.refund.count({ where: { orderId: order.id } })).toBe(1);
+      expect(await prisma.refund.count({ where: { orderId: order.id, status: 'PROCESSED' } })).toBe(1);
+      expect(await walletCredits()).toBe(1);
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('REFUNDED');
+    });
+
+    it('never refunds an item that was sent to a supplier or is in flight', async () => {
+      const order = await paidOrder({ paidMinutesAgo: 61 });
+      const [item] = order.items;
+      await engine.fulfilItem(item.id);
+      // طلب شراء ذهب إلى المورّد (ولو بقي البند PENDING بعده)
+      await prisma.providerCall.create({
+        data: { providerId, orderItemId: item.id, endpoint: 'fulfil', httpMethod: 'POST', requestBody: {}, success: true, attemptNo: 1 },
+      });
+      await expect(service.refundItem(item.id, { actorId: null, force: false })).resolves.toBe('skipped');
+      await expect(service.refundItem(item.id, { actorId: adminId, force: true })).resolves.toBe('skipped');
+      expect(await prisma.refund.count()).toBe(0);
+
+      await prisma.providerCall.deleteMany();
+      await prisma.orderItem.update({ where: { id: item.id }, data: { status: 'PROCESSING' } });
+      await service.sweep();
+      await expect(service.refundItem(item.id, { actorId: null, force: true })).resolves.toBe('skipped');
+      expect(await prisma.refund.count()).toBe(0);
+      expect(await walletCredits()).toBe(0);
+    });
+
+    it('a racing delivery and refund: exactly one wins', async () => {
+      await setBalance(50);
+      const order = await paidOrder({ paidMinutesAgo: 61 });
+      const [item] = order.items;
+      await prisma.orderItem.update({
+        where: { id: item.id }, data: { awaitingBalanceAt: new Date(), deferredDeadline: new Date(Date.now() - 1_000) },
+      });
+      await Promise.all([engine.fulfilItem(item.id), service.refundItem(item.id, { actorId: null, force: false })]);
+      const after = await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } });
+      const refundsN = await prisma.refund.count();
+      if (after.status === 'DELIVERED') {
+        expect(refundsN).toBe(0);
+        expect(adapter.fulfil).toHaveBeenCalledTimes(1);
+      } else {
+        expect(after.status).toBe('CANCELLED');
+        expect(refundsN).toBe(1);
+        expect(adapter.fulfil).not.toHaveBeenCalled();
+      }
+    });
+
+    it('partial: one delivered item, one timed out → only its share is refunded and the order is partially completed', async () => {
+      const order = await paidOrder({ paidMinutesAgo: 61, items: [{ lineTotal: 10 }, { lineTotal: 30, status: 'DELIVERED' }] });
+      const waiting = order.items.find((i) => i.status === 'PENDING')!;
+      await engine.fulfilItem(waiting.id);
+      await service.sweep();
+      const refund = await prisma.refund.findFirstOrThrow({ where: { orderId: order.id } });
+      expect(refund.amount.toString()).toBe('10');
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PARTIALLY_COMPLETED');
+      expect((await prisma.payment.findFirstOrThrow({ where: { orderId: order.id } })).status).toBe('PARTIALLY_REFUNDED');
+    });
+
+    it('a manual-transfer order is refunded to the wallet too (never to the card or by transfer)', async () => {
+      const order = await paidOrder({ paidMinutesAgo: 61, gateway: 'MANUAL' });
+      await engine.fulfilItem(order.items[0].id);
+      await service.sweep();
+      expect(await prisma.refund.findFirstOrThrow({ where: { orderId: order.id } })).toMatchObject({ toWallet: true, status: 'PROCESSED' });
+      expect(await walletCredits()).toBe(1);
+    });
+
+    it('staff buttons: «سلّم الآن» refuses while unfunded; «استرجع الآن» refunds before the deadline in the staff name', async () => {
+      const order = await paidOrder();
+      const [item] = order.items;
+      await engine.fulfilItem(item.id);
+      await expect(service.deliverNow(item.id, adminId)).rejects.toMatchObject({ response: { error: 'SUPPLIER_NOT_FUNDED' } });
+      await expect(service.refundNow(item.id, adminId)).resolves.toMatchObject({ status: 'REFUNDED' });
+      expect(await prisma.refund.findFirstOrThrow({ where: { orderId: order.id } })).toMatchObject({ requestedById: adminId, processedById: adminId });
+      await expect(service.refundNow(item.id, adminId)).rejects.toMatchObject({ response: { error: 'ITEM_NOT_AWAITING' } });
+      expect(await walletCredits()).toBe(1);
+    });
+
+    it('overview lists batches with the amount needed', async () => {
+      const order = await paidOrder();
+      await engine.fulfilItem(order.items[0].id);
+      const view = await service.overview();
+      expect(view.load).toEqual({ items: 1, valueUsd: 10 });
+      expect(view.batches).toHaveLength(1);
+      expect(view.batches[0]).toMatchObject({ providerId, code: 'bulkepin', shortUsd: 9, needUsd: 9, saleUsd: 10 });
+    });
+  });
+
+  // ───────────── الدفع ─────────────
+  describe('payment methods', () => {
+    async function unpaid(priceTier: 'RETAIL' | 'WHOLESALE' = 'RETAIL') {
+      return prisma.order.create({
+        data: {
+          orderNumber: `PTN-DD-${seq++}`, userId, status: 'PENDING_PAYMENT', priceTier,
+          subtotal: 10, total: 10, currency: 'USD', baseCurrency: 'USD', fxRate: 1, totalBase: 10,
+          items: { create: { productId, productNameAr: 'شحن', productNameEn: 'Top-up', quantity: 1, unitPrice: 10, unitCost: 9, lineTotal: 10, deferred: true } },
+        },
+      });
+    }
+
+    it('card refused, wallet accepted; wholesale + deferred stays wallet-only', async () => {
+      const order = await unpaid();
+      await expect(payments.initiate(order.id, userId, 'STRIPE' as any)).rejects.toMatchObject({ response: { error: 'DEFERRED_WALLET_OR_TRANSFER' } });
+      await prisma.$transaction((tx) => wallet.credit({ userId, currency: 'USD', amount: new Prisma.Decimal(10), type: 'ADMIN_ADJUSTMENT' }, tx));
+      await payments.initiate(order.id, userId, 'WALLET' as any);
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PAID');
+
+      const wholesale = await unpaid('WHOLESALE');
+      await expect(payments.initiate(wholesale.id, userId, 'MANUAL' as any)).rejects.toMatchObject({ response: { error: 'WHOLESALE_WALLET_ONLY' } });
+    });
+  });
+});

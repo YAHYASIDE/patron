@@ -129,6 +129,13 @@ export const ORDER_EVENT_TEXTS: Record<string, OrderEventText> = {
     en: { title: 'Refund sent', body: 'We refunded {{amount}} from order {{orderNumber}} {{destinationEn}}.' },
     fr: { title: 'Remboursement effectué', body: 'Nous avons remboursé {{amount}} de la commande {{orderNumber}} {{destinationFr}}.' },
   },
+  // التسليم المؤجَّل: لم يُشحن رصيد المورّد خلال المهلة فعاد المبلغ إلى المحفظة تلقائيًا
+  'refund.deferred_timeout': {
+    type: 'refund.processed',
+    ar: { title: 'أعدنا المبلغ إلى محفظتك', body: 'لم يكتمل تجهيز طلبك {{orderNumber}} خلال المهلة، فأعدنا {{amount}} كاملًا إلى محفظتك في المتجر تلقائيًا. يمكنك استعماله فورًا.' },
+    en: { title: 'Refunded to your wallet', body: 'Order {{orderNumber}} could not be prepared in time, so we automatically refunded {{amount}} in full to your store wallet. You can use it right away.' },
+    fr: { title: 'Remboursé sur votre portefeuille', body: "La commande {{orderNumber}} n'a pas pu être préparée à temps : nous avons remboursé automatiquement {{amount}} en totalité sur votre portefeuille de la boutique. Vous pouvez l'utiliser tout de suite." },
+  },
   'order.cancelled': {
     type: 'order.cancelled',
     ar: { title: 'أُلغي طلبك', body: 'أُلغي طلبك {{orderNumber}} لأنه لم يُدفع في الوقت المحدد. إن كنت دفعت فعلًا، راسلنا من صفحة الطلب.' },

@@ -2,6 +2,7 @@ import { DeliveryMode } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { funded, type BalanceSnapshot } from '../providers/supplier-balance';
+import { deferredGateOpen } from './deferred';
 
 /**
  * Whether a customer can order a product — the one rule the catalogue (list
@@ -12,6 +13,9 @@ import { funded, type BalanceSnapshot } from '../providers/supplier-balance';
  * - AUTO_PROVIDER: an active route to an active, healthy provider exists, at a supplier whose known balance
  *   covers that route's cost (owner's rule, 19 Dec 2026: providers/supplier-balance.ts; read from the balance
  *   snapshot the health check writes, never a live call per page view).
+ *   التسليم المؤجَّل (قرار المالك، 19 ديسمبر 2026، catalog/deferred.ts): رابط مفعّل بلا مورّد مموّل يبقى قابلًا
+ *   للطلب «يُسلَّم خلال ساعة» ما دامت بوابة التأجيل العامة مفتوحة (الإعداد مفعّل والحدود لم تُبلغ)؛ وحده سبب الرصيد
+ *   يتحوّل إلى تأجيل، وكل سبب آخر (لا رابط، مورّد موقوف أو متعثّر، منتج مخفي) يبقى «غير متوفر».
  * - MANUAL (owner's decision, 15 Nov 2026): the owner can actually deliver it —
  *   live code stock (what deliverFromStock hands out), or a link to an active
  *   supplier (even with automatic delivery off: the owner buys there by hand),
@@ -34,11 +38,16 @@ export interface DeliverySources {
   codes: number;
   /** active links to an active, healthy provider whose balance covers the link's cost: automatic delivery */
   routes: number;
+  /** active links to an active, healthy provider whatever its balance (التسليم المؤجَّل); 0 when not loaded */
+  linkedRoutes?: number;
   /** links of any state to an active supplier */
   suppliers: number;
 }
 
-export const NO_SOURCES: DeliverySources = { codes: 0, routes: 0, suppliers: 0 };
+export const NO_SOURCES: DeliverySources = { codes: 0, routes: 0, linkedRoutes: 0, suppliers: 0 };
+
+/** طريقة التسليم كما يراها الزبون: فوري، أو مؤجَّل (لا مورّد رصيده يكفي الآن)، أو غير متوفر. */
+export type Availability = { available: boolean; deferred: boolean };
 
 /** The delivery half of the rule, without the `stockQty` cap. */
 export function hasDeliverySource(product: AvailabilityProduct, sources: DeliverySources): boolean {
@@ -56,17 +65,30 @@ export function isAvailable(product: AvailabilityProduct, sources: DeliverySourc
   return product.stockQty === null || product.stockQty > 0;
 }
 
+/**
+ * القاعدة كاملة مع التسليم المؤجَّل: منتج آلي ليس له طريق مموّل، لكن له رابط مفعّل عند مورّد نشط سليم، يُطلب
+ * مؤجَّلًا إن كانت البوابة العامة مفتوحة. كل ما عداه كما في isAvailable.
+ */
+export function availabilityOf(product: AvailabilityProduct, sources: DeliverySources, deferredOpen: boolean): Availability {
+  if (isAvailable(product, sources)) return { available: true, deferred: false };
+  const deferrable = product.delivery === DeliveryMode.AUTO_PROVIDER && product.isActive !== false && !product.deletedAt
+    && sources.routes === 0 && (sources.linkedRoutes ?? 0) > 0;
+  return deferrable && deferredOpen ? { available: true, deferred: true } : { available: false, deferred: false };
+}
+
 const byProduct = (rows: Array<{ productId: string; _count: { _all: number } }>) =>
   new Map(rows.map((r) => [r.productId, r._count._all]));
 
-/** عدد الروابط الممولة لكل منتج، بصيغة groupBy نفسها. */
-function fundedCounts(links: Array<{ productId: string; providerCost: unknown; provider: BalanceSnapshot }>) {
-  const counts = new Map<string, number>();
+/** عدد الروابط الممولة لكل منتج، وعدد الروابط كلها (للتسليم المؤجَّل)، بصيغة groupBy نفسها. */
+function routeCounts(links: Array<{ productId: string; providerCost: unknown; provider: BalanceSnapshot }>) {
+  const fundedN = new Map<string, number>();
+  const linked = new Map<string, number>();
   const now = Date.now();
   for (const l of links) {
-    if (funded(l.provider, Number(l.providerCost), now)) counts.set(l.productId, (counts.get(l.productId) ?? 0) + 1);
+    linked.set(l.productId, (linked.get(l.productId) ?? 0) + 1);
+    if (funded(l.provider, Number(l.providerCost), now)) fundedN.set(l.productId, (fundedN.get(l.productId) ?? 0) + 1);
   }
-  return [...counts].map(([productId, n]) => ({ productId, _count: { _all: n } }));
+  return { funded: fundedN, linked };
 }
 
 /**
@@ -103,9 +125,10 @@ export async function loadDeliverySources(prisma: PrismaService, products: Avail
               provider: { select: { code: true, balance: true, balanceCurrency: true, balanceAt: true } },
             },
           })
-          // رابط عند مورّد لا يكفي رصيده لا يُعدّ طريق تسليم (قطعة واحدة؛ الكمية يفحصها عرض السعر)
-          .then((links) => fundedCounts(links))
-      : [],
+          // رابط عند مورّد لا يكفي رصيده لا يُعدّ طريق تسليم فوري (قطعة واحدة؛ الكمية يفحصها عرض السعر)، ويُعدّ
+          // في linkedRoutes للتسليم المؤجَّل
+          .then((links) => routeCounts(links))
+      : { funded: new Map<string, number>(), linked: new Map<string, number>() },
     manual.length
       ? prisma.productProvider.groupBy({
           by: ['productId'],
@@ -116,18 +139,36 @@ export async function loadDeliverySources(prisma: PrismaService, products: Avail
   ]);
 
   const codes = new Map([...byProduct(poolCodes), ...byProduct(manualCodes)]);
-  const routeCounts = byProduct(routes);
   const supplierCounts = byProduct(suppliers);
   return new Map<string, DeliverySources>(
     products.map((p) => [
       p.id,
-      { codes: codes.get(p.id) ?? 0, routes: routeCounts.get(p.id) ?? 0, suppliers: supplierCounts.get(p.id) ?? 0 },
+      {
+        codes: codes.get(p.id) ?? 0,
+        routes: routes.funded.get(p.id) ?? 0,
+        linkedRoutes: routes.linked.get(p.id) ?? 0,
+        suppliers: supplierCounts.get(p.id) ?? 0,
+      },
     ]),
   );
 }
 
-/** product id → orderable, for a page of products. */
-export async function availabilityMap(prisma: PrismaService, products: AvailabilityProduct[]) {
+/**
+ * product id → فوري/مؤجَّل/غير متوفر، لصفحة منتجات. البوابة العامة للتأجيل تُقرأ (من الذاكرة غالبًا) فقط إن وُجد
+ * منتج آلي بلا مورّد مموّل وله رابط.
+ */
+export async function availabilityDetails(prisma: PrismaService, products: AvailabilityProduct[]) {
   const sources = await loadDeliverySources(prisma, products);
-  return new Map(products.map((p) => [p.id, isAvailable(p, sources.get(p.id) ?? NO_SOURCES)]));
+  const needsGate = products.some((p) => {
+    const s = sources.get(p.id) ?? NO_SOURCES;
+    return p.delivery === DeliveryMode.AUTO_PROVIDER && s.routes === 0 && (s.linkedRoutes ?? 0) > 0;
+  });
+  const open = needsGate ? await deferredGateOpen(prisma) : false;
+  return new Map(products.map((p) => [p.id, availabilityOf(p, sources.get(p.id) ?? NO_SOURCES, open)]));
+}
+
+/** product id → orderable (فوريًا أو مؤجَّلًا), for a page of products. */
+export async function availabilityMap(prisma: PrismaService, products: AvailabilityProduct[]) {
+  const details = await availabilityDetails(prisma, products);
+  return new Map(products.map((p) => [p.id, details.get(p.id)?.available === true]));
 }

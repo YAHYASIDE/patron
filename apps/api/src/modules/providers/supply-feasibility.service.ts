@@ -1,14 +1,16 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
 import { ProviderRegistry } from './provider-registry.service';
 import { LiveQuoteService, describe } from './live-quote.service';
 import { feasibility, judgeQuote } from './live-quote';
-import { purchaseCap } from './provider-engine.service';
+import { purchaseCap } from './purchase-cap';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
-import { SupplyCheck, SupplyContext, SupplyLine } from '../orders/supply-check';
+import { SupplyCheck, SupplyContext, SupplyLine, SupplyVerdict } from '../orders/supply-check';
 import { SupplierQuote } from './adapters/provider-adapter.interface';
 import { funded } from './supplier-balance';
+import { DeferredSettingsService } from '../catalog/deferred-settings.service';
+import { DEFERRED_REFUSAL_AR } from '../catalog/deferred';
 
 /** سبب الجواب النهائي كما يقرؤه المالك. */
 const REASON_AR: Record<string, string> = {
@@ -48,15 +50,19 @@ export class SupplyFeasibilityService implements SupplyCheck {
     private registry: ProviderRegistry,
     private live: LiveQuoteService,
     private staff: StaffNotificationsService,
+    // التسليم المؤجَّل؛ غيابه (اختبارات قديمة) = السلوك السابق: لا رصيد = «غير متوفر حاليًا»
+    @Optional() private deferredSettings?: DeferredSettingsService,
   ) {}
 
-  async assertFeasible(lines: SupplyLine[], ctx: SupplyContext): Promise<void> {
+  async assertFeasible(lines: SupplyLine[], ctx: SupplyContext): Promise<SupplyVerdict | void> {
     const auto = lines.filter((l) => l.delivery === 'AUTO_PROVIDER');
     if (auto.length === 0) return;
 
-    // رصيد المورّد أولًا، لكل سطر وقبل أي سؤال سعر أو مهلة (قاعدة بيانات فقط، سريع): سلة فيها منتج لا يكفي
-    // رصيد أي مورّد له تُرفض دائمًا قبل الدفع، ولو تأخّر جواب سعر سطر آخر
+    // رصيد المورّد أولًا، لكل سطر وقبل أي سؤال سعر أو مهلة (قاعدة بيانات فقط، سريع). سطر لا يكفي له رصيد أي
+    // مورّد يُباع «تسليمًا مؤجَّلًا» إن قُبل التأجيل (الإعداد والحدود)، وإلا تُرفض السلة قبل الدفع ولو تأخّر جواب سعر
+    // سطر آخر. فحص الأسعار يبقى للسطر المؤجَّل على كل روابطه (قراءة فقط، لا تحتاج رصيدًا)
     const fundedLinks = new Map<SupplyLine, Awaited<ReturnType<ProviderRegistry['candidatesFor']>>>();
+    const deferredLines = new Set<SupplyLine>();
     const now = Date.now();
     for (const line of auto) {
       let all: Awaited<ReturnType<ProviderRegistry['candidatesFor']>>;
@@ -69,6 +75,11 @@ export class SupplyFeasibilityService implements SupplyCheck {
       }
       if (all.length === 0) continue; // assertAvailable رفضه قبل هذا إن لم يكن له مورّد
       const links = all.filter((l) => funded(l.provider, Number(l.providerCost) * line.quantity, now));
+      if (links.length === 0 && this.deferredSettings) {
+        deferredLines.add(line);
+        fundedLinks.set(line, all);
+        continue;
+      }
       if (links.length === 0) {
         this.logger.warn(`order refused before payment: no supplier of ${line.productId} has the balance for ${line.quantity} unit(s)`);
         // «غير متوفر حاليًا» (المتجر يزيل السطر ويقول السبب)
@@ -82,6 +93,8 @@ export class SupplyFeasibilityService implements SupplyCheck {
       }
       fundedLinks.set(line, links);
     }
+    if (deferredLines.size) await this.admitDeferred([...deferredLines], ctx);
+    const verdict: SupplyVerdict | undefined = deferredLines.size ? { deferred: lines.map((l) => deferredLines.has(l)) } : undefined;
 
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<null>((resolve) => {
@@ -102,11 +115,11 @@ export class SupplyFeasibilityService implements SupplyCheck {
     const results = await Promise.race([checks, deadline]).finally(() => timer && clearTimeout(timer));
     if (!results) {
       this.logger.warn(`supplier price check took over ${FEASIBILITY_DEADLINE_MS}ms; order accepted as before`);
-      return;
+      return verdict;
     }
 
     const blocked = results.filter((r): r is NonNullable<typeof r> => r !== null);
-    if (blocked.length === 0) return;
+    if (blocked.length === 0) return verdict;
     for (const b of blocked) await this.tellOwner(b);
     const first = blocked[0];
     throw new BadRequestException({
@@ -117,7 +130,34 @@ export class SupplyFeasibilityService implements SupplyCheck {
     });
   }
 
-  /** null إن أمكن الشراء أو لم يُعرف (فيُقبل)، وإلا تفاصيل الرفض. `links`: روابط المورّدين المموّلين وحدهم. */
+  /**
+   * هل تُقبل هذه الأسطر المؤجَّلة الآن (الإعداد مفعّل، ومعها لا يتجاوز المفتوح حدّي العدد والقيمة)؟ وإلا يُرفض أول
+   * سطر برسالة عربية واضحة (PRODUCT_UNAVAILABLE، السبب deferred_cap أو supplier_balance)، والمتجر يزيله ويقول السبب.
+   */
+  private async admitDeferred(deferred: SupplyLine[], ctx: SupplyContext) {
+    const rate = Number(ctx.fxRate);
+    const valueUsd = deferred.reduce((s, l) => s + (rate > 0 ? Number(l.unitPrice) * l.quantity / rate : 0), 0);
+    let refusal: Awaited<ReturnType<DeferredSettingsService['admit']>>;
+    try {
+      refusal = await this.deferredSettings!.admit({ items: deferred.length, valueUsd });
+    } catch (err) {
+      // تعذّر قراءة الحدود: لا تأجيل (السلوك السابق)، فلا يُقبل ما قد يتجاوز حدود المالك
+      this.logger.error(`deferred delivery check failed: ${(err as Error)?.message ?? err}`);
+      refusal = 'disabled';
+    }
+    if (!refusal) return;
+    const first = deferred[0];
+    this.logger.warn(`order refused before payment: ${first.productId} would be deferred but ${refusal}`);
+    throw new BadRequestException({
+      error: 'PRODUCT_UNAVAILABLE',
+      message: refusal === 'disabled' ? UNFUNDED_MESSAGE : DEFERRED_REFUSAL_AR[refusal],
+      productId: first.productId,
+      productNameAr: first.productNameAr,
+      reason: refusal === 'disabled' ? 'supplier_balance' : 'deferred_cap',
+    });
+  }
+
+  /** null إن أمكن الشراء أو لم يُعرف (فيُقبل)، وإلا تفاصيل الرفض. `links`: روابط المورّدين المموّلين وحدهم (وللسطر المؤجَّل: كل روابطه). */
   private async checkLine(line: SupplyLine, ctx: SupplyContext, links: Awaited<ReturnType<ProviderRegistry['candidatesFor']>>) {
     const order = { fxRate: ctx.fxRate, fxMarkup: ctx.fxMarkup ?? null, wholesaleMinMarginPercent: ctx.wholesaleMinMarginPercent ?? null };
     // الحدّ نفسه الذي يحرس الشراء (purchaseCap على سعر البند في الطلب): سعر القطعة بعد خصم المنتج ÷ سعر

@@ -11,6 +11,8 @@ import { CryptoService } from '../../src/common/crypto/crypto.service';
 import { AllExceptionsFilter } from '../../src/common/filters/all-exceptions.filter';
 import { ProviderEngine } from '../../src/modules/providers/provider-engine.service';
 import { LiveQuoteService } from '../../src/modules/providers/live-quote.service';
+import { resetDeferredGate } from '../../src/modules/catalog/deferred';
+import { DeferredSettingsService } from '../../src/modules/catalog/deferred-settings.service';
 
 const GD = 'https://partner.gamesdrop.test';
 const RL_AUTH = 'https://auth.reloadly.com';
@@ -158,13 +160,34 @@ describe('Supplier price comparison before accepting and at purchase (e2e)', () 
     });
   });
 
-  it('refuses before payment, without asking prices, when no supplier has the balance (owner, 19 Dec 2026)', async () => {
+  it('no supplier has the balance: sold as deferred (owner, 19 Dec 2026) — price still checked, card refused', async () => {
+    const find = findOne({ price: 8.2 });
+    await prisma.provider.updateMany({ where: { id: { in: [gamesdropId, reloadlyId] } }, data: { balance: 0, balanceCurrency: 'USD', balanceAt: new Date() } });
+    resetDeferredGate();
+    const listed = await http().get(`/catalog/products/${productId}`).expect(200);
+    expect(listed.body).toMatchObject({ inStock: true, deferredDelivery: true });
+    const q = await quote().expect(201);
+    expect(q.body.items[0].deferred).toBe(true);
+    // فحص السعر قراءة فقط، يبقى ولو لم يكفِ الرصيد
+    expect(find.isDone()).toBe(true);
+    const order = await http().post('/checkout/orders').set('authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', randomUUID()).send({ quoteId: q.body.id }).expect(201);
+    expect(order.body.items[0].deferred).toBe(true);
+    const card = await http().post('/payments').set('authorization', `Bearer ${token}`).set('Idempotency-Key', randomUUID())
+      .send({ orderId: order.body.id, gateway: 'STRIPE' }).expect(400);
+    expect(card.body).toMatchObject({ error: 'DEFERRED_WALLET_OR_TRANSFER' });
+  });
+
+  it('deferred delivery switched off by the owner: refuses before payment, without asking prices, as before', async () => {
     const find = findOne({ price: 1 });
+    const settings = app.get(DeferredSettingsService);
+    await settings.setSettings({ enabled: false }, userId);
     await prisma.provider.updateMany({ where: { id: { in: [gamesdropId, reloadlyId] } }, data: { balance: 0, balanceCurrency: 'USD', balanceAt: new Date() } });
     const res = await quote().expect(400);
     expect(res.body).toMatchObject({ error: 'PRODUCT_UNAVAILABLE', reason: 'supplier_balance', productId, message: 'هذا المنتج غير متوفر حاليًا' });
     expect(find.isDone()).toBe(false);
     const listed = await http().get(`/catalog/products/${productId}`).expect(200);
     expect(listed.body.inStock).toBe(false);
+    await settings.setSettings({ enabled: true }, userId);
   });
 });

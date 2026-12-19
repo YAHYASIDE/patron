@@ -80,6 +80,15 @@ export class PaymentsService {
         error: 'WHOLESALE_WALLET_ONLY',
       });
     }
+    // تسليم مؤجَّل (لا مورّد رصيده يكفي عند التسعير): يُدفع من المحفظة أو بالتحويل فقط، فالاسترجاع التلقائي بعد المهلة
+    // يعود إلى المحفظة ولا يمرّ ببوابة بطاقة أبدًا
+    if (gatewayCode !== 'WALLET' && gatewayCode !== 'MANUAL'
+      && (await this.prisma.orderItem.count({ where: { orderId, deferred: true } })) > 0) {
+      throw new BadRequestException({
+        message: 'في طلبك منتج يُسلَّم خلال ساعة؛ ادفعه من المحفظة أو بالتحويل اليدوي',
+        error: 'DEFERRED_WALLET_OR_TRANSFER',
+      });
+    }
     if (gatewayCode === 'WALLET') return this.payFromWallet(orderId, userId);
 
     // Reuse an in-flight attempt rather than creating a second charge.

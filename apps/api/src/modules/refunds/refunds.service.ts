@@ -10,6 +10,7 @@ import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { toAuditJson } from '../../common/audit/audit.service';
 import { StaffEventsService } from '../staff-notifications/staff-events.service';
 import { assertTransition } from '../orders/order-state.machine';
+import { DEFERRED_REFUND_REASON } from '../catalog/deferred';
 
 /** بند عند المورّد: «قيد المعالجة»، أو له طلب شراء مفتوح لم يُحسم (provider_calls.openOrder). */
 const IN_FLIGHT_SELECT = { status: true, providerCalls: { where: { openOrder: true }, select: { id: true }, take: 1 } } as const;
@@ -41,12 +42,17 @@ export class RefundsService {
    * step available and means a failed gateway call leaves an auditable
    * REQUESTED row rather than vanishing.
    */
+  /**
+   * `requestedById` null = النظام (الاسترجاع التلقائي للتسليم المؤجَّل). `within`، إن أُعطي، يعمل داخل معاملة الإنشاء
+   * نفسها وتحت قفل الطلب بعد إنشاء الاسترجاع: يربطه ببنده أو يرمي فيُلغى الاسترجاع معه (فلا استرجاع بلا ربط).
+   */
   async request(
     orderId: string,
-    amount: number | undefined,
+    amount: number | Prisma.Decimal | undefined,
     reason: string,
-    requestedById: string,
+    requestedById: string | null,
     toWallet = false,
+    within?: (tx: Prisma.TransactionClient, refundId: string) => Promise<void>,
   ) {
     // قفل الطلب: طلبا استرجاع متزامنان لا يتجاوزان معًا إجمالي الطلب
     const { refund, order } = await this.prisma.$transaction(async (tx) => {
@@ -96,8 +102,11 @@ export class RefundsService {
           reason,
           toWallet,
           requestedById,
+          // بلا موظف = استرجاع آلي يُنسب إلى النظام صراحةً (قيد refunds_requested_has_actor)
+          automatic: requestedById === null,
         },
       });
+      if (within) await within(tx, refund.id);
       return { refund, order };
     });
     // closed by refund.processed (outbox) or by a rejection below
@@ -116,7 +125,7 @@ export class RefundsService {
    * transfer has no gateway to call, so its refund is only marked done once
    * the owner says the money went out and how — never on its own.
    */
-  async process(refundId: string, processedById: string, reference?: string) {
+  async process(refundId: string, processedById: string | null, reference?: string) {
     const refund = await this.prisma.refund.findUnique({
       where: { id: refundId },
       include: { order: true, payment: true },
@@ -124,6 +133,8 @@ export class RefundsService {
     if (!refund) throw new NotFoundException('Refund not found');
     if (refund.status === RefundStatus.PROCESSED) return refund;
     if (refund.status === RefundStatus.REJECTED) throw new BadRequestException('This refund was rejected');
+    // لا تنفيذ بلا موظف إلا لاسترجاع آلي (قيد refunds_processed_has_actor)
+    if (processedById === null && !refund.automatic) throw new BadRequestException('A staff member must process this refund');
     // فحص مبكر تحت قفل الطلب قبل أي نداء للبوابة (المال لا يُستعاد بعد خروجه)؛ حجز الشراء من
     // المورّد يأخذ القفل نفسه، ويُعاد الفحص تحت القفل عند التسوية أدناه
     await this.prisma.$transaction(async (tx) => {
@@ -219,7 +230,7 @@ export class RefundsService {
             referenceType: 'refund',
             referenceId: refund.id,
             description: `Refund for order ${refund.order.orderNumber}`,
-            createdById: processedById,
+            createdById: processedById ?? undefined,
           },
           tx,
         );
@@ -264,6 +275,8 @@ export class RefundsService {
           amount: refund.amount.toString(),
           currency: refund.currency,
           destination: refund.toWallet ? 'wallet' : byHand ? 'transfer' : 'card',
+          // إشعار الزبون بنصّ خاص: لم يُجهَّز المنتج المؤجَّل خلال المهلة
+          ...(refund.reason === DEFERRED_REFUND_REASON && { kind: 'deferred_timeout' }),
         },
       });
       await tx.auditLog.create({
