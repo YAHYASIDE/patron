@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { CatalogAdminController, CatalogPublicController } from '../../src/modules/catalog/catalog.controller';
 
 describe('CatalogPublicController', () => {
@@ -47,12 +48,22 @@ describe('CatalogPublicController', () => {
     expect(products.findAllPublic).toHaveBeenCalledWith(q);
   });
 
-  it('view=store goes to the store page (fields the store reads, larger pages)', () => {
+  it('view=store goes to the store page with the normalised store query only', () => {
     products.findStorePage = jest.fn().mockReturnValue('store-page');
-    const q = { currency: 'MRU', view: 'store', limit: 1000 } as any;
+    const q = { currency: 'MRU', view: 'store', limit: 7, page: 2, excludeCategory: 'pc-keys,intl-cards' } as any;
     expect(controller.productList(q)).toBe('store-page');
-    expect(products.findStorePage).toHaveBeenCalledWith(q);
+    expect(products.findStorePage).toHaveBeenCalledWith({
+      currency: 'MRU', excludeCategory: 'intl-cards,pc-keys', page: 2, limit: 1000, skip: 1000,
+    });
     expect(products.findAllPublic).not.toHaveBeenCalled();
+  });
+
+  it('view=store refuses another filter, a far page or an unknown section (400)', () => {
+    products.findStorePage = jest.fn();
+    expect(() => controller.productList({ view: 'store', page: 1, search: 'pubg' } as any)).toThrow('search is not allowed with view=store');
+    expect(() => controller.productList({ view: 'store', page: 51 } as any)).toThrow('page must not be greater than 50');
+    expect(() => controller.productList({ view: 'store', page: 1, excludeCategory: 'games' } as any)).toThrow(BadRequestException);
+    expect(products.findStorePage).not.toHaveBeenCalled();
   });
 
   it('the full view keeps its old limit of 100', () => {

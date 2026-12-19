@@ -220,6 +220,10 @@ describe('Money flows (e2e)', () => {
       expect(row.currency).toBe('MRU');
     }
     await http().get('/catalog/products?view=store&limit=1001').expect(400);
+    // عرض المتجر بشروط المتجر وحدها: أي فلتر آخر أو صفحة بعيدة أو قسم مجهول يُرفض فلا يتجاوز التخزين
+    await http().get('/catalog/products?view=store&search=pubg').expect(400);
+    await http().get('/catalog/products?view=store&page=51').expect(400);
+    await http().get('/catalog/products?view=store&excludeCategory=games').expect(400);
     await http().get('/catalog/products?limit=101').expect(400);
     await http().get('/catalog/products?view=full').expect(400);
   });

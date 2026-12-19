@@ -1,11 +1,17 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { DeliveryMode, Prisma } from '@prisma/client';
-import { keepInternalMetadata, ownerMetadata, ProductsService, STORE_FIELDS } from '../../src/modules/catalog/products.service';
+import { keepInternalMetadata, ownerMetadata, ProductsService, PUBLIC_FIELDS, STORE_FIELDS } from '../../src/modules/catalog/products.service';
 
 const D = (v: any) => new Prisma.Decimal(v);
 
 const query = (over: Partial<any> = {}) =>
   ({ page: 1, limit: 20, skip: 0, order: 'desc', ...over }) as any;
+
+/** شروط عرض المتجر بعد التطبيع (storeViewQuery). */
+const storeQuery = (over: { currency?: string; excludeCategory?: string; page?: number } = {}) => {
+  const page = over.page ?? 1;
+  return { currency: over.currency, excludeCategory: over.excludeCategory, page, limit: 1000, skip: (page - 1) * 1000 };
+};
 
 const product = (over: Partial<any> = {}) => ({
   id: 'p1', sku: 'SKU1', nameEn: 'Item', nameAr: 'عنصر',
@@ -71,7 +77,7 @@ describe('ProductsService', () => {
 
     it('returns only the fields the store reads, after the public filter', async () => {
       prisma.product.findMany.mockResolvedValue([internal()]);
-      const res = await service.findStorePage(query({ limit: 1000, currency: 'MRU' }));
+      const res = await service.findStorePage(storeQuery({ currency: 'MRU' }));
       const row = res.data[0] as Record<string, unknown>;
       for (const k of Object.keys(row)) expect(STORE_FIELDS).toContain(k);
       for (const k of ['costPrice', 'selfDelivery', 'lowStockAlert', 'prices', 'priceIsOverride', 'updatedAt', 'sortOrder', 'deletedAt']) {
@@ -95,7 +101,7 @@ describe('ProductsService', () => {
 
     it('prices with the same pricing call as the full view (no money logic of its own)', async () => {
       prisma.product.findMany.mockResolvedValue([internal()]);
-      await service.findStorePage(query({ currency: 'MRU' }));
+      await service.findStorePage(storeQuery({ currency: 'MRU' }));
       expect(pricing.pricingContext).toHaveBeenCalledWith('MRU');
       expect(pricing.priceLoadedProduct).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1' }), 'MRU', expect.anything());
     });
@@ -103,7 +109,7 @@ describe('ProductsService', () => {
     it('computes a page once for every visitor, separately per currency', async () => {
       pricing.priceLoadedProduct.mockImplementation((_p: unknown, currency: string) =>
         Promise.resolve({ amount: D(currency === 'MRU' ? '400' : '10'), currency, isOverride: false }));
-      const q = (currency: string) => query({ limit: 1000, currency, excludeCategory: 'pc-keys' });
+      const q = (currency: string) => storeQuery({ currency, excludeCategory: 'pc-keys' });
       const pages = await Promise.all([service.findStorePage(q('MRU')), service.findStorePage(q('MRU')), service.findStorePage(q('MRU'))]);
       await service.findStorePage(q('MRU'));
       expect(prisma.product.findMany).toHaveBeenCalledTimes(1);
@@ -116,20 +122,55 @@ describe('ProductsService', () => {
       expect(prisma.product.findMany).toHaveBeenCalledTimes(2);
       expect(mru.data[0]).toMatchObject({ currency: 'MRU', sellPrice: D('400') });
       // كل صفحة مفتاح مستقل
-      await service.findStorePage({ ...q('MRU'), page: 2, skip: 1000 });
+      await service.findStorePage(storeQuery({ currency: 'MRU', excludeCategory: 'pc-keys', page: 2 }));
       expect(prisma.product.findMany).toHaveBeenCalledTimes(3);
     });
 
     it('does not keep a failed page (pool timeout): the next visitor recomputes it', async () => {
       prisma.$transaction.mockRejectedValueOnce(new Error('P2024'));
-      await expect(service.findStorePage(query({ currency: 'MRU' }))).rejects.toThrow('P2024');
-      await service.findStorePage(query({ currency: 'MRU' }));
+      await expect(service.findStorePage(storeQuery({ currency: 'MRU' }))).rejects.toThrow('P2024');
+      await service.findStorePage(storeQuery({ currency: 'MRU' }));
       expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     });
 
     it('rejects an unsupported currency like the full view', async () => {
       pricing.assertSupported.mockRejectedValueOnce(new BadRequestException('Currency XYZ is not supported'));
-      await expect(service.findStorePage(query({ currency: 'XYZ' }))).rejects.toThrow(BadRequestException);
+      await expect(service.findStorePage(storeQuery({ currency: 'XYZ' }))).rejects.toThrow(BadRequestException);
+    });
+
+    it('answers 503 (retry shortly) when too many uncached pages are loading, instead of queueing on the pool', async () => {
+      const releases: Array<() => void> = [];
+      prisma.$transaction.mockImplementation(() => new Promise((r) => releases.push(() => r([[product()], 1]))));
+      // صفحتان تُحسبان و32 تنتظر: كلها صفحات مختلفة
+      const pending = Array.from({ length: 34 }, (_, i) => service.findStorePage(storeQuery({ page: i + 1 })));
+      await new Promise((r) => setImmediate(r));
+      await expect(service.findStorePage(storeQuery({ page: 40 }))).rejects.toThrow(ServiceUnavailableException);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+      prisma.$transaction.mockImplementation((arg: any) => Promise.all(arg));
+      for (const release of releases) release();
+      await Promise.all(pending);
+    });
+  });
+
+  describe('public fields (allowlist)', () => {
+    it('the full list and the product page carry exactly the public fields, never a new column', async () => {
+      const row = product({
+        selfDelivery: true, lowStockAlert: 5, maxPerOrder: 10, sortOrder: 0, isFeatured: false, description: null, imageUrl: null,
+        currency: 'USD', metadata: null, etaMinutes: null, createdAt: new Date(), updatedAt: new Date(), discountPercent: null,
+        category: { id: 'c1', slug: 'games', nameAr: 'ألعاب', nameEn: 'Games' }, game: null,
+        supplierNote: 'internal', futureSecret: 'x',
+      });
+      prisma.product.findMany.mockResolvedValue([row]);
+      prisma.product.findFirst.mockResolvedValue(row);
+      pricing.priceLoadedProduct.mockResolvedValue({ amount: D('10'), listAmount: D('10'), discountPercent: 0, currency: 'USD', isOverride: false });
+      pricing.priceProduct.mockResolvedValue({ amount: D('10'), listAmount: D('10'), discountPercent: 0, currency: 'USD', isOverride: false });
+      const list = (await service.findAllPublic(query())).data[0] as Record<string, unknown>;
+      const one = (await service.findOnePublic('SKU1')) as Record<string, unknown>;
+      for (const out of [list, one]) {
+        expect(Object.keys(out).sort()).toEqual([...PUBLIC_FIELDS].sort());
+        expect(out).not.toHaveProperty('futureSecret');
+        expect(out).not.toHaveProperty('costPrice');
+      }
     });
   });
 

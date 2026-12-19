@@ -1,15 +1,26 @@
-import { StoreCache, storeCacheKey } from '../../src/modules/catalog/store-cache';
+import { StoreCache, StoreCacheBusyError, storeCacheKey } from '../../src/modules/catalog/store-cache';
 
-/** تخزين صفحات عرض المتجر: مدة قصيرة، حساب واحد للطلبات المتزامنة، لا تخزين للفشل، وحدود للذاكرة. */
+/**
+ * تخزين صفحات عرض المتجر: مدة قصيرة، حساب واحد للطلبات المتزامنة، لا تخزين للفشل، حدود للذاكرة،
+ * حماية الصفحات المطلوبة فعلًا من مفاتيح غريبة، وحد للحسابات المتزامنة.
+ */
 describe('StoreCache', () => {
   let now = 0;
   const clock = () => now;
   beforeEach(() => {
     now = 1_000;
   });
+  const make = <T>(over: Partial<ConstructorParameters<typeof StoreCache<T>>[0]> = {}) =>
+    new StoreCache<T>({ ttlMs: 30_000, maxEntries: 10, now: clock, ...over });
+  const deferred = <T>() => {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+  };
+  const flush = () => new Promise((r) => setImmediate(r));
 
   it('computes a key once within the TTL and again after it', async () => {
-    const cache = new StoreCache<string>(30_000, 10, Infinity, () => 0, clock);
+    const cache = make<string>();
     const load = jest.fn().mockResolvedValue('page');
     expect(await cache.get('k', load)).toBe('page');
     now += 29_999;
@@ -21,19 +32,19 @@ describe('StoreCache', () => {
   });
 
   it('shares one computation between concurrent requests (no burst on the pool)', async () => {
-    const cache = new StoreCache<string>(30_000, 10, Infinity, () => 0, clock);
-    let resolve!: (v: string) => void;
-    const load = jest.fn(() => new Promise<string>((r) => (resolve = r)));
+    const cache = make<string>();
+    const d = deferred<string>();
+    const load = jest.fn(() => d.promise);
     const all = Promise.all(Array.from({ length: 50 }, () => cache.get('k', load)));
     // الحساب الجاري لا ينتهي مهما طال
     now += 120_000;
-    resolve('page');
+    d.resolve('page');
     expect(new Set(await all)).toEqual(new Set(['page']));
     expect(load).toHaveBeenCalledTimes(1);
   });
 
   it('never keeps a failure: the next request tries again', async () => {
-    const cache = new StoreCache<string>(30_000, 10, Infinity, () => 0, clock);
+    const cache = make<string>();
     const load = jest.fn().mockRejectedValueOnce(new Error('P2024')).mockResolvedValueOnce('page');
     await expect(cache.get('k', load)).rejects.toThrow('P2024');
     expect(cache.size).toBe(0);
@@ -42,18 +53,16 @@ describe('StoreCache', () => {
   });
 
   it('drops the oldest keys past the entry limit', async () => {
-    const cache = new StoreCache<string>(30_000, 2, Infinity, () => 0, clock);
+    const cache = make<string>({ maxEntries: 2 });
     await cache.get('a', () => Promise.resolve('A'));
     await cache.get('b', () => Promise.resolve('B'));
     await cache.get('c', () => Promise.resolve('C'));
     expect(cache.size).toBe(2);
-    const again = jest.fn().mockResolvedValue('A2');
-    expect(await cache.get('a', again)).toBe('A2');
-    expect(again).toHaveBeenCalledTimes(1);
+    expect(cache.has('a')).toBe(false);
   });
 
   it('drops the oldest pages past the row budget, but keeps the page just loaded', async () => {
-    const cache = new StoreCache<number[]>(30_000, 100, 1_500, (rows) => rows.length, clock);
+    const cache = make<number[]>({ maxEntries: 100, maxWeight: 1_500, weigh: (rows) => rows.length });
     await cache.get('p1', () => Promise.resolve(new Array<number>(1000).fill(0)));
     expect(cache.totalWeight).toBe(1000);
     await cache.get('p2', () => Promise.resolve(new Array<number>(1000).fill(0)));
@@ -65,19 +74,73 @@ describe('StoreCache', () => {
     expect(cache.totalWeight).toBe(2000);
   });
 
-  it('keys carry the currency, the trial mode and every filter', () => {
-    const q = { page: 1, limit: 1000, excludeCategory: 'pc-keys,intl-cards' };
+  it('a flood of one-off keys never evicts a page visitors keep asking for', async () => {
+    const cache = make<string>({ maxEntries: 8 });
+    const primary = jest.fn().mockResolvedValue('MRU page 1');
+    await cache.get('primary', primary);
+    await cache.get('primary', primary); // زائر ثانٍ: صار محميًا
+    for (let i = 0; i < 200; i++) await cache.get(`junk-${i}`, () => Promise.resolve('junk'));
+    expect(cache.size).toBe(8);
+    expect(cache.has('primary')).toBe(true);
+    expect(await cache.get('primary', primary)).toBe('MRU page 1');
+    expect(primary).toHaveBeenCalledTimes(1);
+  });
+
+  it('a protected page stays protected when it is recomputed after its TTL', async () => {
+    const cache = make<string>({ maxEntries: 4 });
+    const primary = jest.fn().mockResolvedValue('page');
+    await cache.get('primary', primary);
+    await cache.get('primary', primary);
+    now += 31_000;
+    await cache.get('primary', primary);
+    expect(primary).toHaveBeenCalledTimes(2);
+    for (let i = 0; i < 50; i++) await cache.get(`junk-${i}`, () => Promise.resolve('junk'));
+    expect(cache.has('primary')).toBe(true);
+  });
+
+  it('computes at most `maxLoads` uncached pages at once, queues a few, and refuses the rest', async () => {
+    const cache = make<string>({ maxEntries: 100, maxLoads: 2, maxWaiting: 2 });
+    const gates = Array.from({ length: 4 }, () => deferred<string>());
+    const started: number[] = [];
+    const loads = gates.map((g, i) => () => {
+      started.push(i);
+      return g.promise;
+    });
+    const results = loads.map((load, i) => cache.get(`k${i}`, load));
+    await flush();
+    expect(started).toEqual([0, 1]);
+    expect(cache.loading).toBe(2);
+    // الطابور ممتلئ: المفتاح الخامس يُرفض فورًا ولا يُحفظ
+    await expect(cache.get('k4', () => Promise.resolve('x'))).rejects.toBeInstanceOf(StoreCacheBusyError);
+    expect(cache.has('k4')).toBe(false);
+    gates[0].resolve('a');
+    await flush();
+    expect(started).toEqual([0, 1, 2]);
+    expect(cache.loading).toBe(2);
+    gates[1].resolve('b');
+    gates[2].resolve('c');
+    gates[3].resolve('d');
+    expect(await Promise.all(results)).toEqual(['a', 'b', 'c', 'd']);
+    expect(cache.loading).toBe(0);
+  });
+
+  it('a failing load frees its slot for the next one', async () => {
+    const cache = make<string>({ maxLoads: 1 });
+    const first = cache.get('a', () => Promise.reject(new Error('P2024')));
+    const second = cache.get('b', () => Promise.resolve('B'));
+    await expect(first).rejects.toThrow('P2024');
+    expect(await second).toBe('B');
+    expect(cache.loading).toBe(0);
+  });
+
+  it('keys carry the currency, the trial mode, the page and the excluded sections, nothing else', () => {
+    const q = { page: 1, excludeCategory: 'intl-cards,pc-keys' };
     const base = storeCacheKey('MRU', true, q);
     expect(storeCacheKey('USD', true, q)).not.toBe(base);
     expect(storeCacheKey('MRU', false, q)).not.toBe(base);
     expect(storeCacheKey('MRU', true, { ...q, page: 2 })).not.toBe(base);
-    expect(storeCacheKey('MRU', true, { ...q, limit: 500 })).not.toBe(base);
-    for (const extra of [
-      { search: 'pubg' }, { categoryId: 'c1' }, { category: 'games' }, { brand: 'b' }, { area: 'EU' }, { gameId: 'g' },
-      { type: 'GIFT_CARD' }, { isFeatured: true }, { excludeCategory: 'pc-keys' },
-    ]) {
-      expect(storeCacheKey('MRU', true, { ...q, ...extra })).not.toBe(base);
-    }
-    expect(storeCacheKey('MRU', true, { ...q })).toBe(base);
+    expect(storeCacheKey('MRU', true, { page: 1 })).not.toBe(base);
+    // حقول أخرى (لو وصلت) لا تغيّر المفتاح: المتحكم يرفضها قبل ذلك
+    expect(storeCacheKey('MRU', true, { ...q, search: 'x', limit: 5 } as typeof q)).toBe(base);
   });
 });

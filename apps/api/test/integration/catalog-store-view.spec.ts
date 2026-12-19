@@ -1,6 +1,8 @@
 import { PrismaService } from '../../src/common/prisma/prisma.service';
 import { PricingService } from '../../src/modules/catalog/pricing.service';
 import { ProductsService, STORE_FIELDS } from '../../src/modules/catalog/products.service';
+import { PublicProductsQueryDto, storeViewQuery } from '../../src/modules/catalog/dto/catalog.dto';
+import { plainToInstance } from 'class-transformer';
 
 /**
  * عرض المتجر (view=store) على قاعدة حقيقية: الكتالوج كله خارج الأقسام الكبيرة في صفحة واحدة فوق 100،
@@ -21,8 +23,13 @@ describe('Catalogue store view (view=store)', () => {
 
   afterAll(() => prisma.$disconnect());
 
-  const q = (over: Record<string, unknown> = {}) =>
-    ({ page: 1, limit: 1000, skip: 0, excludeCategory: 'pc-keys', ...over }) as any;
+  /** طلب المتجر كما يصل بعد storeViewQuery في المتحكم. */
+  const q = (over: Record<string, unknown> = {}) => {
+    const parsed = storeViewQuery(plainToInstance(PublicProductsQueryDto, { view: 'store', excludeCategory: 'pc-keys', ...over }));
+    if ('error' in parsed) throw new Error(parsed.error);
+    return parsed;
+  };
+  const full = (over: Record<string, unknown> = {}) => ({ page: 1, limit: 100, skip: 0, ...over }) as any;
 
   beforeEach(async () => {
     products = new ProductsService(prisma, pricing);
@@ -87,9 +94,9 @@ describe('Catalogue store view (view=store)', () => {
   it('prices exactly like the full view: fixed ouguiya price with the discount, and the dollar price', async () => {
     for (const currency of ['MRU', 'USD']) {
       const store = await products.findStorePage(q({ currency }));
-      const full = await products.findAllPublic(q({ currency, limit: 100, search: 'PUBG' }));
+      const fullPage = await products.findAllPublic(full({ currency, search: 'PUBG' }));
       const a = store.data.find((p) => p.sku === 'PUBG-660') as Record<string, any>;
-      const b = full.data.find((p) => p.sku === 'PUBG-660') as Record<string, any>;
+      const b = fullPage.data.find((p) => p.sku === 'PUBG-660') as Record<string, any>;
       expect({ sell: a.sellPrice, list: a.listPrice, off: a.discountPercent, cur: a.currency, inStock: a.inStock }).toEqual({
         sell: b.sellPrice, list: b.listPrice, off: b.discountPercent, cur: b.currency, inStock: b.inStock,
       });
@@ -111,5 +118,18 @@ describe('Catalogue store view (view=store)', () => {
     expect(String((cached.data.find((p) => p.sku === 'PUBG-660') as any).sellPrice)).toBe('405');
     const fresh = await new ProductsService(prisma, pricing).findStorePage(q({ currency: 'MRU' }));
     expect(String((fresh.data.find((p) => p.sku === 'PUBG-660') as any).sellPrice)).toBe('450');
+  });
+  it('the full view (list and product page) carries exactly the public field list', async () => {
+    const expected = [
+      'category', 'categoryId', 'createdAt', 'currency', 'deletedAt', 'delivery', 'description', 'discountPercent',
+      'etaMinutes', 'game', 'gameId', 'id', 'imageUrl', 'inStock', 'isActive', 'isFeatured', 'listPrice', 'maxPerOrder',
+      'metadata', 'nameAr', 'nameEn', 'priceIsOverride', 'sellPrice', 'sku', 'sortOrder', 'stockQty', 'type', 'updatedAt',
+    ];
+    const list = await products.findAllPublic(full({ currency: 'MRU', search: 'PUBG' }));
+    const one = await products.findOnePublic('PUBG-660', 'MRU');
+    for (const row of [list.data[0], one] as Array<Record<string, unknown>>) {
+      expect(Object.keys(row).sort()).toEqual(expected);
+      expect(JSON.stringify(row)).not.toContain('secret');
+    }
   });
 });
