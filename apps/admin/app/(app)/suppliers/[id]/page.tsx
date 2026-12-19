@@ -446,7 +446,12 @@ function OrdersTab({ data, currency }: { data: SupplierOverview; currency: strin
                 {a.attemptNo > 1 && <span>{`المحاولة ${num(a.attemptNo)}`}</span>}
                 {item && <Chip label={`البند: ${item.label}`} cls={item.cls} />}
               </div>
-              {a.errorCode && <p className="text-xs text-bad" dir="ltr" style={{ textAlign: 'right' }}>{a.errorCode}</p>}
+              {/* «سلّم يدويًا وأغلق» شراء ناجح أغلقه الموظف، فلا يُعرض كخطأ */}
+              {a.errorCode === 'closed_staff_delivered' ? (
+                <p className="text-xs text-muted">سلّمه الموظف يدويًا وأغلق طلب المورّد</p>
+              ) : (
+                a.errorCode && <p className="text-xs text-bad" dir="ltr" style={{ textAlign: 'right' }}>{a.errorCode}</p>
+              )}
             </li>
           );
         })}
