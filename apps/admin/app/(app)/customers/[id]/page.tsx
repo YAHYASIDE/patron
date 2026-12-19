@@ -182,6 +182,7 @@ function Profile({ c, onSaved }: { c: Customer; onSaved: () => void }) {
       <div className="grid gap-5 lg:grid-cols-5">
         <div className="flex flex-col gap-5 lg:col-span-2">
           <NotesAndTags c={c} onSaved={onSaved} />
+          <CodeBudget id={c.id} />
           <ReferralCard referredBy={c.referredByAgent} agent={c.agent} phone={c.phone} name={c.fullName} />
         </div>
 
@@ -619,6 +620,61 @@ function NotesAndTags({ c, onSaved }: { c: Customer; onSaved: () => void }) {
         className="rounded-xl bg-teal py-2.5 text-sm font-bold text-white transition hover:bg-teal-deep disabled:opacity-50"
       >
         {busy ? 'جارٍ الحفظ…' : 'حفظ'}
+      </button>
+      {msg && <Notice text={msg.text} tone={msg.ok ? 'ok' : 'bad'} />}
+    </section>
+  );
+}
+
+/**
+ * إعادة فتح رموز التحقق لحساب بلغ حدّها (تنبيه «رموز تحقق كثيرة» يفتح هذه الصفحة).
+ * لا يحذف شيئًا: يبدأ العدّ من جديد بعد الآن، ويُسجَّل في سجل التدقيق.
+ */
+function CodeBudget({ id }: { id: string }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  async function reopen() {
+    const sure = 'هل تأكدت أن صاحب الحساب نفسه هو من يطلب الرموز؟ ستُفتح له رموز الدخول والتوثيق من جديد.';
+    if (!window.confirm(sure)) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      await api.post(`/admin/users/${id}/code-budget/reset`, {});
+      setMsg({ ok: true, text: 'أُعيد فتح رموز التحقق لهذا الحساب.' });
+    } catch (e) {
+      setMsg({
+        ok: false,
+        text:
+          e instanceof ApiError
+            ? e.status === 403
+              ? // رسالة الخادم العربية (حساب موظف لا يفتحه إلا المالك)، وإلا نقص الصلاحية
+                /[\u0600-\u06FF]/.test(e.message)
+                ? e.message
+                : 'ليست لديك صلاحية إعادة فتح الرموز.'
+              : e.message
+            : 'تعذّرت إعادة الفتح.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="surface flex flex-col gap-3 rounded-2xl p-5 shadow-card">
+      <div>
+        <h2 className="text-base font-bold">رموز التحقق</h2>
+        <p className="mt-1 text-xs text-muted">
+          إن كثرت الرموز أو التخمينات الخاطئة على الحساب تتوقف رموزه مؤقتًا. أعد فتحها فقط بعد التأكد أن صاحب
+          الحساب هو من يطلبها. الدخول بكلمة المرور أو البصمة لا يتأثر.
+        </p>
+      </div>
+      <button
+        onClick={reopen}
+        disabled={busy}
+        className="rounded-xl border border-[rgb(var(--line))] py-2.5 text-sm font-bold transition hover:border-teal hover:text-teal disabled:opacity-50"
+      >
+        {busy ? 'جارٍ الفتح…' : 'أعد فتح رموز التحقق'}
       </button>
       {msg && <Notice text={msg.text} tone={msg.ok ? 'ok' : 'bad'} />}
     </section>

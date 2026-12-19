@@ -58,6 +58,7 @@ export const NOTICE_TYPES: Record<string, string> = {
   'usdt.new': 'طلب USDT',
   'recovery.request': 'طلب استعادة حساب',
   'auth.code_limit': 'رموز تحقق كثيرة لحساب واحد (محاولة تخمين محتملة)',
+  'auth.code_spike': 'موجة تخمين لرموز التحقق على المتجر',
   'supplier.price_rose': 'ارتفع سعر المورّد',
   'supplier.price_raised': 'رُفع سعر البيع بعد غلاء المورّد',
   'supplier.price_dropped': 'انخفض سعر المورّد',
