@@ -17,6 +17,35 @@ describe('StaffNotificationsService', () => {
     service = new StaffNotificationsService(prisma);
   });
 
+  describe('countSince', () => {
+    it('counts the notices of one type (optionally one entity type) since a time; never throws', async () => {
+      const since = new Date('2026-12-19T00:00:00Z');
+      prisma.staffNotification.count = jest.fn().mockResolvedValue(4);
+      expect(await service.countSince('auth.code_limit', since, 'User')).toBe(4);
+      expect(prisma.staffNotification.count.mock.calls[0][0]).toEqual({ where: { type: 'auth.code_limit', createdAt: { gte: since }, entityType: 'User' } });
+      prisma.staffNotification.count = jest.fn().mockRejectedValue(new Error('db down'));
+      expect(await service.countSince('auth.code_limit', since)).toBe(0);
+    });
+  });
+
+  describe('notifyOnce', () => {
+    it('creates the notice only if its key is new, never reopening or refreshing an old one', async () => {
+      prisma.staffNotification.createMany = jest.fn().mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+      const n = { type: 'auth.code_limit', priority: 'HIGH' as const, title: 't', body: 'b', dedupeKey: 'auth.code_limit:access:u1:2026-12-19' };
+      expect(await service.notifyOnce(n)).toBe(true);
+      expect(await service.notifyOnce(n)).toBe(false);
+      const args = prisma.staffNotification.createMany.mock.calls[0][0];
+      expect(args).toMatchObject({ skipDuplicates: true, data: [{ type: 'auth.code_limit', priority: 'HIGH', dedupeKey: n.dedupeKey }] });
+      expect(prisma.staffNotification.upsert).not.toHaveBeenCalled();
+      expect(prisma.staffNotification.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('never throws', async () => {
+      prisma.staffNotification.createMany = jest.fn().mockRejectedValue(new Error('db down'));
+      await expect(service.notifyOnce({ type: 'x', title: 't', body: 'b', dedupeKey: 'k' })).resolves.toBe(false);
+    });
+  });
+
   describe('notify', () => {
     it('keeps one row per subject: an upsert on the dedupe key that reopens and marks unread', async () => {
       await service.notify({ type: 'order.failed', priority: 'URGENT', title: 'فشل', body: 'x', dedupeKey: 'order.failed:o1' });

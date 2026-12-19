@@ -113,6 +113,8 @@ const dict: Dict = {
     'البيانات أو كلمة المرور غير صحيحة.': 'Identifiant ou mot de passe incorrect.',
     'محاولات كثيرة من هذا الجهاز.': 'Trop de tentatives depuis cet appareil.',
     'أُرسل رمز قبل قليل.': 'Un code vient d’être envoyé.',
+    'طُلبت رموز كثيرة لهذا الحساب اليوم. حاول لاحقًا أو تواصل مع المتجر.':
+      'Trop de codes demandés pour ce compte aujourd’hui. Réessayez plus tard ou contactez la boutique.',
     'انتظر {s} ثانية ثم حاول مجددًا.': 'Patientez {s} s puis réessayez.',
     'انتظر {m} دقيقة ثم حاول مجددًا.': 'Patientez {m} min puis réessayez.',
     'محاولات كثيرة لهذا الرمز. اطلب رمزًا جديدًا.': 'Trop de tentatives pour ce code. Demandez-en un nouveau.',
@@ -242,6 +244,8 @@ const dict: Dict = {
     'البيانات أو كلمة المرور غير صحيحة.': 'Wrong details or password.',
     'محاولات كثيرة من هذا الجهاز.': 'Too many attempts from this device.',
     'أُرسل رمز قبل قليل.': 'A code was just sent.',
+    'طُلبت رموز كثيرة لهذا الحساب اليوم. حاول لاحقًا أو تواصل مع المتجر.':
+      'Too many codes were requested for this account today. Try again later or contact the shop.',
     'انتظر {s} ثانية ثم حاول مجددًا.': 'Wait {s}s and try again.',
     'انتظر {m} دقيقة ثم حاول مجددًا.': 'Wait {m} min and try again.',
     'محاولات كثيرة لهذا الرمز. اطلب رمزًا جديدًا.': 'Too many tries for this code. Ask for a new one.',

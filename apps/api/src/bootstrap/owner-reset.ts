@@ -5,6 +5,9 @@ import { CryptoService } from '../common/crypto/crypto.service';
 import { CodesService, Destination } from '../modules/auth/codes.service';
 import { maskContact } from '../modules/auth/identifier';
 
+/** المالك من طرفية الخادم: مخرج الطوارئ لا يوقفه سقف رموز الحساب (قد يكون تحت هجوم). */
+const BREAK_GLASS = { staffIssued: true } as const;
+
 /** مدة رمز الطوارئ حين يُطبع في الطرفية. */
 const SHELL_CODE_TTL_MS = 15 * 60_000;
 
@@ -57,13 +60,13 @@ async function issue(
 
   if (owner.email && codes.emailEnabled) {
     const dest: Destination = { kind: 'email', to: owner.email };
-    await codes.issue(owner, purpose, dest);
+    await codes.issue(owner, purpose, dest, BREAK_GLASS);
     return { channel: 'sent', to: maskContact(dest) };
   }
 
   if (owner.phone) {
     const dest: Destination = { kind: 'phone', to: owner.phone };
-    await codes.issue(owner, purpose, dest);
+    await codes.issue(owner, purpose, dest, BREAK_GLASS);
     if (codes.canDeliverPrivately(dest)) return { channel: 'sent', to: maskContact(dest) };
     // قناة «المالك يرسل بنفسه»: الرمز محفوظ مشفّرًا لصفحة الرموز، والمالك خارجها الآن
     const row = await prisma.verificationToken.findFirst({
@@ -83,7 +86,7 @@ async function issue(
   });
   await prisma.verificationToken.create({
     data: {
-      userId: owner.id, purpose, codeHash: crypto.sha256(code), destination: owner.email,
+      userId: owner.id, purpose, codeHash: codes.digest(owner.id, purpose, code), destination: owner.email,
       expiresAt: new Date(Date.now() + SHELL_CODE_TTL_MS),
     },
   });

@@ -1,3 +1,30 @@
+/**
+ * سقف رموز التحقق لكل حساب، مهما تعددت عناوين IP (الأمر 003).
+ * الحساب: كل رمز يقبل 5 تخمينات، وإصدار الرموز يتوقف حين تبلغ التخمينات الخاطئة
+ * على الحساب 20 في 24 ساعة، فأقصى ما يُخمَّن على حساب واحد نحو 24 في اليوم
+ * (20 + ما بقي من محاولات آخر رمز صدر قبل السقف) من مليون احتمال.
+ * القيم تُقرأ من `security.codeBudget.*`؛ هذا الكائن مصدرها الوحيد.
+ */
+export const CODE_BUDGET_DEFAULTS = {
+  // النافذة المتحركة التي تُعدّ فيها الرموز والتخمينات
+  windowHours: 24,
+  // أقصى رموز تصدر لحساب واحد في النافذة لكل مجموعة (دخول/استعادة، توثيق)
+  maxCodes: 8,
+  // أقصى تخمينات خاطئة على حساب واحد في النافذة قبل وقف إصدار رموز جديدة
+  maxWrongGuesses: 20,
+  // مهلة متصاعدة بين رمزين لم يُستعمل ما قبلهما بنجاح: 60ث، 120ث، 240ث… حتى ساعة
+  gapBaseSeconds: 60,
+  gapMaxSeconds: 3600,
+  // حسابات الموظفين والمالك لا تدخل بالرمز وحده؛ رموز إعادة تعيين كلمة المرور لها ميزانية أشد:
+  // 5 تخمينات خاطئة (رمز واحد) و3 رموز في اليوم
+  staffMaxWrongGuesses: 5,
+  staffMaxCodes: 3,
+  // بعد هذا العدد من حسابات الزبائن التي بلغت السقف في اليوم: تنبيه ملخص واحد عاجل بدل تنبيه لكل حساب
+  alertAccountsPerDay: 5,
+  // تنبيه عام عاجل (مرة في الساعة) إن بلغ مجموع التخمينات الخاطئة على المنصة هذا العدد في ساعة؛ لا إبطاء عام
+  globalWrongPerHour: 200,
+} as const;
+
 export default () => ({
   app: {
     env: process.env.NODE_ENV ?? 'development',
@@ -58,6 +85,7 @@ export default () => ({
     relayedOtpTtlSeconds: 1800,
     maxCodeAttempts: 5,
     resendCooldownSeconds: 60,
+    codeBudget: { ...CODE_BUDGET_DEFAULTS },
   },
   auth: {
     /** owner_relay (default: the owner sends codes by WhatsApp) | twilio_verify | capture (tests) */

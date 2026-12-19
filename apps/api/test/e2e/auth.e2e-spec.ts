@@ -199,13 +199,24 @@ describe('Auth & permissions (e2e)', () => {
     });
     const start = await http().post('/auth/phone/start').send({ phone: targetPhone }).expect(200);
     expect(start.body).toEqual({ status: 'CODE_REQUIRED' });
+    // حساب موظف لا يدخل بالرمز وحده: الرد نفسه لكن لا رمز دخول له؛ رمز إعادة التعيين وحده
+    expect(await prisma.verificationToken.count({ where: { userId: target.id } })).toBe(0);
+    await http().post('/auth/forgot-password').send({ identifier: targetPhone }).expect(200);
 
     const seenByStaff = await http().get('/admin/verifications/pending').set('authorization', `Bearer ${staff}`).expect(200);
     expect(seenByStaff.body.map((r: { user: { id: string } }) => r.user.id)).not.toContain(target.id);
     const seenByOwner = await http().get('/admin/verifications/pending').set('authorization', `Bearer ${owner}`).expect(200);
     const row = seenByOwner.body.find((r: { user: { id: string } }) => r.user.id === target.id);
-    expect(row).toMatchObject({ purpose: 'PHONE_LOGIN', code: expect.stringMatching(/^\d{6}$/) });
+    expect(row).toMatchObject({ purpose: 'PASSWORD_RESET', code: expect.stringMatching(/^\d{6}$/) });
     await http().post(`/admin/verifications/${row.id}/sent`).set('authorization', `Bearer ${staff}`).expect(404);
+
+    // إعادة فتح رموز حساب موظف: المالك وحده، ولو كان للموظف users.write
+    const denied = await http().post(`/admin/users/${target.id}/code-budget/reset`).set('authorization', `Bearer ${staff}`).send({}).expect(403);
+    expect(denied.body.error).toBe('CODE_BUDGET_STAFF_ACCOUNT');
+    const reopened = await http().post(`/admin/users/${target.id}/code-budget/reset`)
+      .set('authorization', `Bearer ${owner}`).send({ group: 'access' }).expect(200);
+    expect(reopened.body).toEqual({ reopened: ['access'] });
+    await http().post(`/admin/users/${target.id}/code-budget/reset`).set('authorization', `Bearer ${owner}`).send({ group: 'all' }).expect(400);
   });
 
   it('denies admin endpoints to a customer', async () => {

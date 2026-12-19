@@ -37,3 +37,20 @@ describe('CryptoService — password hashing (Argon2id)', () => {
     await expect(crypto.verifyPassword('x', 'not-a-real-hash')).resolves.toBe(false);
   });
 });
+
+describe('CryptoService — keyed HMAC for stored codes', () => {
+  const crypto = new CryptoService(config);
+
+  it('is deterministic, never the plain SHA-256, and differs per label', () => {
+    const a = crypto.hmac('u1:PHONE_LOGIN:482913', 'otp-code');
+    expect(a).toMatch(/^[0-9a-f]{64}$/);
+    expect(crypto.hmac('u1:PHONE_LOGIN:482913', 'otp-code')).toBe(a);
+    expect(a).not.toBe(crypto.sha256('u1:PHONE_LOGIN:482913'));
+    expect(crypto.hmac('u1:PHONE_LOGIN:482913', 'other')).not.toBe(a);
+  });
+
+  it('depends on the server key: a stolen database alone cannot test the million codes', () => {
+    const other = new CryptoService({ getOrThrow: () => 'b'.repeat(64) } as any);
+    expect(other.hmac('u1:PHONE_LOGIN:482913', 'otp-code')).not.toBe(crypto.hmac('u1:PHONE_LOGIN:482913', 'otp-code'));
+  });
+});

@@ -235,7 +235,8 @@ export class RecoveryService {
     }
     try {
       // private: the owner-relay channel is refused, staff never read this code
-      await this.codes.issue(user, VerificationPurpose.ACCOUNT_RECOVERY, dest, { private: true });
+      // staffIssued: موظف راجع الطلب فأصدره، فلا يوقفه سقف الحساب (التخمينات عليه تُعدّ)
+      await this.codes.issue(user, VerificationPurpose.ACCOUNT_RECOVERY, dest, { private: true, staffIssued: true });
     } catch (e) {
       if (flipped) {
         await this.prisma.accountRecoveryRequest.update({

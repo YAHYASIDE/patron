@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 
-import { AuthController, VerificationsAdminController } from './auth.controller';
+import { AuthController, CodeBudgetAdminController, VerificationsAdminController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { TokenService } from './token.service';
 import { CodesService } from './codes.service';
@@ -16,7 +16,9 @@ import { JwtStrategy } from './strategies/jwt.strategy';
 
 @Module({
   imports: [PassportModule.register({ defaultStrategy: 'jwt' }), JwtModule.register({})],
-  controllers: [AuthController, VerificationsAdminController, PasskeysController, RecoveryController, RecoveryAdminController],
+  controllers: [
+    AuthController, VerificationsAdminController, CodeBudgetAdminController, PasskeysController, RecoveryController, RecoveryAdminController,
+  ],
   providers: [
     AuthService, TokenService, CodesService, LoginGuardService, PasskeysService, RecoveryService, JwtStrategy,
     ...senderProviders,

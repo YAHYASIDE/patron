@@ -9,8 +9,9 @@ import { AuthUser, CurrentUser } from '../../common/decorators/current-user.deco
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import {
   ChangePasswordDto, ForgotPasswordDto, LoginDto, PhoneLoginDto, PhoneStartDto, RefreshDto,
-  RegisterDto, RequestPhoneCodeDto, ResetPasswordDto, SetPasswordDto, VerifyCodeDto,
+  RegisterDto, RequestPhoneCodeDto, ResetCodeBudgetDto, ResetPasswordDto, SetPasswordDto, VerifyCodeDto,
 } from './dto/auth.dto';
+import { CodesService } from './codes.service';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -283,5 +284,24 @@ export class VerificationsAdminController {
   @Post(':id/sent')
   sent(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() actor: AuthUser) {
     return this.auth.markRelaySent(id, actor.id, actor);
+  }
+}
+
+/** إجراءات الموظفين على حساب: إعادة فتح رموز التحقق لحساب بلغ السقف (code-budget.ts). */
+@ApiBearerAuth()
+@ApiTags('admin · users')
+@Controller('admin/users')
+export class CodeBudgetAdminController {
+  constructor(private codes: CodesService) {}
+
+  @ApiOperation({
+    summary: 'Reopen verification codes for an account that reached the cap',
+    description: 'Counting starts again after a marker (nothing is deleted); audited. A staff account: owner only.',
+  })
+  @RequirePermissions('users.write')
+  @HttpCode(200)
+  @Post(':id/code-budget/reset')
+  reset(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ResetCodeBudgetDto, @CurrentUser() actor: AuthUser) {
+    return this.codes.reopenBudget(id, actor, dto.group);
   }
 }

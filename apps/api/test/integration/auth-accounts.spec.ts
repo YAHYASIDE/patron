@@ -56,14 +56,15 @@ describe('Accounts & sign-in (integration)', () => {
     crypto = new CryptoService(config);
     jwt = new JwtService({});
     tokens = new TokenService(jwt, config, prisma, crypto, { tokenReuseDetected: { inc: () => undefined } } as never);
-    codes = new CodesService(prisma, crypto, config, new CaptureSmsSender(), new CaptureEmailSender());
+    const staff = new StaffNotificationsService(prisma);
+    codes = new CodesService(prisma, crypto, config, new CaptureSmsSender(), new CaptureEmailSender(), staff);
     const guard = new LoginGuardService(prisma, config);
     auth = new AuthService(prisma, crypto, tokens, config, codes, guard);
-    recovery = new RecoveryService(prisma, crypto, codes, guard, tokens, new StaffNotificationsService(prisma));
+    recovery = new RecoveryService(prisma, crypto, codes, guard, tokens, staff);
     strategy = new JwtStrategy(config, prisma);
     // الإعداد الافتراضي في الإنتاج: المالك يرسل الرموز بنفسه من صفحة «رموز التحقق»
     relayAuth = new AuthService(
-      prisma, crypto, tokens, config, new CodesService(prisma, crypto, config, new OwnerRelaySmsSender(), new CaptureEmailSender()), guard,
+      prisma, crypto, tokens, config, new CodesService(prisma, crypto, config, new OwnerRelaySmsSender(), new CaptureEmailSender(), staff), guard,
     );
     passkeys = new PasskeysService(prisma, tokens, config);
   });
@@ -82,7 +83,7 @@ describe('Accounts & sign-in (integration)', () => {
   });
 
   /** A WhatsApp customer whose number is verified and who added a password. */
-  async function ownerWithPassword() {
+  async function verifiedOwnerAccount() {
     const number = phone();
     const user = await prisma.user.create({
       data: { phone: number, fullName: 'Owner', phoneVerifiedAt: new Date(), passwordHash: await crypto.hashPassword(password) },
@@ -94,7 +95,7 @@ describe('Accounts & sign-in (integration)', () => {
 
   describe('brute force (audit M2)', () => {
     it('a stranger hammering the owner\'s number is stopped, the owner still signs in from their device', async () => {
-      const { number } = await ownerWithPassword();
+      const { number } = await verifiedOwnerAccount();
 
       const stranger = () => auth.login({ identifier: number, password: 'WrongPass123' }, { ip: STRANGER_IP });
       await expect(stranger()).rejects.toMatchObject({ response: { error: 'INVALID_CREDENTIALS' } });
@@ -121,7 +122,7 @@ describe('Accounts & sign-in (integration)', () => {
       await prisma.loginAttempt.createMany({
         data: Array.from({ length: 30 }, (_, i) => ({ identifier: `x${i}@spray.test`, ipAddress: STRANGER_IP, success: false })),
       });
-      const { number } = await ownerWithPassword();
+      const { number } = await verifiedOwnerAccount();
       await expect(auth.login({ identifier: number, password }, { ip: STRANGER_IP })).rejects.toMatchObject({
         response: { error: 'TOO_MANY_ATTEMPTS' },
       });
@@ -131,7 +132,7 @@ describe('Accounts & sign-in (integration)', () => {
 
   describe('codes', () => {
     it('a code works once, even when two requests race with it', async () => {
-      const { user, number } = await ownerWithPassword();
+      const { user, number } = await verifiedOwnerAccount();
       await codes.issue(user, 'PASSWORD_RESET', { kind: 'phone', to: number });
       const code = captureOutbox.lastCode(number) as string;
 
@@ -146,7 +147,7 @@ describe('Accounts & sign-in (integration)', () => {
     });
 
     it('reset by phone: proven code → new password works, old sessions end', async () => {
-      const { number } = await ownerWithPassword();
+      const { number } = await verifiedOwnerAccount();
       const before = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
 
       await auth.forgotPassword({ identifier: number });
@@ -160,7 +161,7 @@ describe('Accounts & sign-in (integration)', () => {
     });
 
     it('a password reset drops every passkey', async () => {
-      const { user, number } = await ownerWithPassword();
+      const { user, number } = await verifiedOwnerAccount();
       await prisma.passkey.create({ data: { userId: user.id, credentialId: `cred-${randomUUID()}`, publicKey: Buffer.from([1]) } });
       await auth.forgotPassword({ identifier: number });
       await auth.resetPassword({ identifier: number, code: captureOutbox.lastCode(number) as string, newPassword: `Nw${randomUUID().slice(0, 8)}B2y` }, { ip: OWNER_IP });
@@ -170,7 +171,7 @@ describe('Accounts & sign-in (integration)', () => {
 
   describe('device sessions', () => {
     it('lists devices, keeps the session across refreshes, and signs out the others at once', async () => {
-      const { user, number } = await ownerWithPassword();
+      const { user, number } = await verifiedOwnerAccount();
       const phoneSession = await auth.login({ identifier: number, password }, { ip: OWNER_IP, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) Safari/604.1' });
       const laptop = await auth.login({ identifier: number, password }, { ip: '8.8.4.4', userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/126.0 Safari/537.36' });
 
@@ -196,7 +197,7 @@ describe('Accounts & sign-in (integration)', () => {
     });
 
     it('replaying a rotated token is still treated as theft', async () => {
-      const { user, number } = await ownerWithPassword();
+      const { user, number } = await verifiedOwnerAccount();
       const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       await tokens.rotate(first.refreshToken);
       // بعد مهلة الدقيقة: إعادة استعمال الرمز القديم سرقة
@@ -206,7 +207,7 @@ describe('Accounts & sign-in (integration)', () => {
     });
 
     it('two requests that renew one after the other with the same token keep the customer signed in', async () => {
-      const { user, number } = await ownerWithPassword();
+      const { user, number } = await verifiedOwnerAccount();
       const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       const a = await tokens.rotate(first.refreshToken);
       // الرد الأول ضاع في الطريق، فأعاد الجهاز الرمز نفسه بعد ثوانٍ: لا تُنهى الجلسات
@@ -220,7 +221,7 @@ describe('Accounts & sign-in (integration)', () => {
     });
 
     it('three parallel refreshes with one token: one live chain, the third is refused alone, other devices stay', async () => {
-      const { user, number } = await ownerWithPassword();
+      const { user, number } = await verifiedOwnerAccount();
       const phoneApp = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       const results = await Promise.allSettled([
@@ -238,7 +239,7 @@ describe('Accounts & sign-in (integration)', () => {
     });
 
     it('a replay whose successor was really used is still theft: every session ends', async () => {
-      const { user, number } = await ownerWithPassword();
+      const { user, number } = await verifiedOwnerAccount();
       await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       const next = await tokens.rotate(first.refreshToken);
@@ -248,7 +249,7 @@ describe('Accounts & sign-in (integration)', () => {
     });
 
     it("a thief's in-window replay is cut off as soon as the victim refreshes, without signing out other devices", async () => {
-      const { user, number } = await ownerWithPassword();
+      const { user, number } = await verifiedOwnerAccount();
       const phoneApp = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       const first = await auth.login({ identifier: number, password }, { ip: OWNER_IP });
       const victim = await tokens.rotate(first.refreshToken);
@@ -274,7 +275,10 @@ describe('Accounts & sign-in (integration)', () => {
 
     it("a staff account's login and reset codes are hidden from staff with users.write; the owner sees them", async () => {
       const { user: support, number } = await staffAccount('support');
+      // حساب موظف لا يدخل بالرمز وحده: الرد نفسه ولا رمز دخول، ورمز إعادة التعيين وحده
       expect(await relayAuth.phoneStart({ phone: number }, { ip: STRANGER_IP })).toEqual({ status: 'CODE_REQUIRED' });
+      expect(await prisma.verificationToken.count({ where: { userId: support.id } })).toBe(0);
+      await relayAuth.forgotPassword({ identifier: number });
       const { user: owner, number: ownerNumber } = await staffAccount('super_admin');
       await relayAuth.forgotPassword({ identifier: ownerNumber });
       const customer = await prisma.user.create({ data: { phone: phone(), fullName: 'C', phoneVerifiedAt: new Date() } });
@@ -420,7 +424,9 @@ describe('Accounts & sign-in (integration)', () => {
         data: { email, fullName: 'Owner', passwordHash: await crypto.hashPassword(password), roles: { create: { roleId: ownerRole.id } } },
       });
       // المتجر بلا خدمة بريد: الرمز يُطبع في الطرفية وحدها
-      const offline = new CodesService(prisma, crypto, { get: () => undefined } as never, new OwnerRelaySmsSender(), new DisabledEmailSender());
+      const offline = new CodesService(
+        prisma, crypto, { get: () => undefined } as never, new OwnerRelaySmsSender(), new DisabledEmailSender(), new StaffNotificationsService(prisma),
+      );
       const res = await issueOwnerResetCode(prisma, offline, crypto);
       if (res.channel !== 'shell') throw new Error('expected a shell code');
       expect(await auth.listRelayPending({ roles: ['super_admin'] })).toEqual([]);
@@ -436,7 +442,7 @@ describe('Accounts & sign-in (integration)', () => {
 
   describe('support-assisted recovery', () => {
     it('request → staff verify → code to the new number → new password; staff never hold the code', async () => {
-      const { user, number } = await ownerWithPassword();
+      const { user, number } = await verifiedOwnerAccount();
       const staff = await prisma.user.create({ data: { email: `staff-${randomUUID()}@test.local`, fullName: 'Support' } });
       const newNumber = phone();
 
@@ -474,7 +480,7 @@ describe('Accounts & sign-in (integration)', () => {
     });
 
     it('drops the passkeys of the recovered account', async () => {
-      const { user, number } = await ownerWithPassword();
+      const { user, number } = await verifiedOwnerAccount();
       await prisma.passkey.create({ data: { userId: user.id, credentialId: `cred-${randomUUID()}`, publicKey: Buffer.from([1]) } });
       const staff = await prisma.user.create({ data: { email: `staff-${randomUUID()}@test.local`, fullName: 'Support' } });
       await recovery.request({ contact: number, fullName: 'Owner', proof: 'My last order was 500 MRU of PUBG UC' }, { ip: '7.7.7.7' });

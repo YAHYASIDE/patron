@@ -24,9 +24,10 @@ describe('AuthService · accounts', () => {
   let tokens: any;
   let config: any;
   let codesIssued: string[];
+  let staff: any;
 
   const make = (sms: SmsSender = new OwnerRelaySmsSender(), email: EmailSender = new DisabledEmailSender()) =>
-    new AuthService(prisma, crypto, tokens, config, new CodesService(prisma, crypto, config, sms, email), new LoginGuardService(prisma, config));
+    new AuthService(prisma, crypto, tokens, config, new CodesService(prisma, crypto, config, sms, email, staff), new LoginGuardService(prisma, config));
 
   const user = (over: Record<string, unknown> = {}) => ({
     id: 'u1', email: 'a@b.c', phone: PHONE, passwordHash: '$argon2id$x', locale: 'ar',
@@ -42,6 +43,8 @@ describe('AuthService · accounts', () => {
         findFirstOrThrow: jest.fn().mockResolvedValue(user()),
         update: jest.fn().mockResolvedValue({}),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        // أدوار الحساب لميزانية الرموز
+        findUnique: jest.fn().mockResolvedValue({ roles: [] }),
       },
       role: { findUnique: jest.fn().mockResolvedValue({ id: 'r' }) },
       loginAttempt: {
@@ -54,20 +57,25 @@ describe('AuthService · accounts', () => {
       passkey: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
       verificationToken: {
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 't1', ...data })),
         update: jest.fn().mockResolvedValue({ attempts: 1 }),
       },
+      $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
+      // معاملة إنشاء الحساب ومعاملة إصدار الرمز: النسخة نفسها، مع إنشاء الحساب
       $transaction: jest.fn().mockImplementation((fn: any) =>
-        fn({ user: { create: jest.fn().mockResolvedValue(user({ phone: null })) }, auditLog: { create: jest.fn() } }),
+        fn({ ...prisma, user: { ...prisma.user, create: jest.fn().mockResolvedValue(user({ phone: null })) }, auditLog: { create: jest.fn() } }),
       ),
     };
+    staff = { notifyOnce: jest.fn().mockResolvedValue(true) };
     crypto = {
       verifyPassword: jest.fn().mockResolvedValue(true),
       fakeVerify: jest.fn().mockResolvedValue(false),
       passwordNeedsRehash: () => false,
       hashPassword: jest.fn().mockResolvedValue('$argon2id$new'),
       sha256: sha,
+      hmac: (v: string, label: string) => `mac(${label}):${v}`,
       timingSafeEquals: (a: string, b: string) => a === b,
       randomNumericCode: () => {
         const c = String(100000 + codesIssued.length);
@@ -149,7 +157,8 @@ describe('AuthService · accounts', () => {
       expect(res).toEqual({ status: 'SENT' });
       const data = prisma.verificationToken.create.mock.calls[0][0].data;
       expect(data.purpose).toBe('EMAIL_VERIFY');
-      expect(data.codeHash).toBe(sha(codesIssued[0]));
+      expect(data.codeHash).toBe(`h1:mac(otp:ev):u1:${codesIssued[0]}`);
+      expect(data.codeHash).not.toBe(sha(codesIssued[0]));
       expect(data.codeEnc).toBeUndefined();
       const minutes = (data.expiresAt.getTime() - Date.now()) / 60_000;
       expect(minutes).toBeGreaterThan(14);
@@ -189,7 +198,7 @@ describe('AuthService · accounts', () => {
   });
 
   describe('first proof of an email (pre-registration on someone else\'s email)', () => {
-    const live = (code: string) => ({ id: 't1', codeHash: sha(code), attempts: 0, expiresAt: new Date(Date.now() + 60_000) });
+    const live = (code: string) => ({ id: 't1', codeHash: sha(code), createdAt: new Date('2026-12-01T00:00:00Z'), attempts: 0, expiresAt: new Date(Date.now() + 60_000) });
 
     it('a reset by email on an email never proven detaches the phone verified meanwhile', async () => {
       prisma.user.findFirst.mockResolvedValue(user({ phoneVerifiedAt: new Date() }));
@@ -265,7 +274,7 @@ describe('AuthService · accounts', () => {
       await svc.forgotPassword({ identifier: PHONE });
       const code = captureOutbox.lastCode(PHONE) as string;
       prisma.verificationToken.findFirst.mockResolvedValue({
-        id: 't1', codeHash: sha(code), attempts: 0, expiresAt: new Date(Date.now() + 60_000),
+        id: 't1', codeHash: sha(code), createdAt: new Date('2026-12-01T00:00:00Z'), attempts: 0, expiresAt: new Date(Date.now() + 60_000),
       });
 
       await svc.resetPassword({ identifier: PHONE, code, newPassword: NEW_PASSWORD }, META);
@@ -279,12 +288,16 @@ describe('AuthService · accounts', () => {
 
     it('a wrong code changes nothing and counts against this device', async () => {
       prisma.verificationToken.findFirst.mockResolvedValue({
-        id: 't1', codeHash: sha('123456'), attempts: 0, expiresAt: new Date(Date.now() + 60_000),
+        id: 't1', codeHash: sha('123456'), createdAt: new Date('2026-12-01T00:00:00Z'), attempts: 0, expiresAt: new Date(Date.now() + 60_000),
       });
       await expect(make().resetPassword({ identifier: PHONE, code: '654321', newPassword: NEW_PASSWORD }, META))
         .rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
       expect(prisma.user.update).not.toHaveBeenCalled();
-      expect(prisma.loginAttempt.create.mock.calls[0][0].data).toMatchObject({ identifier: PHONE, ipAddress: META.ip, success: false });
+      // على الجهاز (المعرّف + IP) وعلى الحساب نفسه (سقف لا يعتمد على IP)
+      expect(prisma.loginAttempt.create.mock.calls.map((c: any[]) => c[0].data)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ identifier: PHONE, ipAddress: META.ip, success: false }),
+        expect.objectContaining({ identifier: 'otp:access:u1', ipAddress: 'account', success: false }),
+      ]));
     });
   });
 
