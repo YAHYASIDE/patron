@@ -796,6 +796,26 @@ describe('ProviderEngine', () => {
           expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'supplier.duplicate_purchase', priority: 'URGENT' }));
         });
 
+        it('after deliver-and-close, Reloadly\'s pin:<id> is the same order as <id> (both ways); a different id is not', async () => {
+          prisma.provider.findUnique = jest.fn().mockResolvedValue({ name: 'Reloadly', code: 'reloadly' });
+          prisma.providerCall.findUnique = jest.fn()
+            .mockResolvedValueOnce(row({ errorCode: 'closed_staff_delivered', responseBody: { order_id: '777' } }))
+            .mockResolvedValueOnce(row({ errorCode: 'closed_staff_delivered', responseBody: { order_id: 'pin:777' } }))
+            .mockResolvedValueOnce(row({ errorCode: 'closed_staff_delivered', responseBody: { order_id: '777' } }));
+          primary.checkStatus = jest.fn()
+            .mockResolvedValueOnce(pendingAt('pin:777'))
+            .mockResolvedValueOnce(pendingAt('777'))
+            .mockResolvedValueOnce(pendingAt('pin:778'));
+
+          await engine.watchReleased('call-rel');
+          await engine.watchReleased('call-rel');
+          expect(staff.notify).not.toHaveBeenCalled();
+          await engine.watchReleased('call-rel');
+          expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'supplier.duplicate_purchase', dedupeKey: 'supplier.duplicate_purchase:item-1:pin:778:pending',
+          }));
+        });
+
         it('a failed lookup (exception, or an adapter answer marked lookupFailed) is never an alert, whatever the close', async () => {
           prisma.providerCall.findUnique = jest.fn().mockResolvedValue(row({ errorCode: null, responseBody: { order_id: 'be-9' } }));
           primary.checkStatus = jest.fn()

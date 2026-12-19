@@ -327,7 +327,8 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
     }
     if (!res?.order || res.ok === false) return this.lookupFailed(providerRef, new Error('order response without an order'));
     const kind = parseKind(res.order.kind);
-    if (!kind) return { status: 'PENDING', providerRef, raw: { order_id: providerRef, note: `unknown kind ${String(res.order.kind)}` } };
+    // نوع لا نعرفه: ردّ لا نفهمه، فهو تعذّر سؤال لا ظهورٌ للطلب (lookupFailed يقرؤه المحرّك)
+    if (!kind) return { status: 'PENDING', providerRef, raw: { order_id: providerRef, lookupFailed: true, note: `unknown kind ${String(res.order.kind)}` } };
     return this.toOutcome({ ...res.order, id: res.order.id ?? providerRef }, kind, {});
   }
 

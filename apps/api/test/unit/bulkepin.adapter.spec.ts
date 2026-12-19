@@ -157,6 +157,19 @@ describe('BulkEpinAdapter', () => {
     expect(calls(fn, 'POST /orders')).toHaveLength(1);
   });
 
+  it('an order of a kind we do not know is an unreadable answer (lookupFailed), while processing is a real pending order', async () => {
+    mockApi({
+      'GET /orders/ord_1': [
+        resp({ ok: true, order: { ...order({ status: 'processing' }), kind: 'mystery', params: {}, delivery: null } }),
+        resp({ ok: true, order: { ...order({ status: 'processing' }), params: {}, delivery: null } }),
+      ],
+    });
+    expect(await adapter.checkStatus('ord_1', creds)).toMatchObject({ status: 'PENDING', providerRef: 'ord_1', raw: { lookupFailed: true } });
+    const known = await adapter.checkStatus('ord_1', creds);
+    expect(known).toMatchObject({ status: 'PENDING', providerRef: 'ord_1' });
+    expect((known as { raw: unknown }).raw).not.toHaveProperty('lookupFailed');
+  });
+
   it('maps a failed order to FAILED (refunded to the supplier wallet) without a retry purchase', async () => {
     mockApi({ 'GET /orders/ord_1': [resp({ ok: true, order: { ...order({ status: 'failed', error: 'player not found' }), params: {}, delivery: null } })] });
     expect(await adapter.checkStatus('ord_1', creds)).toMatchObject({ status: 'FAILED', errorCode: 'supplier_failed', retryable: false });

@@ -14,6 +14,7 @@ import { ComparedQuote, LiveQuoteService } from './live-quote.service';
 import { TrialModeService } from '../catalog/trial-mode.service';
 import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
+import { PIN_REF_PREFIX } from './adapters/reloadly.adapter';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import {
   CLOSED_STAFF_DELIVERED_CODE, OpenSupplierOrder, RELEASED_CODE, RELEASE_UNPINNED_CODE, findOpenSupplierOrder, findReleasedOrder, isUnconfirmed, refOf, resolveUnresolvedNotice,
@@ -621,7 +622,7 @@ export class ProviderEngine {
         });
         return null;
       }
-      if (outcome.providerRef === realRef) return null;
+      if (sameOrderRef(outcome.providerRef, realRef)) return null;
     }
     // ما عدا ذلك ظهر طلب ما زال يُنفَّذ: بعد «المورّد أكّد عدم التنفيذ» أو «غير موجود» حتى بمرجعه نفسه (ربما اشتُري
     // البند من مورّد آخر بعدها)، أو بمرجع آخر غير طلب «سلّم وأغلق»
@@ -1456,6 +1457,15 @@ export function purchaseCap(
     ceiling = Prisma.Decimal.min(ceiling, wholesale);
   }
   return { maxUnitCost: Prisma.Decimal.min(cost, ceiling).toNumber(), saleCeiling: ceiling.toNumber() };
+}
+
+/**
+ * مرجعا الطلب نفسه؟ Reloadly يضيف pin: إلى مرجع عملية رمز PIN نجحت بلا رمز (guardPin)، وهي العملية نفسها،
+ * فيُقارَن المرجعان بلا هذه البادئة.
+ */
+function sameOrderRef(a: string, b: string): boolean {
+  const bare = (ref: string) => (ref.startsWith(PIN_REF_PREFIX) ? ref.slice(PIN_REF_PREFIX.length) : ref);
+  return bare(a) === bare(b);
 }
 
 /** نتيجة طلب أُرسل ولم يُعرف مصيره: يحلّها ProviderEngine.pollItem بالسؤال بالمفتاح نفسه عند المورّد نفسه. */
