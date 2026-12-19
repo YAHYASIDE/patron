@@ -556,6 +556,20 @@ export const updateProduct = (id: string, body: Record<string, unknown>) =>
 export const setPriceLock = (id: string, locked: boolean) =>
   api.patch<{ id: string; priceLocked: { at: string; by: string | null } | null }>(`/admin/catalog/products/${id}/price-lock`, { locked });
 
+/** هامش ربح المنتج (null = الافتراضي 10% أو قاعدة المورّد المعتادة). Contract: ProductsService.setMargin. */
+export type MarginResult = {
+  id: string; marginPercent: number | null; defaultMarginPercent: number; repriced: boolean; sellPrice: number;
+  reason?: 'locked' | 'no_cost' | 'default';
+};
+export const setProductMargin = (id: string, marginPercent: number | null) =>
+  api.patch<MarginResult>(`/admin/catalog/products/${id}/margin`, { marginPercent });
+
+/** الهامش الذي حدّده المالك لهذا المنتج (metadata.marginPercent)، أو null. */
+export const marginOf = (metadata: unknown): number | null => {
+  const v = metadata && typeof metadata === 'object' ? Number((metadata as Record<string, unknown>).marginPercent) : NaN;
+  return Number.isFinite(v) && v > 0 ? v : null;
+};
+
 /** هل سعر بيع المنتج مجمّد؟ */
 export const isPriceLocked = (metadata: unknown): boolean =>
   !!metadata && typeof metadata === 'object' && (metadata as Record<string, unknown>).priceLocked != null;
