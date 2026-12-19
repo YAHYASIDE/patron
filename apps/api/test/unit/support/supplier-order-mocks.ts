@@ -24,6 +24,8 @@ export function supplierOrderMocks<T extends Record<string, any>>(prisma: T): T 
   (prisma.providerCall as Record<string, unknown>).findUnique ??= jest.fn().mockResolvedValue(null);
   (prisma.providerCall as Record<string, unknown>).updateMany ??= jest.fn().mockResolvedValue({ count: 1 });
   (prisma.providerCall as Record<string, unknown>).update ??= jest.fn().mockResolvedValue({ checks: 1, notFoundCount: 1 });
+  // التنبيهات «مرة واحدة»: لا تنبيه سابق بالمفتاح نفسه
+  db.staffNotification ??= { findUnique: jest.fn().mockResolvedValue(null), updateMany: jest.fn().mockResolvedValue({ count: 0 }) };
   (prisma as Record<string, unknown>).supplierHeldResult ??= { createMany: jest.fn().mockResolvedValue({ count: 1 }) };
   return prisma;
 }

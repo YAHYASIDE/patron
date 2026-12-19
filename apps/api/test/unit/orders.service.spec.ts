@@ -629,6 +629,38 @@ describe('OrdersService', () => {
       expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
     });
 
+    it('puts the closed supplier order under a 72-hour watch', async () => {
+      await service.closeSupplierOrder('o1', 'i1', 'admin1');
+      const watched = tx.providerCall.updateMany.mock.calls.find((c: any[]) => c[0].where.id === 'call-1');
+      expect(watched[0].data).toMatchObject({ tracked: true, watchUntil: expect.any(Date) });
+    });
+
+    it('closes an open order left on a REFUNDED item (close only, the item keeps its state), so it stops being polled', async () => {
+      tx.order.findUnique.mockResolvedValue({ id: 'o1', status: 'REFUNDED', items: [{ id: 'i1', status: 'REFUNDED', attemptCount: 1, updatedAt: new Date() }] });
+      tx.providerCall.findFirst.mockResolvedValue({
+        id: 'call-open', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+        responseBody: null, createdAt: hourAgo(), checks: 0, notFoundCount: 0, openOrder: true, tracked: true, errorCode: null,
+      });
+      await service.closeSupplierOrder('o1', 'i1', 'admin1');
+      expect(tx.providerCall.updateMany).toHaveBeenCalledWith({ where: { orderItemId: 'i1', openOrder: true }, data: { openOrder: false } });
+      expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('clears the "order not found" pin of a FAILED item, keeping the same key and the watch', async () => {
+      tx.order.findUnique.mockResolvedValue({ id: 'o1', status: 'FAILED', items: [{ id: 'i1', status: 'FAILED', attemptCount: 2, updatedAt: new Date() }] });
+      // لا طلب مفتوح؛ آخر طلب حرّره «غير موجود» وما زال تحت المراقبة
+      tx.providerCall.findFirst.mockImplementation((args: any) => Promise.resolve(
+        args.where.errorCode === 'order_not_found' ? { id: 'call-rel', providerId: 'prov-1' } : null,
+      ));
+      await service.closeSupplierOrder('o1', 'i1', 'admin1', 'أكّد المورّد');
+      expect(tx.providerCall.updateMany).toHaveBeenCalledWith({ where: { id: 'call-rel' }, data: { errorCode: 'order_not_found_unpinned' } });
+      expect(tx.providerCall.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+        endpoint: 'status', success: true, errorCode: 'supplier_pin_cleared_by_staff',
+      }) });
+      expect(audit.record).toHaveBeenCalledWith(tx, expect.objectContaining({ action: 'orders.clear_supplier_pin' }));
+      expect(tx.orderItem.updateMany).not.toHaveBeenCalled();
+    });
+
     it('refuses an item that is not with the supplier, and an unknown order or item', async () => {
       tx.order.findUnique.mockResolvedValue({ id: 'o1', status: 'PROCESSING', items: [{ id: 'i1', status: 'FAILED' }] });
       tx.providerCall.findFirst.mockResolvedValue(null);
@@ -698,13 +730,17 @@ describe('OrdersService', () => {
     it('deliver-and-close: closes the open supplier order without a new key, records the decision and the note, then delivers', async () => {
       tx.providerCall.findFirst.mockResolvedValue({
         id: 'call-1', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
-        responseBody: { order_id: 'GD-9' }, createdAt: new Date(), checks: 2, notFoundCount: 0, openOrder: true, tracked: true, errorCode: null,
+        responseBody: { order_id: 'GD-9' }, createdAt: new Date(Date.now() - 20 * 60_000), checks: 2, notFoundCount: 0, openOrder: true, tracked: true, errorCode: null,
       });
       tx.staffNotification = { updateMany: jest.fn().mockResolvedValue({ count: 1 }) };
 
       await service.deliverManually('o1', 'i1', { values: ['CODE-1'] }, 'admin1', { note: 'المورّد سلّم الكود عبر الدعم' });
 
       expect(tx.providerCall.updateMany).toHaveBeenCalledWith({ where: { orderItemId: 'i1', openOrder: true }, data: { openOrder: false } });
+      // يبقى تحت المراقبة 72 ساعة: إن سلّم المورّد بعدُ تُحجز أكواده
+      const watched = tx.providerCall.updateMany.mock.calls.find((c: any[]) => c[0].where.id === 'call-1')[0];
+      expect(watched.data).toMatchObject({ tracked: true, watchUntil: expect.any(Date) });
+      expect(watched.data.watchUntil.getTime() - Date.now()).toBeGreaterThan(71 * 3_600_000);
       // لا success:false (لا تجديد للمفتاح): نفّذ المورّد الطلب
       expect(tx.providerCall.updateMany.mock.calls.some((c: any[]) => c[0].data.success === false)).toBe(false);
       expect(tx.providerCall.create).toHaveBeenCalledWith({ data: expect.objectContaining({
@@ -722,6 +758,41 @@ describe('OrdersService', () => {
         data: expect.objectContaining({ status: 'DELIVERED', claimedAt: null }),
       }));
       expect(tx.orderResult.createMany).toHaveBeenCalled();
+    });
+
+    it('deliver-and-close is refused (409 ITEM_TOO_RECENT) within 10 minutes of the purchase intent, and writes nothing', async () => {
+      tx.providerCall.findFirst.mockResolvedValue({
+        id: 'call-1', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+        responseBody: null, createdAt: new Date(Date.now() - 3 * 60_000), checks: 0, notFoundCount: 0, openOrder: true, tracked: true, errorCode: null,
+      });
+      await expect(service.deliverManually('o1', 'i1', { values: ['X'] }, 'a', { note: 'نفّذه المورّد' })).rejects.toMatchObject({
+        status: 409, response: expect.objectContaining({ error: 'ITEM_TOO_RECENT' }),
+      });
+      expect(tx.providerCall.updateMany).not.toHaveBeenCalled();
+      expect(tx.orderResult.createMany).not.toHaveBeenCalled();
+    });
+
+    it('every deliver-and-close raises an urgent owner notice (no codes in it)', async () => {
+      const staff = { notify: jest.fn().mockResolvedValue(null) };
+      service = new OrdersService(prisma, crypto, outbox, audit, reference, staff as any);
+      jest.spyOn(service, 'syncStatus').mockResolvedValue({} as any);
+      jest.spyOn(service, 'findOneAdmin').mockResolvedValue({ id: 'o1' } as any);
+      tx.order.findUnique.mockResolvedValue(paidOrder({ orderNumber: 'PTN-7', items: [{ id: 'i1', status: 'FAILED', productNameAr: 'بطاقة', quantity: 1, attemptCount: 1 }] }));
+      tx.providerCall.findFirst.mockResolvedValue({
+        id: 'call-1', providerId: 'prov-1', endpoint: 'fulfil', success: true, idempotencyKey: 'k', requestBody: null,
+        responseBody: { order_id: 'GD-9' }, createdAt: new Date(Date.now() - 20 * 60_000), checks: 0, notFoundCount: 0, openOrder: true, tracked: true, errorCode: null,
+      });
+      prisma.provider = { findUnique: jest.fn().mockResolvedValue({ name: 'GamesDrop', code: 'gamesdrop' }) };
+      prisma.user = { findUnique: jest.fn().mockResolvedValue({ fullName: 'سارة' }) };
+
+      await service.deliverManually('o1', 'i1', { values: ['SECRET-CODE'] }, 'admin1', { note: 'نفّذه المورّد' });
+
+      expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'supplier.closed_by_manual_delivery', priority: 'URGENT', dedupeKey: 'supplier.closed_by_manual_delivery:i1', link: '/orders/o1',
+      }));
+      expect(staff.notify.mock.calls[0][0].title).toContain('PTN-7');
+      expect(staff.notify.mock.calls[0][0].body).toContain('GD-9');
+      expect(JSON.stringify(staff.notify.mock.calls)).not.toContain('SECRET-CODE');
     });
 
     it('deliver-and-close without an open supplier order is a plain manual delivery', async () => {

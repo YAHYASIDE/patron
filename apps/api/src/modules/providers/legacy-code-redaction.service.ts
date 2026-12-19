@@ -1,8 +1,8 @@
-import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap, Optional } from '@nestjs/common';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
-import { refOf } from './supplier-order';
+import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 
 /** علامة الإنجاز في system_settings: تعمل المهمة حتى لا يبقى سطر فيه رموز ظاهرة ثم تتوقف. */
 export const REDACT_KEY = 'supplier.legacy_codes_redacted.v1';
@@ -41,7 +41,14 @@ export function plainCodesIn(body: unknown): Found[] {
 export class LegacyCodeRedactionService implements OnApplicationBootstrap {
   private readonly log = new Logger(LegacyCodeRedactionService.name);
 
-  constructor(private prisma: PrismaService, private crypto: CryptoService) {}
+  /** سطور لم تُنظَّف في هذا التشغيل (لم يُحفظ كل رموزها): لا تُعاد في الدفعات التالية. */
+  private skipped = new Set<string>();
+
+  constructor(
+    private prisma: PrismaService,
+    private crypto: CryptoService,
+    @Optional() private staff?: StaffNotificationsService,
+  ) {}
 
   onApplicationBootstrap() {
     if (process.env.NODE_ENV === 'test') return;
@@ -52,34 +59,56 @@ export class LegacyCodeRedactionService implements OnApplicationBootstrap {
 
   async runOnce() {
     if (await this.prisma.systemSetting.findUnique({ where: { key: REDACT_KEY } })) return null;
-    const totals = { rows: 0, held: 0 };
+    const totals = { rows: 0, held: 0, skipped: 0 };
+    this.skipped.clear();
     for (;;) {
       const done = await this.batch();
       totals.rows += done.rows;
       totals.held += done.held;
-      if (done.rows < BATCH) break;
+      totals.skipped += done.skipped;
+      if (done.rows + done.skipped < BATCH) break;
     }
     await this.prisma.systemSetting.upsert({
       where: { key: REDACT_KEY },
       create: { key: REDACT_KEY, group: 'providers', value: { at: new Date().toISOString(), ...totals }, description: 'حذف رموز المورّد الظاهرة من سجل الاستدعاءات' },
       update: { value: { at: new Date().toISOString(), ...totals } },
     });
-    this.log.log(`legacy supplier codes redacted from provider_calls: ${totals.rows} rows, ${totals.held} codes kept as held results`);
+    this.log.log(`legacy supplier codes redacted from provider_calls: ${totals.rows} rows, ${totals.held} codes kept as held results, ${totals.skipped} rows left untouched`);
+    await this.noticeOwner(totals);
     return totals;
   }
 
-  /** دفعة واحدة: { rows: سطور نُظّفت، held: رموز نُسخت إلى المحجوزة }. */
-  async batch(): Promise<{ rows: number; held: number }> {
+  /** تنبيه واحد للمالك بما حُجز من رموز السجل القديم (ولا رمز في نصه). */
+  private async noticeOwner(totals: { rows: number; held: number; skipped: number }) {
+    if (!this.staff || (!totals.held && !totals.skipped)) return;
+    await this.staff.notify({
+      type: 'supplier.legacy_codes_held',
+      priority: totals.skipped ? 'URGENT' : 'HIGH',
+      title: `رموز مورّد من السجل القديم حُفظت محجوزة (${totals.held})`,
+      body: `وُجد في سجل استدعاءات المورّدين القديم ${totals.held} رمزًا لم تكن بين ما سُلّم للزبائن، فحُفظت مشفّرة في `
+        + '«الأكواد المحجوزة» لبنودها (السبب: السجل القديم) وحُذف نصها الظاهر من السجل. راجعها من صفحات الطلبات.'
+        + (totals.skipped ? ` ${totals.skipped} سطرًا لم يُنظَّف لأن حفظ رموزه لم يكتمل: بقيت كما هي.` : ''),
+      dedupeKey: REDACT_KEY,
+      data: { ...totals },
+    });
+  }
+
+  /** دفعة واحدة: { rows: سطور نُظّفت، held: رموز نُسخت إلى المحجوزة، skipped: سطور تُركت كما هي }. */
+  async batch(): Promise<{ rows: number; held: number; skipped: number }> {
+    const skip = [...this.skipped];
     const rows = await this.prisma.$queryRaw<Array<{ id: string; orderItemId: string | null; providerId: string }>>`
       SELECT "id", "orderItemId", "providerId" FROM provider_calls
       -- سطر بلا بند لا مكان لحجز رموزه: يبقى كما هو (لا يضيع رمز)
       WHERE "orderItemId" IS NOT NULL AND "responseBody" IS NOT NULL AND jsonb_typeof("responseBody") = 'object'
         AND ("responseBody" ? 'pin' OR "responseBody" ? 'serial' OR "responseBody" ? 'codes')
+        AND NOT ("id"::text = ANY(${skip}::text[]))
       ORDER BY "createdAt" ASC
       LIMIT ${BATCH}`;
     let held = 0;
+    let redacted = 0;
+    let skipped = 0;
     for (const { id } of rows) {
-      held += await this.prisma.$transaction(async (tx) => {
+      const done = await this.prisma.$transaction(async (tx) => {
         const row = await tx.providerCall.findUniqueOrThrow({
           where: { id },
           select: { id: true, orderItemId: true, providerId: true, responseBody: true },
@@ -95,21 +124,24 @@ export class LegacyCodeRedactionService implements OnApplicationBootstrap {
               return null;
             }
           }));
-          const missing = found.filter((f) => !values.has(f.value));
+          // مرجع فريد لكل سطر سجل (لا لكل طلب عند المورّد): سطران للطلب نفسه برموز مختلفة لا يتصادمان
+          const missing = found.map((f, position) => ({ ...f, position })).filter((f) => !values.has(f.value));
           if (missing.length) {
             const { count } = await tx.supplierHeldResult.createMany({
-              data: missing.map((f, position) => ({
+              data: missing.map((f) => ({
                 orderItemId: row.orderItemId!,
                 providerId: row.providerId,
-                providerRef: refOf(row.responseBody) ?? `call:${row.id}`,
+                providerRef: `legacy:${row.id}`,
                 reason: LEGACY_LOG_REASON,
                 resultType: f.resultType,
                 valueEnc: this.crypto.encrypt(f.value),
-                position,
+                position: f.position,
               })),
               skipDuplicates: true,
             });
             copied = count;
+            // لم يُحفظ كل رمز: لا يُحذف شيء من السجل
+            if (count !== missing.length) return { copied, redacted: false };
           }
         }
         // بعد النسخ المشفّر فقط يُحذف النص من السجل؛ يبقى ما يدل على وجوده
@@ -117,9 +149,17 @@ export class LegacyCodeRedactionService implements OnApplicationBootstrap {
           UPDATE provider_calls SET "responseBody" = ("responseBody" - 'pin' - 'serial' - 'codes')
             || jsonb_build_object('redactedCodes', ${found.length}::int)
           WHERE "id" = ${row.id}::uuid`;
-        return copied;
+        return { copied, redacted: true };
       });
+      held += done.copied;
+      if (done.redacted) {
+        redacted += 1;
+      } else {
+        skipped += 1;
+        this.skipped.add(id);
+        this.log.error(`provider call ${id}: not every legacy code could be kept as a held result; left unredacted`);
+      }
     }
-    return { rows: rows.length, held };
+    return { rows: redacted, held, skipped };
   }
 }

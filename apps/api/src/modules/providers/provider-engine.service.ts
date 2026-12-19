@@ -16,7 +16,8 @@ import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import {
-  OpenSupplierOrder, findOpenSupplierOrder, isUnconfirmed, refOf, resolveUnresolvedNotice, supplierOrderOpen, unresolvedNoticeKey,
+  OpenSupplierOrder, RELEASED_CODE, RELEASE_UNPINNED_CODE, findOpenSupplierOrder, findReleasedOrder, isUnconfirmed, refOf, resolveUnresolvedNotice,
+  supplierOrderOpen, unresolvedNoticeKey, watchUntilFromNow,
 } from './supplier-order';
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
@@ -62,15 +63,14 @@ const SLOW_RECHECK_MS = 30 * 60_000;
 /** «غير موجود» لا يحرّر الطلب إلا بعد هذا العدد من الإجابات المتتالية، وبعد مهلة المحوّل notFoundFinalAfterMs. */
 export const NOT_FOUND_RELEASE_COUNT = 3;
 /**
- * بعد تحرير طلب بـ«غير موجود»: الشراء التالي للبند عند المورّد نفسه فقط (بالمفتاح نفسه، فيعيد المورّد
- * الطلب الأول إن ظهر)، ويُسأل عنه مرة كل ساعة طوال هذه المدة؛ إن ظهر بعدها نُبّه المالك وحُجزت أكواده.
+ * طلب أُغلق دون أن يثبت أن المورّد لم ينفّذه («غير موجود»، إغلاق الموظف، تسليم يدوي مع الإغلاق) يُسأل
+ * عنه مرة كل ساعة حتى provider_calls.watchUntil (72 ساعة)؛ إن ظهر مُنفَّذًا حُجزت أكواده ونُبّه المالك.
+ * بعد «غير موجود» يكون الشراء التالي للبند عند المورّد نفسه فقط (بالمفتاح نفسه) طوال المراقبة.
  */
-const RELEASED_WATCH_MS = 72 * 3_600_000;
-const RELEASED_RECHECK_MS = 60 * 60_000;
+const WATCH_RECHECK_MS = 60 * 60_000;
 /** طلب مفتوح أقدم من هذا لا يُعاد إرساله أبدًا (قد ينسى المورّد المفتاح): سؤال بالمفتاح فقط، أو الموظف. */
 const RESEND_MAX_AGE_MS = 3 * 24 * 3_600_000;
-/** سطر شراء حرّره «غير موجود» (provider_calls.errorCode)، وسطر ظهر طلبه بعد التحرير. */
-const RELEASED_CODE = 'order_not_found';
+/** سطر شراء حرّره «غير موجود» ثم ظهر طلبه (provider_calls.errorCode). */
 const APPEARED_CODE = 'order_appeared_after_release';
 
 /** سبب وصول أكواد المورّد بعد حسم البند، بالعربية للمالك. */
@@ -83,6 +83,7 @@ const HELD_REASON_AR: Record<string, string> = {
   after_cancelled: 'بعد إلغاء الطلب',
   after_completed: 'بعد اكتمال الطلب بطريق آخر',
   after_release: 'بعد أن عُدّ «غير موجود» عند المورّد وحُرِّر البند',
+  after_staff_close: 'بعد أن أغلق موظف طلب المورّد',
 };
 
 type EngineItem = Prisma.OrderItemGetPayload<{ include: { inputs: true; order: { select: { fxRate: true } } } }>;
@@ -152,11 +153,13 @@ export class ProviderEngine {
     if (paid.status !== 'PENDING' && paid.status !== 'FAILED') {
       throw new BadRequestException({ error: 'ITEM_NOT_RETRYABLE', message: 'هذا البند سُلّم أو أُلغي أو استُرجع، فلا شراء له من المورّد.' });
     }
-    const open = await findOpenSupplierOrder(this.prisma, orderItemId);
-    if (open && forceProviderId && forceProviderId !== open.providerId) {
-      throw supplierOrderOpen('لدى مورّد آخر طلب لهذا البند لم يُعرف مصيره بعد: لا شراء من مورّد ثانٍ قبل حسمه.');
+    // طلب مفتوح عند المورّد (أيًا كان حال البند): لا شراء جديد ولا إعادة إرسال من هنا. يحسمه المسوّي عند
+    // المورّد نفسه (سؤال بالمرجع أو بالمفتاح)، أو الموظف بعد تأكيد المورّد
+    if (await findOpenSupplierOrder(this.prisma, orderItemId)) {
+      throw supplierOrderOpen('لهذا البند طلب شراء مفتوح عند المورّد لم يُحسم بعد: يسأل عنه المتجر المورّد نفسه تلقائيًا. '
+        + 'إن أكّد لك المورّد أنه لم ينفّذه فاضغط «المورّد أكّد عدم التنفيذ» ثم أعد الشراء.');
     }
-    const released = open ? null : await this.releasedOrder(orderItemId);
+    const released = await findReleasedOrder(this.prisma, orderItemId);
     if (released && forceProviderId && forceProviderId !== released.providerId) {
       throw supplierOrderOpen('حُرِّر طلب هذا البند عند مورّده لأنه «غير موجود»، ولم يمضِ بعدُ ما يكفي للتأكد أنه لن يظهر: الشراء الجديد عند المورّد نفسه فقط (بالمفتاح نفسه).');
     }
@@ -167,27 +170,34 @@ export class ProviderEngine {
     const item = await this.claim(orderItemId);
     if (!item) return { status: 'PROCESSING' }; // another worker owns it
 
-    // طلب سابق قَبِله مورّد ولم يُحسم: يُسأل المورّد نفسه بالمفتاح نفسه، ولا يُشترى من غيره
+    // طلب سابق عند مورّد لم يُحسم: لا إرسال من هنا أبدًا. يُسأل المورّد نفسه كما يسأله المسوّي (بالمرجع
+    // أو بالمفتاح، وإعادة الإرسال بشروطها فقط)، ولا يُعدّ رفض إعادة الإرسال رفضًا للطلب الأول
     let open = await findOpenSupplierOrder(this.prisma, item.id);
     if (open?.legacy) {
       open = await this.adopt(item.orderId, item.id, open);
       if (!open) return { status: 'PROCESSING' }; // طلب مفتوح آخر سبقه: لا شراء
     }
-    // طلب حُرِّر بـ«غير موجود» قريبًا: الشراء التالي عند المورّد نفسه فقط (المفتاح نفسه لم يتجدّد)
-    const released = open ? null : await this.releasedOrder(item.id);
-    const onlyProviderId = open?.providerId ?? released?.providerId ?? forceProviderId;
+    if (open) return this.followOpen(item, open);
+
+    // طلب حُرِّر بـ«غير موجود» قريبًا: الشراء التالي عند المورّد نفسه فقط (المفتاح نفسه لم يتجدّد)، وما دام
+    // المورّد وربطه مفعّلَين؛ وإلا يبقى للموظف (تسليم يدوي، أو تحرير الحصر بعد تأكيد المورّد)
+    const released = await findReleasedOrder(this.prisma, item.id);
+    const onlyProviderId = released?.providerId ?? forceProviderId;
     let candidates = onlyProviderId
       ? await this.prisma.productProvider.findMany({
-          where: { productId: item.productId, providerId: onlyProviderId },
+          where: {
+            productId: item.productId,
+            providerId: onlyProviderId,
+            ...(released && { isActive: true, provider: { isActive: true } }),
+          },
           include: { provider: true },
         })
       : await this.registry.candidatesFor(item.productId);
 
     if (candidates.length === 0) {
-      // طلب مفتوح عند مورّد حُذف ربطه: لا فشل (يفتح الطريق لشراء ثانٍ)، يبقى عند المسوّي (سؤال بالمفتاح) أو الموظف
-      if (open) {
-        this.logger.warn(`Item ${item.id} has an open supplier order at ${open.providerId} but no link to it; left for the reconciler`);
-        return { status: 'PROCESSING' };
+      if (released) {
+        return this.fail(item.id, 'pinned_supplier_unavailable',
+          'The supplier that answered "order not found" is disabled or unlinked; no purchase elsewhere until staff clear the pin');
       }
       return this.fail(item.id, 'no_provider', 'No healthy provider is configured for this product');
     }
@@ -216,8 +226,7 @@ export class ProviderEngine {
       const cap = purchaseCap(item, candidate.providerCost);
 
       // المورّد ذو السعر الثابت يأخذ التكلفة المتفق عليها: إن تجاوزت ما دفعه الزبون فلا شراء عنده.
-      // استئناف طلب مفتوح لا يُفحص: هو سؤال عن شراء قُبل سابقًا، لا شراء جديد.
-      if (!open && !adapter.quotesLivePrice && cap.saleCeiling !== undefined && cap.maxUnitCost < Number(candidate.providerCost)) {
+      if (!adapter.quotesLivePrice && cap.saleCeiling !== undefined && cap.maxUnitCost < Number(candidate.providerCost)) {
         lastError = `below_sale_price: ${code} cost ${Number(candidate.providerCost)} is above what the customer paid (${cap.saleCeiling} per unit)`;
         previousProviderCode = code;
         continue;
@@ -226,7 +235,7 @@ export class ProviderEngine {
       // The owner's daily cap: once reached, this supplier buys nothing more today
       // and the item falls through to the next supplier or to manual delivery.
       const dayCap = dailyLimit(creds.config);
-      if (dayCap !== null && !open) {
+      if (dayCap !== null) {
         const spent = await this.spentToday(candidate.providerId);
         if (spent + cap.maxUnitCost * item.quantity > dayCap) {
           lastError = `daily_limit: ${code} reached its daily limit (${dayCap})`;
@@ -238,7 +247,7 @@ export class ProviderEngine {
       // وضع التجربة (طلب المالك، 18 ديسمبر 2026) يُظهر منتجات حجبها رصيد المورّد: لا يُرسل طلب شراء تتجاوز
       // أقصى تكلفته نصف رصيد المورّد الآن (كحصة بوابة رصيد الهاتف، فيتسع الرصيد لشراءين متزامنين). يعمل ما دام
       // الوضع مفعّلًا، ولمنتج فتحه الوضع (مخفي بعلامة آلية) حتى بعد إطفائه. يذهب البند إلى المورّد التالي أو للمعالجة اليدوية.
-      if (!open && ((await this.trial?.enabled()) || trialOpened(item))) {
+      if ((await this.trial?.enabled()) || trialOpened(item)) {
         const short = await this.balanceShortfall(candidate.provider, supplier, Number(candidate.providerCost) * item.quantity);
         if (short) {
           lastError = `balance_guard: ${code} ${short}`;
@@ -253,10 +262,10 @@ export class ProviderEngine {
         this.metrics.providerFailovers.inc({ from_provider: previousProviderCode, to_provider: code });
       }
 
-      const key = open?.key ?? (await this.supplierKey(item.id, candidate.providerId));
+      const key = await this.supplierKey(item.id, candidate.providerId);
       // نية الشراء تُكتب وتُثبَّت قبل الإرسال: توقف العامل أو انقطاع الاتصال بعدها يترك طلبًا مفتوحًا ظاهرًا
       // يحسمه المسوّي عند المورّد نفسه. تُرفض إن سُلّم البند بطريق آخر بعد الحجز، أو كان له طلب مفتوح آخر.
-      const callId = open?.id ?? (await this.openIntent(item, candidate, key, compared));
+      const callId = await this.openIntent(item, candidate, key, compared);
       if (!callId) return { status: 'PROCESSING' };
       const { outcome, durationMs } = await this.submit(item, candidate, supplier, inputs, key);
 
@@ -292,7 +301,17 @@ export class ProviderEngine {
       open = await this.adopt(item.orderId, item.id, open);
       if (!open) return { status: item.status };
     }
-    if (open.ref === null && Date.now() - open.createdAt.getTime() < SUBMIT_STALE_MS) return { status: item.status };
+    return this.followOpen(item, open);
+  }
+
+  /**
+   * طلب مفتوح عند المورّد (المسوّي، أو شراء وجد طلبًا مفتوحًا): يُسأل المورّد نفسه بالمرجع أو بالمفتاح،
+   * وإعادة الإرسال بشروطها فقط. نية بلا ردّ تُترك حتى تتقادم (ربما ما زال عامل يرسلها).
+   */
+  private async followOpen(item: EngineItem, open: OpenSupplierOrder): Promise<FulfilmentResult> {
+    if (open.ref === null && Date.now() - open.createdAt.getTime() < SUBMIT_STALE_MS) {
+      return { status: item.status === 'PROCESSING' ? 'PROCESSING' : item.status };
+    }
 
     const checks = await this.noteCheck(open.id);
     const supplier = await this.registry.credentialsFor(open.providerId);
@@ -331,11 +350,19 @@ export class ProviderEngine {
         : !order || !OPEN_PAID_STATUSES.includes(order.status) ? `order_${String(order?.status ?? 'missing').toLowerCase()}`
           : Date.now() - open.createdAt.getTime() > RESEND_MAX_AGE_MS ? 'too_old' : null;
       if (why) {
-        await this.alertNoResend(item.id, open.providerId, why);
+        await this.alertNoResend(item.id, open.providerId, why, open.id);
         return waiting;
       }
-      const link = await this.prisma.productProvider.findFirst({ where: { productId: item.productId, providerId: open.providerId } });
+      const link = await this.prisma.productProvider.findFirst({
+        where: { productId: item.productId, providerId: open.providerId },
+        include: { provider: { select: { isActive: true } } },
+      });
       if (!link) return { status: 'PROCESSING' }; // حُذف الربط: يبقى البند للموظف ليحسمه مع المورّد
+      // مورّد أو ربط عطّله المالك: إعادة الإرسال شراءٌ محتمل، فلا تُرسل إليه؛ يبقى للموظف
+      if (link.isActive === false || link.provider?.isActive === false) {
+        await this.alertNoResend(item.id, open.providerId, 'supplier_inactive', open.id);
+        return waiting;
+      }
       outcome = (await this.submit(item, link, supplier, this.decryptInputs(item.inputs), key)).outcome;
       // رفضُ إعادة الإرسال ليس رفضًا للطلب الأول (ربما نُفِّذ، والمورّد يرفض المفتاح المكرر): لا إغلاق ولا
       // مفتاح جديد، يبقى مفتوحًا وينبَّه الموظف مرة واحدة ليحسمه مع المورّد
@@ -436,7 +463,10 @@ export class ProviderEngine {
       const { count } = await tx.providerCall.updateMany({
         where: { id: open.id, openOrder: true },
         // يبقى success كما هو (لا رفض صريح فلا يتجدّد المفتاح)؛ errorCode يُخرجه من صرف اليوم ويُبقيه تحت المراقبة
-        data: { openOrder: false, tracked: true, errorCode: RELEASED_CODE, errorMessage: outcome.errorMessage.slice(0, 500) },
+        data: {
+          openOrder: false, tracked: true, errorCode: RELEASED_CODE, errorMessage: outcome.errorMessage.slice(0, 500),
+          watchUntil: watchUntilFromNow(), checkedAt: new Date(),
+        },
       });
       if (!count) return false;
       await this.createCall(tx, item.id, open.providerId, null, { key: open.key, notFound: notFoundCount }, outcome, 0, item.attemptCount, 'status');
@@ -480,12 +510,12 @@ export class ProviderEngine {
       orderBy: { claimedAt: 'asc' },
       take: POLL_BATCH,
     });
-    // طلبات حُرِّرت بـ«غير موجود» خلال 72 ساعة: سؤال كل ساعة، فإن ظهرت نُبّه المالك وحُجزت أكوادها
+    // طلبات أُغلقت دون أن يثبت عدم تنفيذها («غير موجود»، إغلاق الموظف، تسليم يدوي مع الإغلاق) وما زالت
+    // تحت المراقبة: سؤال كل ساعة، فإن ظهرت مُنفَّذة نُبّه المالك وحُجزت أكوادها
     const watch = await this.prisma.$queryRaw<Array<{ id: string }>>`
       SELECT c."id" FROM provider_calls c
-      WHERE NOT c."openOrder" AND c."endpoint" = 'fulfil' AND c."errorCode" = ${RELEASED_CODE} AND c."orderItemId" IS NOT NULL
-        AND c."createdAt" > ${new Date(now.getTime() - RELEASED_WATCH_MS)}
-        AND (c."checkedAt" IS NULL OR c."checkedAt" < ${new Date(now.getTime() - RELEASED_RECHECK_MS)})
+      WHERE c."watchUntil" > ${now} AND NOT c."openOrder" AND c."endpoint" = 'fulfil' AND c."orderItemId" IS NOT NULL
+        AND (c."checkedAt" IS NULL OR c."checkedAt" < ${new Date(now.getTime() - WATCH_RECHECK_MS)})
       ORDER BY c."checkedAt" ASC NULLS FIRST
       LIMIT ${POLL_BATCH}`;
     return {
@@ -515,18 +545,22 @@ export class ProviderEngine {
   }
 
   /**
-   * مراقبة طلب حُرِّر بـ«غير موجود» (يستدعيها المسح الدوري كل ساعة لمدة 72 ساعة): يُسأل المورّد نفسه بمرجعه أو
-   * بمفتاحه. إن ظهر مُنفَّذًا تُعامل أكواده كتسليم متأخر (تُسلَّم إن كان البند ما زال ينتظرها، وإلا تُحجز مشفّرة
-   * مع تنبيه عاجل)، وإن ظهر قيد التنفيذ يُنبَّه المالك. يُعيد معرّف البند إن تغيّر شيء.
+   * مراقبة طلب أُغلق دون أن يثبت أن المورّد لم ينفّذه («غير موجود»، إغلاق الموظف، تسليم يدوي مع الإغلاق):
+   * يُسأل المورّد نفسه بالمرجع أو بالمفتاح (سؤال فقط، لا إعادة إرسال أبدًا). إن ظهر مُنفَّذًا تُحجز أكواده
+   * مشفّرة (أو تُسلَّم إن كان البند ما زال ينتظر) ويُنبَّه المالك عاجلًا، وتنتهي مراقبته. إن ظهر قيد التنفيذ
+   * يُنبَّه المالك مرة واحدة لكل مرجع. يعيد البند إن تغيّر حاله.
    */
   async watchReleased(callId: string): Promise<string | null> {
     const row = await this.prisma.providerCall.findUnique({
       where: { id: callId },
-      select: { id: true, providerId: true, orderItemId: true, idempotencyKey: true, requestBody: true, responseBody: true, openOrder: true, errorCode: true },
+      select: {
+        id: true, providerId: true, orderItemId: true, idempotencyKey: true, requestBody: true, responseBody: true, openOrder: true,
+        errorCode: true, watchUntil: true,
+      },
     });
-    if (!row?.orderItemId || row.openOrder || row.errorCode !== RELEASED_CODE) return null;
+    if (!row?.orderItemId || row.openOrder || !row.watchUntil || row.watchUntil.getTime() <= Date.now()) return null;
     await this.prisma.providerCall.update({ where: { id: row.id }, data: { checks: { increment: 1 }, checkedAt: new Date() } });
-    // البند اشتُري من جديد عند المورّد نفسه وطلبه مفتوح: المسوّي يتابعه
+    // البند اشتُري من جديد وطلبه مفتوح: المسوّي يتابعه، والمراقبة تعود في الدورة التالية
     if (await findOpenSupplierOrder(this.prisma, row.orderItemId)) return null;
     const supplier = await this.registry.credentialsFor(row.providerId);
     const sent = (row.requestBody as { idempotencyKey?: unknown } | null)?.idempotencyKey;
@@ -536,29 +570,22 @@ export class ProviderEngine {
     const outcome = realRef ? await this.check(supplier, realRef)
       : key && supplier.adapter.lookupByKey ? await this.lookup(supplier, key) : null;
     if (!outcome) return null;
+    const released = row.errorCode === RELEASED_CODE || row.errorCode === RELEASE_UNPINNED_CODE;
+    const reason = released ? 'after_release' : 'after_staff_close';
     if (outcome.status === 'DELIVERED') {
-      await this.prisma.providerCall.update({ where: { id: row.id }, data: { errorCode: APPEARED_CODE } });
+      await this.prisma.providerCall.update({
+        where: { id: row.id },
+        data: { watchUntil: null, ...(released && { errorCode: APPEARED_CODE }) },
+      });
       await this.recordCall(row.orderItemId, row.providerId, null, { key, watch: true }, outcome, 0, 0, 'status');
-      await this.deliver(row.orderItemId, row.providerId, outcome, undefined, undefined, 'after_release');
+      await this.deliver(row.orderItemId, row.providerId, outcome, undefined, undefined, reason);
       return row.orderItemId;
     }
     const appeared = outcome.status === 'PENDING' && !outcome.providerRef.startsWith(UNCONFIRMED_REF_PREFIX)
       && !(key && outcome.providerRef.endsWith(key));
-    if (appeared) await this.alertDuplicate(row.orderItemId, row.providerId, outcome.providerRef, 'after_release', outcome.raw);
+    // مرة واحدة لكل مرجع: تنبيه حسمه المالك لا يُعاد فتحه كل ساعة
+    if (appeared) await this.alertDuplicate(row.orderItemId, row.providerId, outcome.providerRef, reason, outcome.raw, { once: 'pending' });
     return null;
-  }
-
-  /** آخر طلب لهذا البند حرّره «غير موجود» خلال مدة المراقبة: الشراء التالي عند مورّده فقط. */
-  private async releasedOrder(orderItemId: string): Promise<{ providerId: string } | null> {
-    const row = await this.prisma.providerCall.findFirst({
-      where: {
-        orderItemId, endpoint: 'fulfil', openOrder: false, errorCode: RELEASED_CODE,
-        createdAt: { gt: new Date(Date.now() - RELEASED_WATCH_MS) },
-      },
-      orderBy: { createdAt: 'desc' },
-      select: { providerId: true },
-    });
-    return row ?? null;
   }
 
   // ─────────────── internals ───────────────
@@ -729,6 +756,8 @@ export class ProviderEngine {
             // يُعدّ في صرف اليوم من لحظة النية (الاتجاه الآمن)، ويُلغى إن رفض المورّد صراحة
             success: true,
             openOrder: true,
+            // سطر المحرّك الجديد: إن أُغلق لا تُعيد القاعدة القديمة فتحه
+            tracked: true,
             attemptNo: item.attemptCount,
           },
           select: { id: true },
@@ -1026,9 +1055,19 @@ export class ProviderEngine {
   }
 
   /** تنبيه عاجل للمالك: المورّد نفّذ طلبًا لبند حُسم بطريق آخر. أرقام فقط، لا أكواد أبدًا. */
-  private async alertDuplicate(itemId: string, providerId: string, providerRef: string, reason: string, raw: unknown) {
+  private async alertDuplicate(
+    itemId: string,
+    providerId: string,
+    providerRef: string,
+    reason: string,
+    raw: unknown,
+    /** تنبيه يُرفع مرة واحدة لهذه الحالة: لا يُعاد فتحه بعد أن يحسمه المالك. */
+    opts: { once?: string } = {},
+  ) {
     if (!this.staff) return;
+    const dedupeKey = `supplier.duplicate_purchase:${itemId}:${providerRef}${opts.once ? `:${opts.once}` : ''}`;
     try {
+      if (opts.once && (await this.noticeExists(dedupeKey))) return;
       const [item, provider] = await Promise.all([
         this.prisma.orderItem.findUnique({
           where: { id: itemId },
@@ -1048,7 +1087,7 @@ export class ProviderEngine {
           + (Number.isFinite(unitCost) ? `، وتكلفة المورّد ${unitCost} دولار للقطعة` : '')
           + '. حُفظ ما سلّمه مشفّرًا ولم يُعطَ للزبون. راجع المورّد (إلغاء أو استرداد الرصيد)، أو استعمل الأكواد المحجوزة من صفحة الطلب.',
         link: `/orders/${item.order.id}`,
-        dedupeKey: `supplier.duplicate_purchase:${itemId}:${providerRef}`,
+        dedupeKey,
         entityType: 'Order',
         entityId: item.order.id,
         data: { itemId, providerId, providerRef, reason, quantity: item.quantity, unitPrice: Number(item.unitPrice), ...(Number.isFinite(unitCost) && { unitCost }) },
@@ -1088,13 +1127,24 @@ export class ProviderEngine {
   }
 
   /** تنبيه عاجل بأرقام البند والمورّد (لا أكواد أبدًا). لا يرمي. */
+  /** هل رُفع تنبيه بهذا المفتاح من قبل (محسومًا أو لا)؟ */
+  private async noticeExists(dedupeKey: string): Promise<boolean> {
+    return !!(await this.prisma.staffNotification.findUnique({ where: { dedupeKey }, select: { id: true } }));
+  }
+
   private async urgent(
     itemId: string,
     providerId: string,
-    n: { type: string; dedupeKey: string; title: (orderNumber: string) => string; body: (ctx: { product: string; supplier: string }) => string; data?: Record<string, unknown> },
+    n: {
+      type: string; dedupeKey: string; title: (orderNumber: string) => string; body: (ctx: { product: string; supplier: string }) => string;
+      data?: Record<string, unknown>;
+      /** مرة واحدة لهذا المفتاح: تنبيه حسمه المالك لا يُعاد فتحه في كل دورة. */
+      once?: boolean;
+    },
   ) {
     if (!this.staff) return;
     try {
+      if (n.once && (await this.noticeExists(n.dedupeKey))) return;
       const [item, provider] = await Promise.all([
         this.prisma.orderItem.findUnique({
           where: { id: itemId },
@@ -1120,15 +1170,18 @@ export class ProviderEngine {
   }
 
   /** طلب مفتوح لا يجوز إعادة إرساله (طلب مسترجع أو ملغى، بند حُسم، طلب قديم) والمورّد لا يُسأل بالمفتاح. */
-  private alertNoResend(itemId: string, providerId: string, why: string) {
+  private alertNoResend(itemId: string, providerId: string, why: string, callId: string) {
     const reason: Record<string, string> = {
       too_old: 'مضى على إرساله أكثر من 3 أيام فلا يُعاد إرساله',
+      supplier_inactive: 'المورّد أو ربطه بالمنتج معطّل فلا يُعاد إرساله إليه',
       order_refunded: 'استُرجع مبلغ الطلب',
       order_cancelled: 'أُلغي الطلب',
     };
     return this.urgent(itemId, providerId, {
       type: 'supplier.no_resend',
-      dedupeKey: `supplier.no_resend:${itemId}`,
+      // مرة واحدة لكل طلب مفتوح ولكل سبب
+      dedupeKey: `supplier.no_resend:${itemId}:${callId}:${why}`,
+      once: true,
       title: (o) => `طلب عند المورّد بلا حسم ولا إعادة إرسال — ${o}`,
       body: ({ product, supplier }) => `انقطع الاتصال أثناء شراء ${product} من ${supplier}، و${reason[why] ?? `لا تُعاد المحاولة (${why})`}. `
         + 'لا يُشترى مرة ثانية تلقائيًا: راجع المورّد، فإن لم ينفّذه فاضغط «المورّد أكّد عدم التنفيذ»، وإن نفّذه فاطلب منه الإلغاء أو الاسترداد.',

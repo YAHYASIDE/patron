@@ -163,6 +163,10 @@ describe('Money flows (e2e)', () => {
         success: true, durationMs: 0, attemptNo: 1, openOrder: true, tracked: true,
       },
     });
+    // أُرسل للتو: الإغلاق مرفوض 10 دقائق (ربما ما زال المورّد يجيب)
+    const early = await as(owner).post(`/admin/orders/${order.id}/items/${item.id}/deliver-closing-supplier-order`, { values: ['CODE-E2E'], note: 'مبكر' }).expect(409);
+    expect(early.body.error).toBe('ITEM_TOO_RECENT');
+    await prisma.providerCall.update({ where: { id: call.id }, data: { createdAt: new Date(Date.now() - 20 * 60_000) } });
     const path = `/admin/orders/${order.id}/items/${item.id}`;
 
     await as(customer).post(`${path}/deliver-closing-supplier-order`, { values: ['CODE-E2E'], note: 'نفّذه المورّد' }).expect(403);
@@ -175,7 +179,11 @@ describe('Money flows (e2e)', () => {
 
     await as(owner).post(`${path}/deliver-closing-supplier-order`, { values: ['CODE-E2E'], note: 'نفّذه المورّد وأرسل الكود' }).expect(200);
     expect((await prisma.orderItem.findUniqueOrThrow({ where: { id: item.id } })).status).toBe('DELIVERED');
-    expect((await prisma.providerCall.findUniqueOrThrow({ where: { id: call.id } })).openOrder).toBe(false);
+    const watched = await prisma.providerCall.findUniqueOrThrow({ where: { id: call.id } });
+    expect(watched.openOrder).toBe(false);
+    // تحت المراقبة 72 ساعة، وتنبيه عاجل للمالك
+    expect(watched.watchUntil!.getTime()).toBeGreaterThan(Date.now() + 71 * 3_600_000);
+    expect(await prisma.staffNotification.count({ where: { type: 'supplier.closed_by_manual_delivery', priority: 'URGENT' } })).toBeGreaterThanOrEqual(1);
     const closed = await prisma.providerCall.findFirstOrThrow({ where: { orderItemId: item.id, endpoint: 'status' } });
     expect(closed).toMatchObject({ success: true, errorCode: 'supplier_order_closed_staff_delivered' });
     expect(JSON.stringify(closed)).not.toContain('CODE-E2E');

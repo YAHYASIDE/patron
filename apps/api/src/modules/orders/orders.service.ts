@@ -1,5 +1,5 @@
 import {
-  BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException,
+  BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional,
 } from '@nestjs/common';
 import { OrderStatus, PaymentStatus, Prisma, QuoteStatus } from '@prisma/client';
 
@@ -15,7 +15,11 @@ import { agentForOrder } from '../agents/referrals';
 import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { TRANSFER_UNDER_REVIEW_SQL, transferUnderReview } from '../payments/transfer-review';
 import { STAFF_CLOSED_CODE, UNCONFIRMED_REF_PREFIX } from '../providers/adapters/provider-adapter.interface';
-import { STAFF_DELIVERED_CODE, findOpenSupplierOrder, resolveUnresolvedNotice, supplierOrderOpen } from '../providers/supplier-order';
+import {
+  RELEASE_UNPINNED_CODE, STAFF_DELIVERED_CODE, findOpenSupplierOrder, findReleasedOrder, resolveUnresolvedNotice,
+  supplierOrderOpen, watchUntilFromNow,
+} from '../providers/supplier-order';
+import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 
 /** حالات طلب مدفوع ما زال ينتظر التسليم. */
 const DELIVERABLE: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
@@ -63,6 +67,8 @@ export class OrdersService {
     private outbox: OutboxService,
     private audit: AuditService,
     private reference: ReferenceService,
+    // تنبيه المالك عند كل «تسليم يدوي مع إغلاق طلب المورّد»
+    @Optional() private staff?: StaffNotificationsService,
   ) {}
 
   /**
@@ -325,10 +331,19 @@ export class OrdersService {
     const presented = this.present(order, false);
     // طلب شراء مفتوح عند المورّد لكل بند ينتظر (بلا ردّ المورّد الخام): يمنع التسليم اليدوي والاسترجاع الكامل
     const supplierOrders = new Map<string, unknown>();
+    const supplierPins = new Map<string, unknown>();
     for (const it of order.items) {
-      if (!['PENDING', 'PROCESSING', 'FAILED'].includes(it.status)) continue;
+      if (!['PENDING', 'PROCESSING', 'FAILED', 'REFUNDED', 'CANCELLED'].includes(it.status)) continue;
       const open = await findOpenSupplierOrder(this.prisma, it.id);
-      if (!open) continue;
+      if (!open) {
+        // شراء محصور عند مورّد بعد «غير موجود»: يحرّره الموظف بعد تأكيد المورّد
+        const pinned = ['PENDING', 'FAILED'].includes(it.status) ? await findReleasedOrder(this.prisma, it.id) : null;
+        if (pinned) {
+          const p = await this.prisma.provider.findUnique({ where: { id: pinned.providerId }, select: { name: true, code: true } });
+          supplierPins.set(it.id, { provider: p?.name ?? p?.code ?? null });
+        }
+        continue;
+      }
       const [provider, row] = await Promise.all([
         this.prisma.provider.findUnique({ where: { id: open.providerId }, select: { name: true, code: true } }),
         this.prisma.providerCall.findUnique({ where: { id: open.id }, select: { responseBody: true } }),
@@ -344,8 +359,9 @@ export class OrdersService {
         needsStaff: typeof needsStaff === 'string' ? needsStaff : null,
       });
     }
-    (presented as { items: Array<{ id: string; supplierOrder?: unknown }> }).items.forEach((it) => {
+    (presented as { items: Array<{ id: string; supplierOrder?: unknown; supplierPin?: unknown }> }).items.forEach((it) => {
       it.supplierOrder = supplierOrders.get(it.id) ?? null;
+      it.supplierPin = supplierPins.get(it.id) ?? null;
     });
     // أي تحويل يدوي أُرفق إيصاله: «إيصال مرفوع دون مرجع» يُراجَع من هذه الصفحة أيضًا.
     // كل إيصالات الدفعة تُعرض (لا يُحذف إيصال أبدًا)، الأحدث أولًا وهو الحالي؛ دون بايتات الصورة
@@ -391,6 +407,7 @@ export class OrdersService {
     /** «سلّم يدويًا وأغلق طلب المورّد»: المورّد نفّذ الطلب (أكواد ناقصة أو عالقة) والموظف يسلّم بملاحظة مدقّقة. */
     closing?: { note: string },
   ) {
+    let closedSupplierOrder: { providerId: string; ref: string | null; orderNumber: string; product: string; quantity: number } | null = null;
     await this.prisma.$transaction(async (tx) => {
       // قفل الطلب: استرجاع كامل متزامن إمّا يسبق (فيُرفض التسليم) وإمّا ينتظر
       await acquireLocks(tx, [{ rank: LockRank.ORDER, id: orderId }]);
@@ -408,9 +425,12 @@ export class OrdersService {
       const open = ['PENDING', 'PROCESSING', 'FAILED'].includes(item.status) ? await findOpenSupplierOrder(tx, orderItemId) : null;
       if (open && !closing) throw supplierOrderOpen();
       if (open && closing) {
-        // يُغلق الطلب المفتوح (لا يجدّد المفتاح: نفّذه المورّد) ويُسجَّل الحسم والسبب، ثم يُسلَّم كالعادة
+        // كالإغلاق «المورّد أكّد عدم التنفيذ»: لا قبل 10 دقائق من النية، فربما ما زال المورّد يجيب
+        if (open.createdAt.getTime() > Date.now() - CLOSE_SUPPLIER_MIN_MINUTES * 60_000) throw tooRecent();
+        // يُغلق الطلب المفتوح (لا يجدّد المفتاح: نفّذه المورّد) ويُسجَّل الحسم والسبب، ثم يُسلَّم كالعادة.
+        // يبقى تحت المراقبة 72 ساعة: إن سلّم المورّد بعدُ تُحجز أكواده ويُنبَّه المالك (لا دفع مزدوج صامت)
         await tx.providerCall.updateMany({ where: { orderItemId, openOrder: true }, data: { openOrder: false } });
-        await tx.providerCall.updateMany({ where: { id: open.id }, data: { tracked: true } });
+        await tx.providerCall.updateMany({ where: { id: open.id }, data: { tracked: true, watchUntil: watchUntilFromNow() } });
         await tx.providerCall.create({
           data: {
             providerId: open.providerId,
@@ -434,6 +454,9 @@ export class OrdersService {
           after: { orderId, providerId: open.providerId, note: closing.note },
         });
         await resolveUnresolvedNotice(tx, orderItemId);
+        closedSupplierOrder = {
+          providerId: open.providerId, ref: open.ref, orderNumber: order.orderNumber, product: item.productNameAr, quantity: item.quantity,
+        };
       }
 
       // PAID/FAILED → PROCESSING first: the machine has no direct PAID → COMPLETED.
@@ -466,8 +489,41 @@ export class OrdersService {
       });
     });
 
+    if (closedSupplierOrder) await this.noticeDeliveredClosing(orderId, orderItemId, actorId, closing!.note, closedSupplierOrder);
     await this.syncStatus(orderId);
     return this.findOneAdmin(orderId);
+  }
+
+  /** كل استعمال لـ«سلّم يدويًا وأغلق طلب المورّد» يُبلَّغ به المالك (عاجل): قد يعني دفعًا مزدوجًا إن أخطأ الموظف. */
+  private async noticeDeliveredClosing(
+    orderId: string,
+    orderItemId: string,
+    actorId: string,
+    note: string,
+    c: { providerId: string; ref: string | null; orderNumber: string; product: string; quantity: number },
+  ) {
+    if (!this.staff) return;
+    try {
+      const [provider, actor] = await Promise.all([
+        this.prisma.provider.findUnique({ where: { id: c.providerId }, select: { name: true, code: true } }),
+        this.prisma.user.findUnique({ where: { id: actorId }, select: { fullName: true } }),
+      ]);
+      await this.staff.notify({
+        type: 'supplier.closed_by_manual_delivery',
+        priority: 'URGENT',
+        title: `تسليم يدوي مع إغلاق طلب المورّد — ${c.orderNumber}`,
+        body: `سلّم ${actor?.fullName ?? 'موظف'} «${c.product}» (×${c.quantity}) يدويًا وأغلق طلب الشراء المفتوح عند `
+          + `${provider?.name ?? provider?.code ?? 'المورّد'}${c.ref ? ` (${c.ref})` : ''}. السبب: ${note}. `
+          + 'تأكد أن المورّد نفّذ الطلب فعلًا؛ يراقبه المتجر 72 ساعة، وإن سلّم المورّد بعدُ تُحجز أكواده وتُنبَّه.',
+        link: `/orders/${orderId}`,
+        dedupeKey: `supplier.closed_by_manual_delivery:${orderItemId}`,
+        entityType: 'Order',
+        entityId: orderId,
+        data: { itemId: orderItemId, providerId: c.providerId, ref: c.ref, actorId },
+      });
+    } catch (err) {
+      this.logger.warn(`manual-delivery close notice for item ${orderItemId} not raised: ${(err as Error).message}`);
+    }
   }
 
   /**
@@ -488,20 +544,46 @@ export class OrdersService {
       // الإرسال) لا شيء يُغلق عنده. بند «فاشل» أو «معلّق» بقي له طلب مفتوح يُغلق كذلك (لا يتغيّر حاله)
       const open = await findOpenSupplierOrder(tx, orderItemId);
       const waiting = item.status === 'PROCESSING';
-      if (!waiting && !(open && ['PENDING', 'FAILED'].includes(item.status))) {
+      // بند فاشل أو معلّق أو مسترجَع أو ملغى بقي له طلب مفتوح: يُغلق الطلب فقط (لا يتغيّر حال البند)
+      const closeOnly = !waiting && !!open && ['PENDING', 'FAILED', 'REFUNDED', 'CANCELLED'].includes(item.status);
+      // بند فاشل حصره «غير موجود» عند مورّده: الموظف يحرّر الحصر بعد تأكيد المورّد (تبقى المراقبة)
+      const released = !waiting && !open && ['PENDING', 'FAILED'].includes(item.status) ? await findReleasedOrder(tx, orderItemId) : null;
+      if (released) {
+        await tx.providerCall.updateMany({ where: { id: released.id }, data: { errorCode: RELEASE_UNPINNED_CODE } });
+        await tx.providerCall.create({
+          data: {
+            providerId: released.providerId,
+            orderItemId,
+            endpoint: 'status',
+            httpMethod: 'NONE',
+            requestBody: { closedBy: actorId, note: reason, unpinned: released.id } as Prisma.InputJsonValue,
+            // لا رفض للمفتاح: لو اشتُري من المورّد نفسه بعدُ فبالمفتاح نفسه
+            success: true,
+            errorCode: 'supplier_pin_cleared_by_staff',
+            errorMessage: 'حرّر الموظف حصر الشراء عند المورّد بعد «غير موجود»',
+            attemptNo: item.attemptCount,
+            durationMs: 0,
+          },
+        });
+        await this.audit.record(tx, {
+          actorId,
+          action: 'orders.clear_supplier_pin',
+          entityType: 'OrderItem',
+          entityId: orderItemId,
+          before: { status: item.status, pinnedProviderId: released.providerId },
+          after: { orderId, note: reason },
+        });
+        return;
+      }
+      if (!waiting && !closeOnly) {
         throw new BadRequestException({
           message: 'هذا البند ليس عند المورّد الآن، فلا شراء معلّقًا لإغلاقه',
           error: 'ITEM_NOT_IN_FLIGHT',
         });
       }
-      // آخر تغيير للبند «قيد المعالجة» تقريبٌ لوقت إرساله إلى المورّد؛ لبند فاشل أو معلّق: وقت الطلب المفتوح
+      // آخر تغيير للبند «قيد المعالجة» تقريبٌ لوقت إرساله إلى المورّد؛ لغيره: وقت الطلب المفتوح
       const sentAt = waiting ? item.updatedAt.getTime() : open!.createdAt.getTime();
-      if (sentAt > Date.now() - CLOSE_SUPPLIER_MIN_MINUTES * 60_000) {
-        throw new ConflictException({
-          message: `أُرسل هذا البند إلى المورّد منذ أقل من ${CLOSE_SUPPLIER_MIN_MINUTES} دقائق وربما ما زال يجيب؛ انتظر قليلًا ثم أعد المحاولة`,
-          error: 'ITEM_TOO_RECENT',
-        });
-      }
+      if (sentAt > Date.now() - CLOSE_SUPPLIER_MIN_MINUTES * 60_000) throw tooRecent();
 
       const last = await tx.providerCall.findFirst({
         where: { orderItemId },
@@ -509,9 +591,10 @@ export class OrdersService {
         select: { providerId: true },
       });
       const providerId = open?.providerId ?? last?.providerId ?? item.fulfilledByProviderId;
-      // الطلب المفتوح يُغلق: بعده يجوز التسليم اليدوي أو الاسترجاع أو الشراء من جديد
+      // الطلب المفتوح يُغلق: بعده يجوز التسليم اليدوي أو الاسترجاع أو الشراء من جديد. يبقى تحت المراقبة
+      // 72 ساعة: إن ظهر مُنفَّذًا رغم تأكيد المورّد تُحجز أكواده ويُنبَّه المالك
       await tx.providerCall.updateMany({ where: { orderItemId, openOrder: true }, data: { openOrder: false } });
-      if (open) await tx.providerCall.updateMany({ where: { id: open.id }, data: { tracked: true } });
+      if (open) await tx.providerCall.updateMany({ where: { id: open.id }, data: { tracked: true, watchUntil: watchUntilFromNow() } });
       if (providerId) {
         await tx.providerCall.create({
           data: {
@@ -1052,6 +1135,14 @@ export class OrdersService {
 const STAFF_ONLY_ORDER_FIELDS = ['adminNote', 'idempotencyKey', 'ipAddress', 'userAgent', 'fxRateId', 'quoteId', 'version', 'agentId'] as const;
 /** Order line columns only staff may read: what it cost us and how it was routed. */
 const STAFF_ONLY_ITEM_FIELDS = ['unitCost', 'plannedProviderId', 'fulfilledByProviderId', 'attemptCount', 'lastError', 'version', 'claimedAt'] as const;
+
+/** 409: أُرسل إلى المورّد للتو وربما ما زال يجيب، فلا يُغلق طلبه بعد. */
+function tooRecent() {
+  return new ConflictException({
+    message: `أُرسل هذا البند إلى المورّد منذ أقل من ${CLOSE_SUPPLIER_MIN_MINUTES} دقائق وربما ما زال يجيب؛ انتظر قليلًا ثم أعد المحاولة`,
+    error: 'ITEM_TOO_RECENT',
+  });
+}
 
 function omit<T extends object>(row: T, keys: readonly string[]): T {
   const out = { ...row } as Record<string, unknown>;

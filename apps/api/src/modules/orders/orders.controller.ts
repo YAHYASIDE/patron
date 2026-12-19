@@ -134,7 +134,7 @@ export class OrdersAdminController {
    * «سلّم يدويًا وأغلق طلب المورّد»: المورّد نفّذ الطلب لكن أكواده ناقصة أو عالقة، فيسلّم الموظف بنفسه ويُغلق
    * الطلب المفتوح بسبب مكتوب مدقَّق. بلا طلب مفتوح يعمل كالتسليم اليدوي العادي. التسليم اليدوي العادي يبقى 409.
    */
-  @RequirePermissions('orders.fulfil_manual') @HttpCode(200) @Post(':id/items/:itemId/deliver-closing-supplier-order')
+  @RequirePermissions('orders.retry', 'orders.fulfil_manual') @HttpCode(200) @Post(':id/items/:itemId/deliver-closing-supplier-order')
   deliverClosingSupplierOrder(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('itemId', ParseUUIDPipe) itemId: string,

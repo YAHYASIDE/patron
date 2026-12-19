@@ -52,12 +52,15 @@ describe('LegacyCodeRedactionService', () => {
     });
 
     it('keeps every code not already delivered as an encrypted held result, then strips the plain text', async () => {
-      expect(await service.batch()).toEqual({ rows: 1, held: 1 });
+      expect(await service.batch()).toEqual({ rows: 1, held: 1, skipped: 0 });
 
       const held = tx.supplierHeldResult.createMany.mock.calls[0][0];
       expect(held).toEqual({
         skipDuplicates: true,
-        data: [expect.objectContaining({ orderItemId: 'i1', providerId: 'fox', providerRef: 'f-1', reason: 'legacy_log', resultType: 'serial', valueEnc: 'enc(LOST-SERIAL)' })],
+        // مرجع فريد لسطر السجل، والموضع موضع الرمز في السطر
+        data: [expect.objectContaining({
+          orderItemId: 'i1', providerId: 'fox', providerRef: 'legacy:c1', reason: 'legacy_log', resultType: 'serial', valueEnc: 'enc(LOST-SERIAL)', position: 1,
+        })],
       });
       // النسخ قبل الحذف، في المعاملة نفسها
       expect(tx.supplierHeldResult.createMany.mock.invocationCallOrder[0]).toBeLessThan(tx.$executeRaw.mock.invocationCallOrder[0]);
@@ -66,9 +69,26 @@ describe('LegacyCodeRedactionService', () => {
 
     it('only strips when every code was already delivered', async () => {
       tx.providerCall.findUniqueOrThrow.mockResolvedValue({ id: 'c1', orderItemId: 'i1', providerId: 'fox', responseBody: { pin: 'DELIVERED-PIN' } });
-      expect(await service.batch()).toEqual({ rows: 1, held: 0 });
+      expect(await service.batch()).toEqual({ rows: 1, held: 0, skipped: 0 });
       expect(tx.supplierHeldResult.createMany).not.toHaveBeenCalled();
       expect(tx.$executeRaw).toHaveBeenCalled();
+    });
+
+    it('never strips a row when not every missing code could be kept, and does not pick it again', async () => {
+      tx.supplierHeldResult.createMany.mockResolvedValue({ count: 0 });
+      expect(await service.batch()).toEqual({ rows: 0, held: 0, skipped: 1 });
+      expect(tx.$executeRaw).not.toHaveBeenCalled();
+      await service.batch();
+      expect(prisma.$queryRaw.mock.calls[1].slice(1)).toContainEqual(['c1']);
+    });
+
+    it('tells the owner once how many legacy codes were kept, never the codes', async () => {
+      const staff = { notify: jest.fn().mockResolvedValue(null) };
+      service = new LegacyCodeRedactionService(prisma, crypto as any, staff as any);
+      await service.runOnce();
+      expect(staff.notify).toHaveBeenCalledTimes(1);
+      expect(staff.notify.mock.calls[0][0]).toMatchObject({ type: 'supplier.legacy_codes_held', dedupeKey: REDACT_KEY, data: { held: 1 } });
+      expect(JSON.stringify(staff.notify.mock.calls)).not.toContain('LOST-SERIAL');
     });
 
     it('runs once: stops when the marker exists, records it when done', async () => {
@@ -76,7 +96,7 @@ describe('LegacyCodeRedactionService', () => {
       expect(await service.runOnce()).toBeNull();
       expect(prisma.$queryRaw).not.toHaveBeenCalled();
 
-      expect(await service.runOnce()).toEqual({ rows: 1, held: 1 });
+      expect(await service.runOnce()).toEqual({ rows: 1, held: 1, skipped: 0 });
       expect(prisma.systemSetting.upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { key: REDACT_KEY } }));
     });
 

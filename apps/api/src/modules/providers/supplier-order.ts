@@ -17,6 +17,27 @@ export const OPEN_ORDER_INDEX = 'provider_calls_one_open_per_item';
 /** حسم الموظف «نفّذه المورّد وسلّمتُه يدويًا»: سطر status بهذا الرمز، لا يجدّد مفتاح المورّد. */
 export const STAFF_DELIVERED_CODE = 'supplier_order_closed_staff_delivered';
 
+/** «غير موجود» حرّر الطلب: الشراء التالي عند المورّد نفسه فقط ما دام تحت المراقبة. */
+export const RELEASED_CODE = 'order_not_found';
+/** حرّر الموظف الحصر بعد «غير موجود» (يبقى الطلب تحت المراقبة، ويبقى خارج صرف اليوم). */
+export const RELEASE_UNPINNED_CODE = 'order_not_found_unpinned';
+/** مدة مراقبة طلب أُغلق دون أن يثبت أن المورّد لم ينفّذه. */
+export const CLOSED_WATCH_MS = 72 * 3_600_000;
+
+/** نهاية مراقبة طلب يُغلق الآن. */
+export const watchUntilFromNow = () => new Date(Date.now() + CLOSED_WATCH_MS);
+
+/**
+ * آخر طلب لهذا البند حرّره «غير موجود» وما زال تحت المراقبة: الشراء التالي عند مورّده فقط (بالمفتاح نفسه).
+ */
+export async function findReleasedOrder(db: Db, orderItemId: string): Promise<{ id: string; providerId: string } | null> {
+  return db.providerCall.findFirst({
+    where: { orderItemId, endpoint: 'fulfil', openOrder: false, errorCode: RELEASED_CODE, watchUntil: { gt: new Date() } },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true, providerId: true },
+  });
+}
+
 export interface OpenSupplierOrder {
   /** سطر provider_calls الذي يمثّل الطلب المفتوح. */
   id: string;
