@@ -21,6 +21,8 @@ const RL = 'https://topups.reloadly.com';
  * لا يبيعه أي مورّد بأقل مما سيدفعه الزبون (مع إشعار للمالك)، ولا يُرفض حين لا يجيب المورّد. وعند
  * التسليم يُشترى من الأرخص الآن وتُحفظ المقارنة مع الشراء. المورّدون موقوفون عند حدود HTTP (nock).
  */
+const FUNDED = () => ({ balance: 1000, balanceCurrency: 'USD', balanceAt: new Date() });
+
 describe('Supplier price comparison before accepting and at purchase (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
@@ -63,10 +65,11 @@ describe('Supplier price comparison before accepting and at purchase (e2e)', () 
     const provider = (code: string, baseUrl: string, extraConfig: object) =>
       prisma.provider.upsert({
         where: { code },
-        update: { baseUrl, apiKeyEnc: crypto.encrypt(`${code}-key`), apiSecretEnc: crypto.encrypt(`${code}-secret`), extraConfig, isActive: true, isHealthy: true },
+        // رصيد مقروء يكفي (شرط البيع دائمًا: supplier-balance.ts)؛ هذه الاختبارات عن مقارنة الأسعار
+        update: { baseUrl, apiKeyEnc: crypto.encrypt(`${code}-key`), apiSecretEnc: crypto.encrypt(`${code}-secret`), extraConfig, isActive: true, isHealthy: true, ...FUNDED() },
         create: {
           code, name: code, baseUrl, apiKeyEnc: crypto.encrypt(`${code}-key`), apiSecretEnc: crypto.encrypt(`${code}-secret`),
-          extraConfig, isActive: true, isHealthy: true, timeoutMs: 3000,
+          extraConfig, isActive: true, isHealthy: true, timeoutMs: 3000, ...FUNDED(),
         },
       });
     gamesdropId = (await provider('gamesdrop', GD, { countryCode: 'MR' })).id;
@@ -153,5 +156,15 @@ describe('Supplier price comparison before accepting and at purchase (e2e)', () 
         { providerId: reloadlyId, code: 'reloadly', cost: 7, verdict: 'fits' },
       ],
     });
+  });
+
+  it('refuses before payment, without asking prices, when no supplier has the balance (owner, 19 Dec 2026)', async () => {
+    const find = findOne({ price: 1 });
+    await prisma.provider.updateMany({ where: { id: { in: [gamesdropId, reloadlyId] } }, data: { balance: 0, balanceCurrency: 'USD', balanceAt: new Date() } });
+    const res = await quote().expect(400);
+    expect(res.body).toMatchObject({ error: 'PRODUCT_UNAVAILABLE', reason: 'supplier_balance', productId, message: 'هذا المنتج غير متوفر حاليًا' });
+    expect(find.isDone()).toBe(false);
+    const listed = await http().get(`/catalog/products/${productId}`).expect(200);
+    expect(listed.body.inStock).toBe(false);
   });
 });

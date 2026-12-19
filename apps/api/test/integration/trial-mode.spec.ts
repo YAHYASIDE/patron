@@ -8,6 +8,7 @@ import { QuotesService } from '../../src/modules/orders/quotes.service';
 import { BulkCatalogService } from '../../src/modules/providers/bulk-catalog.service';
 import { TrialCatalogService } from '../../src/modules/providers/trial-catalog.service';
 import { ReloadlyAdapter } from '../../src/modules/providers/adapters/reloadly.adapter';
+import { SupplyFeasibilityService } from '../../src/modules/providers/supply-feasibility.service';
 import type { CensusOffer } from '../../src/modules/providers/catalog-census';
 
 /**
@@ -42,7 +43,10 @@ describe('Trial mode: show every supplier product', () => {
     const cards = (await prisma.category.create({ data: { slug: 'intl-cards', nameAr: 'بطاقات الدول الأخرى', nameEn: 'Cards' } })).id;
     customerId = (await prisma.user.create({ data: { phone: '+22222000001', fullName: 'زبون', phoneVerifiedAt: new Date() } })).id;
     ownerId = (await prisma.user.create({ data: { email: 'owner@shop.test', fullName: 'المالك' } })).id;
-    const reloadly = await prisma.provider.create({ data: { code: 'reloadly', name: 'Reloadly', baseUrl: 'https://r.test', apiKeyEnc: 'x' } });
+    // رصيد Reloadly مقروء ويكفي: هذه الاختبارات عن وضع التجربة، وشرط الرصيد (supplier-balance.ts) له اختباره أدناه
+    const reloadly = await prisma.provider.create({
+      data: { code: 'reloadly', name: 'Reloadly', baseUrl: 'https://r.test', apiKeyEnc: 'x', balance: 100, balanceCurrency: 'USD', balanceAt: new Date() },
+    });
     const gamesdrop = await prisma.provider.create({ data: { code: 'gamesdrop', name: 'GamesDrop', baseUrl: 'https://g.test', apiKeyEnc: 'x' } });
 
     const make = async (sku: string, categoryId: string, over: Record<string, unknown>, link?: { providerId: string; isActive: boolean }) => {
@@ -141,6 +145,43 @@ describe('Trial mode: show every supplier product', () => {
     await expect(quote('AIR-COST')).rejects.toMatchObject({ response: expect.objectContaining({ error: 'PRODUCT_UNAVAILABLE' }) });
     // المنتج الظاهر العادي لا تمسّه هذه القاعدة
     expect((await quote('AIR-OK')).items[0].productId).toBe(ids['AIR-OK']);
+  });
+
+  it('the supplier balance rule applies always, trial mode included (owner, 19 Dec 2026)', async () => {
+    const gd = await prisma.provider.findUniqueOrThrow({ where: { code: 'gamesdrop' } });
+    // منتج GamesDrop عادي ورصيد GamesDrop لم يُقرأ بعد: السلوك السابق (يُباع)
+    const gdOk = await prisma.product.create({
+      data: { sku: 'GD-OK', type: 'GIFT_CARD', delivery: 'AUTO_PROVIDER', nameAr: 'GD-OK', nameEn: 'GD-OK', costPrice: 4, sellPrice: 5, currency: 'USD', categoryId: (await prisma.category.findUniqueOrThrow({ where: { slug: 'intl-cards' } })).id, isActive: true },
+    });
+    await prisma.productProvider.create({ data: { productId: gdOk.id, providerId: gd.id, providerSku: 's-GD-OK', providerCost: 4.1, isActive: true } });
+    const registry = {
+      candidatesFor: (productId: string) => prisma.productProvider.findMany({
+        where: { productId, isActive: true, provider: { isActive: true, isHealthy: true } }, include: { provider: true },
+      }),
+    };
+    const supply = new SupplyFeasibilityService(registry as never, { quoteMany: jest.fn().mockResolvedValue([]) } as never, { notify: jest.fn() } as never);
+    const pricing = new PricingService(prisma, { get: () => undefined } as any);
+    const crypto = new CryptoService({ getOrThrow: () => 'a'.repeat(64) } as any);
+    const checked = new QuotesService(prisma, pricing, crypto, new ReferenceService(prisma), supply, trial);
+    await trial.set(true, ownerId);
+
+    // رصيد Reloadly صفر: كل منتجاته «غير متوفّر» حتى في وضع التجربة، وعرض السعر يرفض قبل الدفع
+    await prisma.provider.update({ where: { code: 'reloadly' }, data: { balance: 0 } });
+    expect(await listed()).toMatchObject({ 'AIR-OK': false, 'AIR-LOW': false, 'AIR-COST': false, 'GD-OK': true, 'GD-DRAFT': true });
+    const refused = await checked.create(customerId, { currency: 'USD', items: [{ productId: ids['AIR-OK'], quantity: 1 }] } as any).catch((e) => e);
+    expect(refused.getResponse()).toMatchObject({ error: 'PRODUCT_UNAVAILABLE', reason: 'supplier_balance', productId: ids['AIR-OK'] });
+
+    // رصيد لم يُقرأ منذ أكثر من 30 دقيقة عند مورّد يعلن رصيده = مجهول = غير كافٍ
+    await prisma.provider.update({ where: { code: 'reloadly' }, data: { balance: 100, balanceAt: new Date(Date.now() - 31 * 60_000) } });
+    expect((await listed())['AIR-OK']).toBe(false);
+
+    // يُقرأ ويكفي: يعود وحده
+    await prisma.provider.update({ where: { code: 'reloadly' }, data: { balanceAt: new Date() } });
+    expect(await listed()).toMatchObject({ 'AIR-OK': true, 'AIR-LOW': true, 'AIR-COST': true });
+
+    // رصيد GamesDrop المعروف الذي لا يكفي يمنع أيضًا
+    await prisma.provider.update({ where: { code: 'gamesdrop' }, data: { balance: 1, balanceCurrency: 'USD', balanceAt: new Date() } });
+    expect((await listed())['GD-OK']).toBe(false);
   });
 
   it('owner-hidden products stay hidden in trial mode, including one the owner hides during the trial', async () => {
