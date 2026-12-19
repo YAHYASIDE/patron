@@ -1,6 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { DeliveryMode, Prisma } from '@prisma/client';
-import { keepInternalMetadata, ownerMetadata, ProductsService } from '../../src/modules/catalog/products.service';
+import { keepInternalMetadata, ownerMetadata, ProductsService, STORE_FIELDS } from '../../src/modules/catalog/products.service';
 
 const D = (v: any) => new Prisma.Decimal(v);
 
@@ -57,6 +57,80 @@ describe('ProductsService', () => {
       priceProduct: jest.fn().mockResolvedValue({ amount: D('10'), currency: 'USD', isOverride: false }),
     };
     service = new ProductsService(prisma, pricing);
+  });
+
+  describe('findStorePage (view=store)', () => {
+    const internal = () =>
+      product({
+        selfDelivery: true, lowStockAlert: 20, stockQty: 250, maxPerOrder: 10, isFeatured: true, sortOrder: 3,
+        updatedAt: new Date(), createdAt: new Date('2026-12-01'), etaMinutes: 10, imageUrl: '/art/x.svg',
+        metadata: { guide: { after: [] }, cardBrand: { key: 'b' }, gamesdropImport: { productId: 'p' }, priceLocked: { at: 'x' }, autoFrozen: { cost: 1 } },
+        category: { id: 'c1', slug: 'games', nameAr: 'ألعاب', nameEn: 'Games' },
+        game: { id: 'g1', slug: 'pubg', nameAr: 'ببجي', nameEn: 'PUBG', inputSchema: [] },
+      });
+
+    it('returns only the fields the store reads, after the public filter', async () => {
+      prisma.product.findMany.mockResolvedValue([internal()]);
+      const res = await service.findStorePage(query({ limit: 1000, currency: 'MRU' }));
+      const row = res.data[0] as Record<string, unknown>;
+      for (const k of Object.keys(row)) expect(STORE_FIELDS).toContain(k);
+      for (const k of ['costPrice', 'selfDelivery', 'lowStockAlert', 'prices', 'priceIsOverride', 'updatedAt', 'sortOrder', 'deletedAt']) {
+        expect(row).not.toHaveProperty(k);
+      }
+      // metadata: الدليل والعلامة فقط، لا علامات الأنظمة ولا معرّفات المورّد
+      expect(row.metadata).toEqual({ guide: { after: [] }, cardBrand: { key: 'b' } });
+      // المخزون مقصوص عند حد الطلب كالعرض الكامل
+      expect(row.stockQty).toBe(10);
+      expect(row).toMatchObject({ sku: 'SKU1', sellPrice: D('10'), currency: 'USD', isFeatured: true, etaMinutes: 10 });
+      expect(row.game).toEqual({ id: 'g1', slug: 'pubg', nameAr: 'ببجي', nameEn: 'PUBG', inputSchema: [] });
+      // الاستعلام يختار أعمدة بعينها (select) بالترتيب والصفحة المطلوبين
+      const args = prisma.product.findMany.mock.calls[0][0];
+      expect(args.include).toBeUndefined();
+      expect(args.select.costPrice).toBe(true);
+      expect(args.select.lowStockAlert).toBeUndefined();
+      expect(args.select.prices).toEqual({ where: { currencyCode: 'MRU', isActive: true } });
+      expect(args.take).toBe(1000);
+      expect(res.meta).toEqual({ page: 1, limit: 1000, total: 1, pages: 1 });
+    });
+
+    it('prices with the same pricing call as the full view (no money logic of its own)', async () => {
+      prisma.product.findMany.mockResolvedValue([internal()]);
+      await service.findStorePage(query({ currency: 'MRU' }));
+      expect(pricing.pricingContext).toHaveBeenCalledWith('MRU');
+      expect(pricing.priceLoadedProduct).toHaveBeenCalledWith(expect.objectContaining({ id: 'p1' }), 'MRU', expect.anything());
+    });
+
+    it('computes a page once for every visitor, separately per currency', async () => {
+      pricing.priceLoadedProduct.mockImplementation((_p: unknown, currency: string) =>
+        Promise.resolve({ amount: D(currency === 'MRU' ? '400' : '10'), currency, isOverride: false }));
+      const q = (currency: string) => query({ limit: 1000, currency, excludeCategory: 'pc-keys' });
+      const pages = await Promise.all([service.findStorePage(q('MRU')), service.findStorePage(q('MRU')), service.findStorePage(q('MRU'))]);
+      await service.findStorePage(q('MRU'));
+      expect(prisma.product.findMany).toHaveBeenCalledTimes(1);
+      expect(pages.map((p) => (p.data[0] as any).currency)).toEqual(['MRU', 'MRU', 'MRU']);
+      // USD تُحسب وحدها، ولا تُعطى صفحة MRU المخزّنة لطلب USD ولا العكس
+      const usd = await service.findStorePage(q('USD'));
+      expect(prisma.product.findMany).toHaveBeenCalledTimes(2);
+      expect(usd.data[0]).toMatchObject({ currency: 'USD', sellPrice: D('10') });
+      const mru = await service.findStorePage(q('MRU'));
+      expect(prisma.product.findMany).toHaveBeenCalledTimes(2);
+      expect(mru.data[0]).toMatchObject({ currency: 'MRU', sellPrice: D('400') });
+      // كل صفحة مفتاح مستقل
+      await service.findStorePage({ ...q('MRU'), page: 2, skip: 1000 });
+      expect(prisma.product.findMany).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not keep a failed page (pool timeout): the next visitor recomputes it', async () => {
+      prisma.$transaction.mockRejectedValueOnce(new Error('P2024'));
+      await expect(service.findStorePage(query({ currency: 'MRU' }))).rejects.toThrow('P2024');
+      await service.findStorePage(query({ currency: 'MRU' }));
+      expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects an unsupported currency like the full view', async () => {
+      pricing.assertSupported.mockRejectedValueOnce(new BadRequestException('Currency XYZ is not supported'));
+      await expect(service.findStorePage(query({ currency: 'XYZ' }))).rejects.toThrow(BadRequestException);
+    });
   });
 
   describe('findAllPublic', () => {

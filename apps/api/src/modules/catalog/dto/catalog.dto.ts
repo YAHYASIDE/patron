@@ -1,7 +1,7 @@
 import { PartialType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsEnum, IsInt, IsNumber, IsObject, IsOptional,
+  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsEnum, IsIn, IsInt, IsNumber, IsObject, IsOptional,
   IsPositive, IsString, IsUUID, Length, Matches, Max, MaxLength, Min, ValidateNested, ValidationOptions, registerDecorator,
 } from 'class-validator';
 import { DeliveryMode, ProductType } from '@prisma/client';
@@ -143,6 +143,25 @@ export class QueryCatalogDto extends PaginationDto {
 
   /** Currency the customer is shopping in; defaults to the base currency. */
   @IsOptional() @IsString() @Length(3, 3) currency?: string;
+}
+
+/** أكبر صفحة يقبلها عرض المتجر المختصر (view=store). */
+export const STORE_PAGE_MAX = 1000;
+/** أكبر صفحة للعرض الكامل، كما كانت قبل عرض المتجر (PaginationDto). */
+export const FULL_PAGE_MAX = 100;
+
+/**
+ * قائمة المنتجات العامة (GET /catalog/products). `view=store`: الحقول التي يقرؤها المتجر فقط، بصفحة حتى
+ * STORE_PAGE_MAX ومخزّنة قليلًا في الخادم، فيحمّل المتجر كتالوجه بطلبات قليلة. دون view يبقى العرض الكامل
+ * بحد 100 كما كان (المتحكم يرفض أكثر منه)، فلا يتغيّر شيء على لوحة الإدارة وتطبيق الهاتف والمتاجر القديمة.
+ * خادم أقدم لا يعرف view يرفض الطلب بـ 400، والمتجر يعود عندها إلى الطريقة القديمة.
+ */
+export class PublicProductsQueryDto extends QueryCatalogDto {
+  // إعادة تعريف القيد تحل محل قيد PaginationDto (class-validator يُسقط القيود الموروثة للحقل نفسه)
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(STORE_PAGE_MAX)
+  limit = 20;
+
+  @IsOptional() @IsIn(['store']) view?: 'store';
 }
 
 export class AddCodesDto {

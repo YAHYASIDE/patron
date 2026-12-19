@@ -208,6 +208,22 @@ describe('Money flows (e2e)', () => {
     expect(mine.headers['cache-control'] ?? '').not.toContain('public');
   });
 
+  it('serves the store view in large pages with the store fields only, and keeps the full view at 100', async () => {
+    const store = await http().get('/catalog/products?view=store&limit=1000&currency=MRU&excludeCategory=pc-keys,intl-cards').expect(200);
+    expect(store.headers['cache-control']).toBe('public, max-age=60, stale-while-revalidate=300');
+    expect(store.body.meta).toMatchObject({ page: 1, limit: 1000 });
+    expect(store.body.data.length).toBeGreaterThan(0);
+    for (const row of store.body.data) {
+      for (const k of ['costPrice', 'selfDelivery', 'lowStockAlert', 'prices', 'providers', 'priceIsOverride', 'updatedAt']) {
+        expect(row).not.toHaveProperty(k);
+      }
+      expect(row.currency).toBe('MRU');
+    }
+    await http().get('/catalog/products?view=store&limit=1001').expect(400);
+    await http().get('/catalog/products?limit=101').expect(400);
+    await http().get('/catalog/products?view=full').expect(400);
+  });
+
   it('tops up a wallet by transfer: the owner approves once, a second approval is 409, customers cannot reach staff routes', async () => {
     const options = await as(customer).get('/wallet/topups/options').expect(200);
     expect(options.body).toMatchObject({ enabled: true, region: 'MR' });

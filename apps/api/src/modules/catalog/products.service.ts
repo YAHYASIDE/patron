@@ -5,12 +5,13 @@ import { currencyStepsOf, usdRatesOf } from '../providers/price-context';
 import { funded, type BalanceSnapshot } from '../providers/supplier-balance';
 import { COST_SLACK } from '../../bootstrap/supplier-pack';
 import { PrismaService } from '../../common/prisma/prisma.service';
-import { paginate } from '../../common/dto/pagination.dto';
+import { paginate, type Paginated } from '../../common/dto/pagination.dto';
 import { PricingService } from './pricing.service';
 import { CreateProductDto, QueryCatalogDto, UpdateProductDto } from './dto/catalog.dto';
 import { toAuditJson } from '../../common/audit/audit.service';
 import { isUUID } from 'class-validator';
-import { availabilityMap } from './availability';
+import { availabilityMap, type AvailabilityProduct } from './availability';
+import { StoreCache, storeCacheKey } from './store-cache';
 import { forAvailability, OWNER_HIDDEN, visibleSql, visibleWhere } from './trial-mode';
 import { TrialModeService } from './trial-mode.service';
 
@@ -57,6 +58,69 @@ export function publicMetadata(metadata: unknown): Record<string, unknown> | nul
   const out: Record<string, unknown> = {};
   for (const k of PUBLIC_METADATA_KEYS) if (src[k] !== undefined) out[k] = src[k];
   return Object.keys(out).length ? out : null;
+}
+
+/** مدة بقاء صفحة عرض المتجر في الذاكرة، وعدد الصفحات المحفوظة. */
+export const STORE_CACHE_MS = 30_000;
+export const STORE_CACHE_ENTRIES = 48;
+/** مجموع الصفوف المخزّنة (نحو 40 ميغابايت): يكفي الكتالوج كله بعملتين مع هامش. */
+export const STORE_CACHE_ROWS = 20_000;
+
+/**
+ * حقول عرض المتجر (view=store): ما يقرؤه المتجر من المنتج فقط. قائمة سماح تُطبَّق بعد withoutCost، فلا يصل
+ * حقل جديد في الجدول إلى الزبون من هذا المسار إلا بإضافته هنا عمدًا.
+ */
+export const STORE_FIELDS = [
+  'id', 'sku', 'type', 'delivery', 'nameAr', 'nameEn', 'description', 'imageUrl', 'categoryId', 'gameId', 'stockQty',
+  'maxPerOrder', 'metadata', 'isActive', 'isFeatured', 'etaMinutes', 'createdAt', 'category', 'game',
+  'sellPrice', 'listPrice', 'discountPercent', 'currency', 'inStock',
+] as const;
+export type StoreProduct = Partial<Record<(typeof STORE_FIELDS)[number], unknown>>;
+
+export function storeFields(product: Record<string, unknown>): StoreProduct {
+  const out: StoreProduct = {};
+  for (const k of STORE_FIELDS) if (product[k] !== undefined) out[k] = product[k];
+  return out;
+}
+
+/** ما يضيفه التسعير إلى صف القائمة العامة (prices الداخلية تُحذف). */
+type PricedFields = {
+  prices: undefined;
+  sellPrice: Prisma.Decimal;
+  listPrice: Prisma.Decimal;
+  discountPercent: number;
+  currency: string;
+  priceIsOverride: boolean;
+  inStock: boolean;
+};
+/** صف القائمة العامة: المنتج بعد withoutCost، وحقول السعر مكان حقوله الأصلية. */
+type PublicRow<P> = Omit<P, 'costPrice' | 'selfDelivery' | 'lowStockAlert' | keyof PricedFields> & PricedFields;
+
+/** شرط ظهور قائمة المتجر العامة، مشترك بين العرض الكامل وعرض المتجر. */
+function publicWhere(query: QueryCatalogDto, trial: boolean): Prisma.ProductWhereInput {
+  const where: Prisma.ProductWhereInput = {
+    deletedAt: null,
+    ...visibleWhere(trial),
+    ...(query.categoryId && { categoryId: query.categoryId }),
+    ...(query.category && { category: { slug: query.category } }),
+    ...(query.excludeCategory && { NOT: { category: { slug: { in: query.excludeCategory.split(',') } } } }),
+    ...(query.gameId && { gameId: query.gameId }),
+    ...(query.type && { type: query.type }),
+    ...(query.isFeatured !== undefined && { isFeatured: query.isFeatured }),
+  };
+  // العلامة والمنطقة والبحث كلها شروط AND: تُجمع في مصفوفة واحدة كي لا يمحو أحدها الآخر
+  const and: Prisma.ProductWhereInput[] = [
+    ...(query.brand ? [{ metadata: { path: ['cardBrand', 'key'], equals: query.brand } }] : []),
+    ...(query.area ? [{ metadata: { path: ['area', 'code'], equals: query.area } }] : []),
+    ...(query.search ? (searchWords(query.search).AND as Prisma.ProductWhereInput[]) : []),
+  ];
+  if (and.length) where.AND = and;
+  return where;
+}
+
+/** بطاقات علامة واحدة: مرتبة بالاسم (الدولة والفئة فيه) ثم السعر. */
+function publicOrder(query: QueryCatalogDto): Prisma.ProductOrderByWithRelationInput[] {
+  return query.brand ? [{ nameAr: 'asc' }, { sellPrice: 'asc' }] : [{ sortOrder: 'asc' }, { nameEn: 'asc' }];
 }
 
 @Injectable()
@@ -129,32 +193,14 @@ export class ProductsService {
     const currency = query.currency ?? this.pricing.baseCurrency;
     await this.pricing.assertSupported(currency);
     const trial = await this.trialOn();
-
-    const where: Prisma.ProductWhereInput = {
-      deletedAt: null,
-      ...visibleWhere(trial),
-      ...(query.categoryId && { categoryId: query.categoryId }),
-      ...(query.category && { category: { slug: query.category } }),
-      ...(query.excludeCategory && { NOT: { category: { slug: { in: query.excludeCategory.split(',') } } } }),
-      ...(query.gameId && { gameId: query.gameId }),
-      ...(query.type && { type: query.type }),
-      ...(query.isFeatured !== undefined && { isFeatured: query.isFeatured }),
-    };
-    // العلامة والمنطقة والبحث كلها شروط AND: تُجمع في مصفوفة واحدة كي لا يمحو أحدها الآخر
-    const and: Prisma.ProductWhereInput[] = [
-      ...(query.brand ? [{ metadata: { path: ['cardBrand', 'key'], equals: query.brand } }] : []),
-      ...(query.area ? [{ metadata: { path: ['area', 'code'], equals: query.area } }] : []),
-      ...(query.search ? (searchWords(query.search).AND as Prisma.ProductWhereInput[]) : []),
-    ];
-    if (and.length) where.AND = and;
+    const where = publicWhere(query, trial);
 
     const [products, total] = await this.prisma.$transaction([
       this.prisma.product.findMany({
         where,
         skip: query.skip,
         take: query.limit,
-        // بطاقات علامة واحدة: مرتبة بالاسم (الدولة والفئة فيه) ثم السعر
-        orderBy: query.brand ? [{ nameAr: 'asc' }, { sellPrice: 'asc' }] : [{ sortOrder: 'asc' }, { nameEn: 'asc' }],
+        orderBy: publicOrder(query),
         include: {
           category: { select: { id: true, slug: true, nameAr: true, nameEn: true } },
           game: { select: { id: true, slug: true, nameAr: true, nameEn: true, inputSchema: true } },
@@ -164,6 +210,66 @@ export class ProductsService {
       this.prisma.product.count({ where }),
     ]);
 
+    return paginate(await this.pricePublic(products, currency, trial), total, query);
+  }
+
+  /** صفحات عرض المتجر (view=store) مخزّنة في الذاكرة لكل (عملة، وضع التجربة، استعلام). */
+  private readonly storeCache = new StoreCache<Paginated<StoreProduct>>(
+    STORE_CACHE_MS, STORE_CACHE_ENTRIES, STORE_CACHE_ROWS, (page) => page.data.length,
+  );
+
+  /**
+   * عرض المتجر: المنتجات نفسها بالشروط والترتيب والسعر نفسها، لكن بالحقول التي يقرؤها المتجر فقط (STORE_FIELDS)
+   * وبصفحة تصل إلى STORE_PAGE_MAX، فيحمّل المتجر كتالوجه بطلبات قليلة بدل عشرات. تُحسب الصفحة مرة كل
+   * STORE_CACHE_MS لكل عملة واستعلام، مهما كثر الزوار (store-cache.ts).
+   */
+  async findStorePage(query: QueryCatalogDto): Promise<Paginated<StoreProduct>> {
+    const currency = query.currency ?? this.pricing.baseCurrency;
+    const trial = await this.trialOn();
+    return this.storeCache.get(storeCacheKey(currency, trial, query), () => this.loadStorePage(query, currency, trial));
+  }
+
+  private async loadStorePage(query: QueryCatalogDto, currency: string, trial: boolean): Promise<Paginated<StoreProduct>> {
+    await this.pricing.assertSupported(currency);
+    const where = publicWhere(query, trial);
+    const [products, total] = await this.prisma.$transaction([
+      this.prisma.product.findMany({
+        where,
+        skip: query.skip,
+        take: query.limit,
+        orderBy: publicOrder(query),
+        // ما يلزم للعرض وللسعر والتوفّر فقط؛ التكلفة و«أسلّمه بنفسي» يحذفهما withoutCost قبل الرد كالعادة
+        select: {
+          id: true, sku: true, type: true, delivery: true, nameAr: true, nameEn: true, description: true, imageUrl: true,
+          categoryId: true, gameId: true, stockQty: true, maxPerOrder: true, metadata: true, isActive: true,
+          isFeatured: true, etaMinutes: true, createdAt: true, costPrice: true, sellPrice: true, discountPercent: true,
+          selfDelivery: true,
+          category: { select: { id: true, slug: true, nameAr: true, nameEn: true } },
+          game: { select: { id: true, slug: true, nameAr: true, nameEn: true, inputSchema: true } },
+          prices: { where: { currencyCode: currency, isActive: true } },
+        },
+      }),
+      this.prisma.product.count({ where }),
+    ]);
+    const priced = await this.pricePublic(products, currency, trial);
+    return paginate(priced.map(storeFields), total, query);
+  }
+
+  /**
+   * سعر الصفحة بالعملة المطلوبة وتوفّرها، بعد منقّي الحقول العامة (withoutCost). مشترك بين العرض الكامل
+   * وعرض المتجر، فلا يختلف السعر ولا ما يُكشف بينهما.
+   */
+  private async pricePublic<
+    P extends AvailabilityProduct & {
+      costPrice?: Prisma.Decimal;
+      sellPrice: Prisma.Decimal;
+      discountPercent: number | null;
+      isActive: boolean;
+      metadata: Prisma.JsonValue;
+      maxPerOrder: number;
+      prices: Array<{ currencyCode: string; sellPrice: Prisma.Decimal; isActive: boolean }>;
+    },
+  >(products: P[], currency: string, trial: boolean): Promise<Array<PublicRow<P>>> {
     // One rate lookup, one markup read and one stock query for the whole page.
     // Previously each product triggered its own product fetch plus rate lookup:
     // 20 products meant ~41 queries to render one page.
@@ -171,11 +277,10 @@ export class ProductsService {
     // ما فتحه وضع التجربة يُحسب توفّره كمنتج ظاهر، إلا النافد عند المورّد فيبقى «غير متوفّر»
     const stock = await availabilityMap(this.prisma, products.map((p) => forAvailability(p, trial)));
 
-    const priced = await Promise.all(
+    return Promise.all(
       products.map(async (product) => {
         const price = await this.pricing.priceLoadedProduct(product, currency, ctx);
-        return {
-          ...withoutCost(product),
+        const priced: PricedFields = {
           prices: undefined,
           sellPrice: price.amount,
           listPrice: price.listAmount,
@@ -184,10 +289,9 @@ export class ProductsService {
           priceIsOverride: price.isOverride,
           inStock: stock.get(product.id) === true,
         };
+        return { ...withoutCost(product), ...priced } as PublicRow<P>;
       }),
     );
-
-    return paginate(priced, total, query);
   }
 
   async findOnePublic(idOrSku: string, currencyCode?: string) {

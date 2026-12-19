@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { UpdateProductDto } from '../../src/modules/catalog/dto/catalog.dto';
+import { PublicProductsQueryDto, QueryCatalogDto, UpdateProductDto } from '../../src/modules/catalog/dto/catalog.dto';
 
 /** The global ValidationPipe runs with whitelist + forbidNonWhitelisted. */
 const errors = async (plain: object) =>
@@ -31,5 +31,30 @@ describe('product DTO: fixed prices per currency', () => {
   it('caps the list at 20 currencies', async () => {
     const many = Array.from({ length: 21 }, (_, i) => ({ currencyCode: `C${String(i).padStart(2, '0')}`, sellPrice: 1 }));
     expect(await errors(product({ prices: many }))).toEqual(['prices']);
+  });
+});
+
+describe('public product list query (view=store)', () => {
+  const check = async (cls: any, plain: object) =>
+    (await validate(plainToInstance(cls, plain), { whitelist: true, forbidNonWhitelisted: true })).map((e) => e.property);
+
+  it('accepts pages up to 1000 on the public list, and the store view', async () => {
+    expect(await check(PublicProductsQueryDto, { view: 'store', limit: '1000', page: '2', currency: 'MRU', excludeCategory: 'pc-keys,intl-cards' })).toEqual([]);
+    expect(await check(PublicProductsQueryDto, { limit: '1001' })).toEqual(['limit']);
+    expect(await check(PublicProductsQueryDto, { limit: '0' })).toEqual(['limit']);
+    expect(await check(PublicProductsQueryDto, { view: 'full' })).toEqual(['view']);
+  });
+
+  it('keeps the default page, page size and offset', () => {
+    const q = plainToInstance(PublicProductsQueryDto, { page: '3', limit: '1000' });
+    expect(q.limit).toBe(1000);
+    expect(q.skip).toBe(2000);
+    expect(plainToInstance(PublicProductsQueryDto, {}).limit).toBe(20);
+  });
+
+  it('leaves every other catalog list (admin, games, card brands) at 100', async () => {
+    expect(await check(QueryCatalogDto, { limit: '101' })).toEqual(['limit']);
+    // view لا يعرفه إلا المسار العام
+    expect(await check(QueryCatalogDto, { view: 'store' })).toEqual(['view']);
   });
 });

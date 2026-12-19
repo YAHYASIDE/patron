@@ -47,6 +47,19 @@ describe('CatalogPublicController', () => {
     expect(products.findAllPublic).toHaveBeenCalledWith(q);
   });
 
+  it('view=store goes to the store page (fields the store reads, larger pages)', () => {
+    products.findStorePage = jest.fn().mockReturnValue('store-page');
+    const q = { currency: 'MRU', view: 'store', limit: 1000 } as any;
+    expect(controller.productList(q)).toBe('store-page');
+    expect(products.findStorePage).toHaveBeenCalledWith(q);
+    expect(products.findAllPublic).not.toHaveBeenCalled();
+  });
+
+  it('the full view keeps its old limit of 100', () => {
+    expect(() => controller.productList({ limit: 101 } as any)).toThrow('limit must not be greater than 100');
+    expect(controller.productList({ limit: 100 } as any)).toBe('products');
+  });
+
   it('resolves a single product with an optional currency', () => {
     expect(controller.product('SKU1', 'EUR')).toBe('product');
     expect(products.findOnePublic).toHaveBeenCalledWith('SKU1', 'EUR');

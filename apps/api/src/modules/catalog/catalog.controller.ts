@@ -11,8 +11,8 @@ import { Public } from '../../common/decorators/public.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import {
-  AddCodesDto, CreateCategoryDto, CreateGameDto, CreateProductDto, PriceLockDto, ProductMarginDto, QueryCatalogDto,
-  UpdateCategoryDto, UpdateGameDto, UpdateProductDto,
+  AddCodesDto, CreateCategoryDto, CreateGameDto, CreateProductDto, FULL_PAGE_MAX, PriceLockDto, ProductMarginDto,
+  PublicProductsQueryDto, QueryCatalogDto, UpdateCategoryDto, UpdateGameDto, UpdateProductDto,
 } from './dto/catalog.dto';
 
 // ─────────────── Storefront (public) ───────────────
@@ -59,7 +59,11 @@ export class CatalogPublicController {
     return this.products.brandAreas(key, query.category);
   }
 
-  @Header('Cache-Control', CATALOG_CACHE) @Get('products') productList(@Query() query: QueryCatalogDto) {
+  @Header('Cache-Control', CATALOG_CACHE) @Get('products') productList(@Query() query: PublicProductsQueryDto) {
+    // view=store: الحقول التي يقرؤها المتجر، بصفحات كبيرة مخزّنة قليلًا في الخادم
+    if (query.view === 'store') return this.products.findStorePage(query);
+    // العرض الكامل يبقى بحده القديم (100)، فلا يُطلب الكتالوج كله بحقوله كلها في طلب واحد
+    if (query.limit > FULL_PAGE_MAX) throw new BadRequestException(`limit must not be greater than ${FULL_PAGE_MAX}`);
     return this.products.findAllPublic(query);
   }
 
