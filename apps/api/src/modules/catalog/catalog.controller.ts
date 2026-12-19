@@ -11,6 +11,7 @@ import { MARGIN_MAX, MARGIN_MIN } from '../providers/price-follow';
 import { PricingService } from './pricing.service';
 import { CodeStockService } from './code-stock.service';
 import { Public } from '../../common/decorators/public.decorator';
+import { DeferredSettingsService } from './deferred-settings.service';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import {
@@ -37,7 +38,15 @@ export class CatalogPublicController {
     private games: GamesService,
     private products: ProductsService,
     private pricing: PricingService,
+    private deferred: DeferredSettingsService,
   ) {}
+
+  /** التسليم المؤجَّل كما يراه الزبون: هل يعمل، ومهلة «يُسلَّم خلال…» التي ضبطها المالك. لا حدود ولا أحمال. */
+  @Header('Cache-Control', CATALOG_CACHE) @Get('deferred-delivery')
+  async deferredDelivery() {
+    const s = await this.deferred.settings();
+    return { enabled: s.enabled, timeoutMinutes: s.timeoutMinutes };
+  }
 
   @Header('Cache-Control', CATALOG_CACHE) @Get('currencies') currencies() { return this.pricing.listCurrencies(); }
 

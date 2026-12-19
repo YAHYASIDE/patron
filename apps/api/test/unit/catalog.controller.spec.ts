@@ -13,7 +13,12 @@ describe('CatalogPublicController', () => {
     games = { findAll: jest.fn().mockReturnValue('games'), findOne: jest.fn().mockReturnValue('game') };
     products = { findAllPublic: jest.fn().mockReturnValue('products'), findOnePublic: jest.fn().mockReturnValue('product') };
     pricing = { listCurrencies: jest.fn().mockReturnValue('currencies') };
-    controller = new CatalogPublicController(categories, games, products, pricing);
+    const deferred = { settings: jest.fn().mockResolvedValue({ enabled: true, timeoutMinutes: 45, maxOpenItems: 20, maxOpenValueUsd: 300 }) };
+    controller = new CatalogPublicController(categories, games, products, pricing, deferred as any);
+  });
+
+  it('التسليم المؤجَّل للزبون: التشغيل والمهلة فقط، بلا الحدود', async () => {
+    await expect(controller.deferredDelivery()).resolves.toEqual({ enabled: true, timeoutMinutes: 45 });
   });
 
   it('lists currencies', () => {

@@ -167,7 +167,8 @@ describe('ProductsService', () => {
       const list = (await service.findAllPublic(query())).data[0] as Record<string, unknown>;
       const one = (await service.findOnePublic('SKU1')) as Record<string, unknown>;
       for (const out of [list, one]) {
-        expect(Object.keys(out).sort()).toEqual([...PUBLIC_FIELDS].sort());
+        // deferredMinutes اختياري: لا يظهر إلا لمنتج مؤجَّل التسليم له مدة
+        expect(Object.keys(out).sort()).toEqual(PUBLIC_FIELDS.filter((f) => f !== 'deferredMinutes').sort());
         expect(out).not.toHaveProperty('futureSecret');
         expect(out).not.toHaveProperty('costPrice');
       }

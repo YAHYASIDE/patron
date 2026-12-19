@@ -15,6 +15,8 @@ export const JOBS = {
   POLL_ITEM: 'poll-item',
   // كل دقيقة: يسأل المورّد عن البنود التي قَبِلها ولم يسلّمها بعد
   POLL_PENDING: 'poll-pending',
+  // كل دقيقة: التسليم المؤجَّل — تسليم ما كفى رصيد مورّده، واسترجاع ما انتهت مهلته إلى المحفظة
+  DEFERRED_SWEEP: 'deferred-sweep',
 
   // notifications
   SEND_NOTIFICATION: 'send-notification',

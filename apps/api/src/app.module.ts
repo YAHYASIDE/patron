@@ -47,6 +47,7 @@ import { TrialModeModule } from './modules/catalog/trial-mode.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { FxModule } from './modules/fx/fx.module';
 import { QueuesModule } from './modules/queues/queues.module';
+import { DeferredModule } from './modules/deferred/deferred.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { UsdtModule } from './modules/usdt/usdt.module';
 import { AgentsModule } from './modules/agents/agents.module';
@@ -103,6 +104,7 @@ import { optInTier } from './common/guards/throttle-tiers';
     AdminToolsModule,
     ProvidersModule,
     SupplyCheckModule, // فحص أسعار المورّدين قبل قبول الطلب (QuotesService)
+    DeferredModule, // التسليم المؤجَّل: لوحة «بانتظار الرصيد» والدورة الدقيقية
     TrialModeModule, // وضع التجربة: إظهار كل منتجات الموردين (المتجر والسلة ومحرّك الشراء)
     NotificationsModule,
     FxModule,

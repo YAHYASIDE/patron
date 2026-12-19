@@ -121,7 +121,7 @@ describe('Catalogue store view (view=store)', () => {
   });
   it('the full view (list and product page) carries exactly the public field list', async () => {
     const expected = [
-      'category', 'categoryId', 'createdAt', 'currency', 'deletedAt', 'delivery', 'description', 'discountPercent',
+      'category', 'categoryId', 'createdAt', 'currency', 'deferredDelivery', 'deletedAt', 'delivery', 'description', 'discountPercent',
       'etaMinutes', 'game', 'gameId', 'id', 'imageUrl', 'inStock', 'isActive', 'isFeatured', 'listPrice', 'maxPerOrder',
       'metadata', 'nameAr', 'nameEn', 'priceIsOverride', 'sellPrice', 'sku', 'sortOrder', 'stockQty', 'type', 'updatedAt',
     ];

@@ -122,12 +122,15 @@ export class QuotesService {
     const total = subtotal.minus(discount).plus(fees).plus(taxAmount);
 
     // قبل قبول الطلب: منتج يُسلَّم آليًا من مورّد يجب أن يبيعه مورّد الآن ضمن حدّ الشراء نفسه (سعر القطعة
-    // بعد خصم المنتج). يُرفض فقط بجواب نهائي من كل المورّدين؛ مورّد لا يجيب لا يمنعه.
+    // بعد خصم المنتج). يُرفض فقط بجواب نهائي من كل المورّدين؛ مورّد لا يجيب لا يمنعه. سطر لا يكفي له رصيد أي مورّد
+    // يعود «مؤجَّلًا» ويُجمَّد كذلك في العرض ثم في الطلب (محفظة أو تحويل فقط، ومهلة تسليم ثم استرجاع تلقائي)
+    let deferred: boolean[] = [];
     if (this.supply) {
-      await this.supply.assertFeasible(
+      const verdict = await this.supply.assertFeasible(
         priced.map((p) => ({ productId: p.productId, productNameAr: p.productNameAr, delivery: p.delivery, quantity: p.quantity, unitPrice: p.unitPrice })),
         { fxRate: rate, ...capTerms },
       );
+      deferred = verdict?.deferred ?? [];
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -152,7 +155,7 @@ export class QuotesService {
           ipAddress: ip,
           expiresAt: new Date(Date.now() + QUOTE_TTL_MINUTES * 60_000),
           items: {
-            create: priced.map((p) => ({
+            create: priced.map((p, i) => ({
               productId: p.productId,
               productNameAr: p.productNameAr,
               productNameEn: p.productNameEn,
@@ -163,6 +166,7 @@ export class QuotesService {
               lineTotal: p.lineTotal,
               listUnitPrice: p.listUnitPrice,
               plannedProviderId: p.plannedProviderId,
+              deferred: deferred[i] === true,
               inputs: { create: p.inputs },
             })),
           },

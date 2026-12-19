@@ -10,7 +10,7 @@ import { PricingService } from './pricing.service';
 import { CreateProductDto, QueryCatalogDto, type StoreViewQuery, UpdateProductDto } from './dto/catalog.dto';
 import { toAuditJson } from '../../common/audit/audit.service';
 import { isUUID } from 'class-validator';
-import { availabilityMap, type AvailabilityProduct } from './availability';
+import { availabilityDetails, type AvailabilityProduct } from './availability';
 import { StoreCache, StoreCacheBusyError, storeCacheKey } from './store-cache';
 import { forAvailability, OWNER_HIDDEN, visibleSql, visibleWhere } from './trial-mode';
 import { TrialModeService } from './trial-mode.service';
@@ -89,6 +89,8 @@ export const PUBLIC_FIELDS = [
   'id', 'sku', 'type', 'delivery', 'nameAr', 'nameEn', 'description', 'imageUrl', 'sellPrice', 'listPrice',
   'discountPercent', 'currency', 'priceIsOverride', 'inStock', 'stockQty', 'maxPerOrder', 'isActive', 'isFeatured',
   'sortOrder', 'metadata', 'categoryId', 'gameId', 'etaMinutes', 'createdAt', 'updatedAt', 'deletedAt', 'category', 'game',
+  // التسليم المؤجَّل (#89): شارة «يُسلَّم خلال ساعة» في المتجر
+  'deferredDelivery', 'deferredMinutes',
 ] as const;
 
 /**
@@ -98,7 +100,7 @@ export const PUBLIC_FIELDS = [
 export const STORE_FIELDS = [
   'id', 'sku', 'type', 'delivery', 'nameAr', 'nameEn', 'description', 'imageUrl', 'categoryId', 'gameId', 'stockQty',
   'maxPerOrder', 'metadata', 'isActive', 'isFeatured', 'etaMinutes', 'createdAt', 'category', 'game',
-  'sellPrice', 'listPrice', 'discountPercent', 'currency', 'inStock',
+  'sellPrice', 'listPrice', 'discountPercent', 'currency', 'inStock', 'deferredDelivery', 'deferredMinutes',
 ] as const;
 export type StoreProduct = Partial<Record<(typeof STORE_FIELDS)[number], unknown>>;
 
@@ -115,6 +117,8 @@ type PricedFields = {
   currency: string;
   priceIsOverride: boolean;
   inStock: boolean;
+  deferredDelivery: boolean;
+  deferredMinutes?: number;
 };
 /** صف القائمة العامة: المنتج بعد withoutCost، وحقول السعر مكان حقوله الأصلية. */
 type PublicRow<P> = Omit<P, 'costPrice' | 'selfDelivery' | 'lowStockAlert' | keyof PricedFields> & PricedFields;
@@ -316,7 +320,7 @@ export class ProductsService {
     // 20 products meant ~41 queries to render one page.
     const ctx = await this.pricing.pricingContext(currency);
     // ما فتحه وضع التجربة يُحسب توفّره كمنتج ظاهر، إلا النافد عند المورّد فيبقى «غير متوفّر»
-    const stock = await availabilityMap(this.prisma, products.map((p) => forAvailability(p, trial)));
+    const stock = await availabilityDetails(this.prisma, products.map((p) => forAvailability(p, trial)));
 
     return Promise.all(
       products.map(async (product) => {
@@ -328,7 +332,10 @@ export class ProductsService {
           discountPercent: price.discountPercent,
           currency: price.currency,
           priceIsOverride: price.isOverride,
-          inStock: stock.get(product.id) === true,
+          inStock: stock.get(product.id)?.available === true,
+          // «⏱ يُسلَّم خلال ساعة»: لا مورّد رصيده يكفي الآن (عام لكل الزبائن، لا يكسر ذاكرة الكتالوج)
+          deferredDelivery: stock.get(product.id)?.deferred === true,
+          ...(stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
         };
         return { ...withoutCost(product), ...priced } as PublicRow<P>;
       }),
@@ -348,7 +355,7 @@ export class ProductsService {
     if (!product) throw new NotFoundException('Product not found');
 
     const price = await this.pricing.priceProduct(product.id, currency);
-    const stock = await availabilityMap(this.prisma, [forAvailability(product, trial)]);
+    const stock = await availabilityDetails(this.prisma, [forAvailability(product, trial)]);
 
     // قائمة السماح نفسها للقائمة الكاملة: حقل جديد في الجدول لا يصل الزبون إلا بإضافته إلى PUBLIC_FIELDS
     return pickFields(
@@ -359,7 +366,9 @@ export class ProductsService {
         discountPercent: price.discountPercent,
         currency: price.currency,
         priceIsOverride: price.isOverride,
-        inStock: stock.get(product.id) === true,
+        inStock: stock.get(product.id)?.available === true,
+        deferredDelivery: stock.get(product.id)?.deferred === true,
+        ...(stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
       },
       PUBLIC_FIELDS,
     );
@@ -394,7 +403,7 @@ export class ProductsService {
       this.prisma.product.count({ where }),
     ]);
     // what the store shows: the owner sees which products customers find greyed out
-    const stock = await availabilityMap(this.prisma, data);
+    const stock = await availabilityDetails(this.prisma, data);
 
     return paginate(
       data.map((p) => ({
@@ -402,7 +411,8 @@ export class ProductsService {
         marginPercent: p.sellPrice.gt(0)
           ? p.sellPrice.minus(p.costPrice).div(p.sellPrice).mul(100).toDecimalPlaces(2)
           : new Prisma.Decimal(0),
-        inStock: stock.get(p.id) === true,
+        inStock: stock.get(p.id)?.available === true,
+        deferredDelivery: stock.get(p.id)?.deferred === true,
       })),
       total,
       query,

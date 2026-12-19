@@ -143,7 +143,10 @@ export class OutboxRelay implements OnModuleInit, OnModuleDestroy {
         break;
 
       case 'refund.processed':
-        await this.queueNotification(payload.userId, 'refund.processed', payload, event.id);
+        // استرجاع تلقائي لتسليم مؤجَّل انتهت مهلته: نصّ يشرح السبب
+        await this.queueNotification(
+          payload.userId, payload.kind === 'deferred_timeout' ? 'refund.deferred_timeout' : 'refund.processed', payload, event.id,
+        );
         break;
 
       case 'order.created':

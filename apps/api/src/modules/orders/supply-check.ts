@@ -23,7 +23,15 @@ export interface SupplyContext {
   wholesaleMinMarginPercent?: Prisma.Decimal | null;
 }
 
+/** نتيجة الفحص: أي الأسطر (بترتيبها) تُباع «تسليمًا مؤجَّلًا» لأن لا مورّد رصيده يكفي الآن. */
+export interface SupplyVerdict {
+  deferred: boolean[];
+}
+
 export interface SupplyCheck {
-  /** يرمي BadRequestException (NO_SUPPLIER_AT_PRICE) إن أجاب كل مورّد جوابًا نهائيًا بأنه لا يبيعه بهذا السعر. */
-  assertFeasible(lines: SupplyLine[], ctx: SupplyContext): Promise<void>;
+  /**
+   * يرمي BadRequestException (NO_SUPPLIER_AT_PRICE) إن أجاب كل مورّد جوابًا نهائيًا بأنه لا يبيعه بهذا السعر، و
+   * PRODUCT_UNAVAILABLE إن لم يكفِ رصيد أي مورّد ولم يُقبل التأجيل. يعيد الأسطر المؤجَّلة إن وُجدت (وإلا لا شيء).
+   */
+  assertFeasible(lines: SupplyLine[], ctx: SupplyContext): Promise<SupplyVerdict | void>;
 }

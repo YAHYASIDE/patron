@@ -44,6 +44,8 @@ describe('PaymentsService', () => {
     };
     prisma = {
       order: { findUnique: jest.fn().mockResolvedValue(order) },
+      // لا بند مؤجَّل: كل وسائل الدفع كما قبل
+      orderItem: { count: jest.fn().mockResolvedValue(0) },
       // لا دولة مفعّلة: كل عملة مقبولة كما قبل
       marketCountry: { findMany: jest.fn().mockResolvedValue([]) },
       payment: {
@@ -113,6 +115,29 @@ describe('PaymentsService', () => {
       });
       expect(prisma.payment.create).not.toHaveBeenCalled();
       expect(gateway.initiate).not.toHaveBeenCalled();
+    });
+
+    it('التسليم المؤجَّل: بند مؤجَّل في الطلب = لا بطاقة، برسالة عربية', async () => {
+      prisma.orderItem.count.mockResolvedValue(1);
+      await expect(service.initiate('ord1', 'usr1', 'STRIPE' as any)).rejects.toMatchObject({
+        response: { error: 'DEFERRED_WALLET_OR_TRANSFER', message: 'في طلبك منتج يُجهَّز بعد الدفع؛ ادفعه من المحفظة أو بالتحويل اليدوي' },
+      });
+      expect(prisma.orderItem.count).toHaveBeenCalledWith({ where: { orderId: 'ord1', deferred: true } });
+      expect(prisma.payment.create).not.toHaveBeenCalled();
+      expect(gateway.initiate).not.toHaveBeenCalled();
+    });
+
+    it('التسليم المؤجَّل: التحويل اليدوي مسموح (والمحفظة لا تُفحص أصلًا)', async () => {
+      prisma.orderItem.count.mockResolvedValue(1);
+      gateway.initiate.mockResolvedValue({ status: 'PENDING', gatewayRef: 'm1' });
+      await service.initiate('ord1', 'usr1', 'MANUAL' as any).catch(() => undefined);
+      expect(prisma.payment.create).toHaveBeenCalled();
+    });
+
+    it('التسليم المؤجَّل مع الجملة: تبقى المحفظة وحدها', async () => {
+      prisma.orderItem.count.mockResolvedValue(1);
+      prisma.order.findUnique.mockResolvedValue({ ...order, priceTier: 'WHOLESALE' });
+      await expect(service.initiate('ord1', 'usr1', 'MANUAL' as any)).rejects.toMatchObject({ response: { error: 'WHOLESALE_WALLET_ONLY' } });
     });
 
     it('throws NotFound when the order does not exist', async () => {
