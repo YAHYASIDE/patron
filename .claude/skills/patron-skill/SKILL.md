@@ -664,8 +664,13 @@ from the product names. The whole active catalog (bulk sections excluded) loads 
 currency and is cached in memory: `view=store` pages of 1000 (fields the store reads only,
 `STORE_FIELDS` after `withoutCost`), 3 at a time, a failed page retried alone
 (`lib/catalog-load.ts`); an older API answers 400 and the store falls back to `limit=100`.
-The API keeps each store page 30 s per (currency, trial mode, query) with in-flight sharing
-(`catalog/store-cache.ts`). Never go back to `Promise.all` over every page: 58 parallel pages
+The API keeps each store page 30 s per (currency, trial mode, page, sorted bulk sections) with
+in-flight sharing (`catalog/store-cache.ts`): `view=store` refuses every other filter (400,
+`storeViewQuery`; a new `QueryCatalogDto` field must be classified or a test fails), pages stop at
+50, keys asked twice are protected from eviction, and at most 2 uncached pages load at once
+(32 wait, more → 503). The store retries with jitter, honours `Retry-After` up to 10 s, and keeps a
+failed or partial load 30 s (`LoadMemo`). The full view and the product page use the
+`PUBLIC_FIELDS` allowlist. Never go back to `Promise.all` over every page: 58 parallel pages
 exhausted the 5-connection Prisma pool (P2024) and the 120/min throttle (429) in Dec 2026.
 
 **Shop arrangement is the owner's call** (`apps/storefront/lib/sections.ts`):
