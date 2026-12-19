@@ -99,6 +99,8 @@ export type Product = {
   currency: string;
   priceIsOverride?: boolean;
   inStock?: boolean;
+  /** «⏱ يُسلَّم خلال ساعة»: لا مورّد رصيده يكفي الآن، يُجهَّز بعد الدفع (محفظة أو تحويل فقط). */
+  deferredDelivery?: boolean;
 };
 
 export type TokenPair = { accessToken: string; refreshToken: string; expiresIn: number };
@@ -187,6 +189,8 @@ export type QuoteItem = {
   lineTotal: string;
   /** سعر الزبون للقطعة حين اشترى المندوب بسعر الجملة (سعر البيع المقترح). */
   listUnitPrice?: string | null;
+  /** تسليم مؤجَّل: يُجهَّز خلال ساعة، ويُدفع من المحفظة أو بالتحويل فقط. */
+  deferred?: boolean;
   inputs?: { fieldKey: string; fieldLabel: string; value: string; isSensitive?: boolean }[];
 };
 
@@ -229,6 +233,10 @@ export type Order = {
     unitPrice: string;
     lineTotal: string;
     status: string;
+    /** تسليم مؤجَّل: «قيد التجهيز» حتى deferredDeadline، وبعده يعود المبلغ إلى المحفظة تلقائيًا. */
+    deferred?: boolean;
+    awaitingBalanceAt?: string | null;
+    deferredDeadline?: string | null;
     /** How to use what was bought (redeem the card, where the coins appear…). */
     guide?: ProductGuide | null;
     /** What the customer entered (e.g. the player ID); sensitive values come back as "••••". */

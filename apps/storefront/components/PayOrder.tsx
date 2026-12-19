@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { shop, ApiError } from '@/lib/api';
 import { money } from '@/lib/format';
 import { gatewayLabel, useUsableMethods, PAYMENT_WINDOW_MIN } from '@/lib/payments';
+import { DEFERRED_PAY_ERROR } from '@/lib/deferred';
 import { activeRegions, regionLabel, servesRegion, setRegion, useRegion } from '@/lib/regions';
 import { compressImage } from '@/lib/image';
 import { play } from '@/lib/sounds';
@@ -35,6 +36,7 @@ function friendly(err: unknown, fallback: string) {
   if (err.code === 'PROOF_LIMIT_REACHED') {
     return tNow('بلغتَ الحد الأقصى لإيصالات هذا التحويل (10). تواصل معنا إن احتجت إلى إرسال إيصال آخر.');
   }
+  if (err.code === 'DEFERRED_WALLET_OR_TRANSFER') return tNow(DEFERRED_PAY_ERROR);
   if (err.code === 'CURRENCY_NOT_OFFERED') return tNow('هذا الطلب بعملة لا نقبلها الآن. أنشئ طلبًا جديدًا من السلة.');
   return err.message;
 }
@@ -48,7 +50,9 @@ export function PayOrder({ order, initial, onChange }: { order: Order; initial?:
   const t = useT();
   // طلب بسعر الجملة (مندوب): المحفظة وحدها
   const wholesale = order.priceTier === 'WHOLESALE';
-  const methods = useUsableMethods(Number(order.total), order.currency, wholesale);
+  // منتج «يُسلَّم خلال ساعة»: المحفظة أو التحويل فقط
+  const deferred = order.items.some((i) => i.deferred);
+  const methods = useUsableMethods(Number(order.total), order.currency, wholesale, deferred);
   const [gateway, setGateway] = useState('');
   const [manual, setManual] = useState<Manual | null>(null);
   const [editing, setEditing] = useState(false);
