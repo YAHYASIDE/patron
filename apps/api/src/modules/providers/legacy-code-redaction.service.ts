@@ -12,6 +12,16 @@ export const LEGACY_LOG_REASON = 'legacy_log';
 
 type Found = { resultType: string; value: string };
 
+/** لم يُحفظ كل رمز مفقود محجوزًا: تُلغى المعاملة كلها (لا نسخ ناقص) ويبقى السطر لتشغيل لاحق. */
+class NotKept extends Error {}
+
+/** المفاتيح التي تحمل الرموز في الرد القديم، كما هي (أيًا كان شكلها) لنسختها المشفّرة في السطر نفسه. */
+const CODE_KEYS = ['pin', 'serial', 'codes'] as const;
+function codeFieldsOf(body: unknown): Record<string, unknown> {
+  const b = (body ?? {}) as Record<string, unknown>;
+  return Object.fromEntries(CODE_KEYS.filter((k) => k in b).map((k) => [k, b[k]]));
+}
+
 /** الرموز الظاهرة في ردّ مورّد محفوظ كما كان يحفظه محوّلا FoxReload وFazerCards قبل الأمر 002. */
 export function plainCodesIn(body: unknown): Found[] {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return [];
@@ -19,6 +29,8 @@ export function plainCodesIn(body: unknown): Found[] {
   const out: Found[] = [];
   const add = (resultType: string, v: unknown) => {
     if (typeof v === 'string' && v.trim()) out.push({ resultType, value: v.trim() });
+    // رمز رقمي (PIN بأرقام فقط) رمزٌ أيضًا
+    else if (typeof v === 'number' && Number.isFinite(v)) out.push({ resultType, value: String(v) });
     else if (v && typeof v === 'object') {
       // FazerCards القديم: { code, serial } أو { pin }
       const o = v as { code?: unknown; pin?: unknown; serial?: unknown };
@@ -35,13 +47,14 @@ export function plainCodesIn(body: unknown): Found[] {
 /**
  * سطور provider_calls القديمة التي حُفظت فيها رموز المورّد نصًّا (FoxReload: pin/serial، FazerCards القديم: codes).
  * لا يضيع رمز: ما لم يكن بين نتائج البند المسلّمة (المشفّرة) يُنسخ أولًا مشفّرًا إلى supplier_held_results، ثم
- * يُحذف من السجل في المعاملة نفسها. يعمل مرة بعد التشغيل حتى ينتهي، ولا يكتب أي رمز في السجلات.
+ * يُستبدل النص في السجل بنسخة مشفّرة منه (codesEnc) في المعاملة نفسها؛ والسطر بلا بند يُشفَّر في مكانه فقط.
+ * يعمل بعد التشغيل حتى ينتهي، ولا تُكتب علامة الإنجاز ما بقي سطر لم يُنقَّح، فيعيده التشغيل التالي.
  */
 @Injectable()
 export class LegacyCodeRedactionService implements OnApplicationBootstrap {
   private readonly log = new Logger(LegacyCodeRedactionService.name);
 
-  /** سطور لم تُنظَّف في هذا التشغيل (لم يُحفظ كل رموزها): لا تُعاد في الدفعات التالية. */
+  /** سطور لم تُنظَّف في هذا التشغيل (لم يُحفظ كل رموزها): لا تُعاد في دفعات هذا التشغيل، ويعيدها التشغيل التالي. */
   private skipped = new Set<string>();
 
   constructor(
@@ -68,7 +81,8 @@ export class LegacyCodeRedactionService implements OnApplicationBootstrap {
       totals.skipped += done.skipped;
       if (done.rows + done.skipped < BATCH) break;
     }
-    await this.prisma.systemSetting.upsert({
+    // سطر بقي بنصه الظاهر: لا علامة إنجاز، فيُعاد في التشغيل التالي (المحاولة آمنة التكرار)
+    if (!totals.skipped) await this.prisma.systemSetting.upsert({
       where: { key: REDACT_KEY },
       create: { key: REDACT_KEY, group: 'providers', value: { at: new Date().toISOString(), ...totals }, description: 'حذف رموز المورّد الظاهرة من سجل الاستدعاءات' },
       update: { value: { at: new Date().toISOString(), ...totals } },
@@ -87,7 +101,7 @@ export class LegacyCodeRedactionService implements OnApplicationBootstrap {
       title: `رموز مورّد من السجل القديم حُفظت محجوزة (${totals.held})`,
       body: `وُجد في سجل استدعاءات المورّدين القديم ${totals.held} رمزًا لم تكن بين ما سُلّم للزبائن، فحُفظت مشفّرة في `
         + '«الأكواد المحجوزة» لبنودها (السبب: السجل القديم) وحُذف نصها الظاهر من السجل. راجعها من صفحات الطلبات.'
-        + (totals.skipped ? ` ${totals.skipped} سطرًا لم يُنظَّف لأن حفظ رموزه لم يكتمل: بقيت كما هي.` : ''),
+        + (totals.skipped ? ` ${totals.skipped} سطرًا لم يُنظَّف لأن حفظ رموزه لم يكتمل: بقيت كما هي وتُعاد محاولتها عند التشغيل التالي.` : ''),
       dedupeKey: REDACT_KEY,
       data: { ...totals },
     });
@@ -98,8 +112,8 @@ export class LegacyCodeRedactionService implements OnApplicationBootstrap {
     const skip = [...this.skipped];
     const rows = await this.prisma.$queryRaw<Array<{ id: string; orderItemId: string | null; providerId: string }>>`
       SELECT "id", "orderItemId", "providerId" FROM provider_calls
-      -- سطر بلا بند لا مكان لحجز رموزه: يبقى كما هو (لا يضيع رمز)
-      WHERE "orderItemId" IS NOT NULL AND "responseBody" IS NOT NULL AND jsonb_typeof("responseBody") = 'object'
+      -- السطر بلا بند يُختار أيضًا: لا مكان لحجز رموزه، فتُشفَّر في مكانها
+      WHERE "responseBody" IS NOT NULL AND jsonb_typeof("responseBody") = 'object'
         AND ("responseBody" ? 'pin' OR "responseBody" ? 'serial' OR "responseBody" ? 'codes')
         AND NOT ("id"::text = ANY(${skip}::text[]))
       ORDER BY "createdAt" ASC
@@ -117,13 +131,7 @@ export class LegacyCodeRedactionService implements OnApplicationBootstrap {
         let copied = 0;
         if (found.length && row.orderItemId) {
           const delivered = await tx.orderResult.findMany({ where: { orderItemId: row.orderItemId }, select: { valueEnc: true } });
-          const values = new Set(delivered.map((r) => {
-            try {
-              return this.crypto.decrypt(r.valueEnc);
-            } catch {
-              return null;
-            }
-          }));
+          const values = new Set(delivered.map((r) => this.decryptOrNull(r.valueEnc)));
           // مرجع فريد لكل سطر سجل (لا لكل طلب عند المورّد): سطران للطلب نفسه برموز مختلفة لا يتصادمان
           const missing = found.map((f, position) => ({ ...f, position })).filter((f) => !values.has(f.value));
           if (missing.length) {
@@ -139,17 +147,27 @@ export class LegacyCodeRedactionService implements OnApplicationBootstrap {
               })),
               skipDuplicates: true,
             });
+            // التحقق مما حُفظ فعلًا لهذا السطر لا من عدد المُدرَج: ما حفظه تشغيل سابق يُقبل إن كان الرمز نفسه في موضعه
+            const kept = await tx.supplierHeldResult.findMany({
+              where: { orderItemId: row.orderItemId, providerRef: `legacy:${row.id}` },
+              select: { position: true, valueEnc: true },
+            });
+            const at = new Map(kept.map((k) => [k.position, this.decryptOrNull(k.valueEnc)]));
+            // لم يُحفظ كل رمز: يُلغى النسخ كله ولا يُحذف شيء من السجل
+            if (missing.some((f) => at.get(f.position) !== f.value)) throw new NotKept();
             copied = count;
-            // لم يُحفظ كل رمز: لا يُحذف شيء من السجل
-            if (count !== missing.length) return { copied, redacted: false };
           }
         }
-        // بعد النسخ المشفّر فقط يُحذف النص من السجل؛ يبقى ما يدل على وجوده
+        // بعد النسخ المشفّر فقط يُستبدل النص في السجل بنسخة مشفّرة منه (لا يضيع رمز أيًا كان شكله)
+        const codesEnc = this.crypto.encrypt(JSON.stringify(codeFieldsOf(row.responseBody)));
         await tx.$executeRaw`
           UPDATE provider_calls SET "responseBody" = ("responseBody" - 'pin' - 'serial' - 'codes')
-            || jsonb_build_object('redactedCodes', ${found.length}::int)
+            || jsonb_build_object('redactedCodes', ${found.length}::int, 'codesEnc', ${codesEnc}::text)
           WHERE "id" = ${row.id}::uuid`;
         return { copied, redacted: true };
+      }).catch((e: unknown) => {
+        if (e instanceof NotKept) return { copied: 0, redacted: false };
+        throw e;
       });
       held += done.copied;
       if (done.redacted) {
@@ -161,5 +179,13 @@ export class LegacyCodeRedactionService implements OnApplicationBootstrap {
       }
     }
     return { rows: redacted, held, skipped };
+  }
+
+  private decryptOrNull(valueEnc: string): string | null {
+    try {
+      return this.crypto.decrypt(valueEnc);
+    } catch {
+      return null;
+    }
   }
 }

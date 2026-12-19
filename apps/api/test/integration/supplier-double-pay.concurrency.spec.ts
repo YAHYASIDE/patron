@@ -16,7 +16,7 @@ import { GamesDropAdapter } from '../../src/modules/providers/adapters/gamesdrop
 import { FazerCardsAdapter } from '../../src/modules/providers/adapters/fazercards.adapter';
 import { FoxReloadAdapter } from '../../src/modules/providers/adapters/foxreload.adapter';
 import { FulfilOutcome } from '../../src/modules/providers/adapters/provider-adapter.interface';
-import { LegacyCodeRedactionService } from '../../src/modules/providers/legacy-code-redaction.service';
+import { LegacyCodeRedactionService, REDACT_KEY } from '../../src/modules/providers/legacy-code-redaction.service';
 import { findOpenSupplierOrder } from '../../src/modules/providers/supplier-order';
 
 /**
@@ -770,6 +770,56 @@ describe('Supplier double payment guard (Postgres)', () => {
       expect(held.map((h) => [h.resultType, crypto.decrypt(h.valueEnc), h.reason])).toEqual([['serial', 'OLD-SER', 'legacy_log']]);
       // مرة واحدة: العلامة محفوظة
       expect(await service.runOnce()).toBeNull();
+    });
+
+    it('a log row without an order item keeps its codes encrypted in place; nothing readable is left', async () => {
+      const a = await supplier('foxreload', 0);
+      const row = await prisma.providerCall.create({
+        data: {
+          providerId: a, orderItemId: null, endpoint: 'fulfil', httpMethod: 'POST', requestBody: {}, success: true, attemptNo: 1,
+          responseBody: { txn_id: 'fx-orphan', pin: 'ORPHAN-PIN', serial: 'ORPHAN-SER' },
+        },
+      });
+      await new LegacyCodeRedactionService(prisma, crypto).runOnce();
+
+      const after = (await prisma.providerCall.findUniqueOrThrow({ where: { id: row.id } })).responseBody as Record<string, any>;
+      expect(JSON.stringify(after)).not.toMatch(/ORPHAN-PIN|ORPHAN-SER/);
+      expect(after).toMatchObject({ txn_id: 'fx-orphan', redactedCodes: 2 });
+      expect(JSON.parse(crypto.decrypt(after.codesEnc))).toEqual({ pin: 'ORPHAN-PIN', serial: 'ORPHAN-SER' });
+    });
+
+    it('a row not fully kept stays plain with no marker, and the next run redacts it once the codes are kept', async () => {
+      const a = await supplier('foxreload', 0);
+      const { itemId } = await paidOrder();
+      await prisma.orderItem.update({ where: { id: itemId }, data: { status: 'FAILED' } });
+      const row = await prisma.providerCall.create({
+        data: {
+          providerId: a, orderItemId: itemId, endpoint: 'fulfil', httpMethod: 'POST', requestBody: {}, success: true, attemptNo: 1,
+          responseBody: { txn_id: 'fx-r', pin: 'RETRY-PIN', serial: 'RETRY-SER' },
+        },
+      });
+      // تشغيل سابق ناقص: موضع الرقم التسلسلي مشغول برمز آخر، وموضع الرمز محفوظ بالرمز نفسه
+      const stale = await prisma.supplierHeldResult.create({
+        data: { orderItemId: itemId, providerId: a, providerRef: `legacy:${row.id}`, reason: 'legacy_log', resultType: 'serial', valueEnc: crypto.encrypt('OTHER'), position: 1 },
+      });
+      await prisma.supplierHeldResult.create({
+        data: { orderItemId: itemId, providerId: a, providerRef: `legacy:${row.id}`, reason: 'legacy_log', resultType: 'code', valueEnc: crypto.encrypt('RETRY-PIN'), position: 0 },
+      });
+      const service = new LegacyCodeRedactionService(prisma, crypto);
+
+      expect(await service.runOnce()).toMatchObject({ skipped: 1 });
+      expect((await prisma.providerCall.findUniqueOrThrow({ where: { id: row.id } })).responseBody).toMatchObject({ pin: 'RETRY-PIN', serial: 'RETRY-SER' });
+      expect(await prisma.systemSetting.findUnique({ where: { key: REDACT_KEY } })).toBeNull();
+      expect(await prisma.supplierHeldResult.count({ where: { orderItemId: itemId } })).toBe(2);
+
+      // بعد إزالة التعارض: التشغيل التالي يحفظ الناقص فقط ثم ينقّح السطر
+      await prisma.supplierHeldResult.delete({ where: { id: stale.id } });
+      expect(await service.runOnce()).toMatchObject({ rows: 1, skipped: 0 });
+      const after = await prisma.providerCall.findUniqueOrThrow({ where: { id: row.id } });
+      expect(JSON.stringify(after.responseBody)).not.toMatch(/RETRY-PIN|RETRY-SER/);
+      const held = await prisma.supplierHeldResult.findMany({ where: { orderItemId: itemId }, orderBy: { position: 'asc' } });
+      expect(held.map((h) => crypto.decrypt(h.valueEnc))).toEqual(['RETRY-PIN', 'RETRY-SER']);
+      expect(await prisma.systemSetting.findUnique({ where: { key: REDACT_KEY } })).not.toBeNull();
     });
   });
 

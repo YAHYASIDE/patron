@@ -36,7 +36,11 @@ describe('LegacyCodeRedactionService', () => {
           }),
         },
         orderResult: { findMany: jest.fn().mockResolvedValue([{ valueEnc: 'enc(DELIVERED-PIN)' }, { valueEnc: 'broken' }]) },
-        supplierHeldResult: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        supplierHeldResult: {
+          createMany: jest.fn().mockResolvedValue({ count: 1 }),
+          // ما حُفظ فعلًا لهذا السطر بعد الإدراج (يُتحقق منه قبل الحذف)
+          findMany: jest.fn().mockResolvedValue([{ position: 1, valueEnc: 'enc(LOST-SERIAL)' }]),
+        },
         $executeRaw: jest.fn().mockResolvedValue(1),
       };
       prisma = {
@@ -74,12 +78,54 @@ describe('LegacyCodeRedactionService', () => {
       expect(tx.$executeRaw).toHaveBeenCalled();
     });
 
-    it('never strips a row when not every missing code could be kept, and does not pick it again', async () => {
+    it('never strips a row when not every missing code could be kept, rolls the copy back, and does not pick it again this run', async () => {
       tx.supplierHeldResult.createMany.mockResolvedValue({ count: 0 });
+      // موضع الرمز مشغول برمز آخر: لم يُحفظ هذا الرمز
+      tx.supplierHeldResult.findMany.mockResolvedValue([{ position: 1, valueEnc: 'enc(OTHER)' }]);
       expect(await service.batch()).toEqual({ rows: 0, held: 0, skipped: 1 });
       expect(tx.$executeRaw).not.toHaveBeenCalled();
+      // الإلغاء برمي خطأ داخل المعاملة، فلا يبقى نسخ ناقص
+      await expect(prisma.$transaction.mock.results[0].value).rejects.toThrow();
       await service.batch();
       expect(prisma.$queryRaw.mock.calls[1].slice(1)).toContainEqual(['c1']);
+    });
+
+    it('a row kept by an earlier partial run is redacted on the next run (idempotent)', async () => {
+      // الإدراج لا يضيف شيئًا (موجود من قبل)، والموجود هو الرمز نفسه
+      tx.supplierHeldResult.createMany.mockResolvedValue({ count: 0 });
+      expect(await service.batch()).toEqual({ rows: 1, held: 0, skipped: 0 });
+      expect(tx.$executeRaw).toHaveBeenCalled();
+    });
+
+    it('does not record the marker while a row is left unredacted, so the next run retries it', async () => {
+      tx.supplierHeldResult.findMany.mockResolvedValue([]);
+      expect(await service.runOnce()).toEqual({ rows: 0, held: 0, skipped: 1 });
+      expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
+
+      tx.supplierHeldResult.findMany.mockResolvedValue([{ position: 1, valueEnc: 'enc(LOST-SERIAL)' }]);
+      expect(await service.runOnce()).toEqual({ rows: 1, held: 1, skipped: 0 });
+      expect(prisma.$queryRaw.mock.calls.at(-1).slice(1)).toContainEqual([]);
+      expect(prisma.systemSetting.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it('a row without an order item keeps its codes encrypted in place, never in plain text', async () => {
+      prisma.$queryRaw.mockResolvedValue([{ id: 'c2', orderItemId: null, providerId: 'fox' }]);
+      tx.providerCall.findUniqueOrThrow.mockResolvedValue({
+        id: 'c2', orderItemId: null, providerId: 'fox', responseBody: { txn_id: 't', pin: 'ORPHAN-PIN', codes: [{ code: 'C1', serial: 'S1' }] },
+      });
+      expect(await service.batch()).toEqual({ rows: 1, held: 0, skipped: 0 });
+      expect(tx.supplierHeldResult.createMany).not.toHaveBeenCalled();
+      const [sql, ...values] = tx.$executeRaw.mock.calls[0];
+      expect(sql.join('?')).toContain(`'codesEnc'`);
+      expect(values).toContain(`enc(${JSON.stringify({ pin: 'ORPHAN-PIN', codes: [{ code: 'C1', serial: 'S1' }] })})`);
+      // لا نص ظاهر للرمز إلا داخل المشفّر
+      expect(JSON.stringify(values.filter((v: unknown) => !(typeof v === 'string' && v.startsWith('enc('))))).not.toContain('ORPHAN-PIN');
+      // السطور بلا بند تُختار أيضًا
+      expect(prisma.$queryRaw.mock.calls[0][0].join('?')).not.toContain('"orderItemId" IS NOT NULL');
+    });
+
+    it('a numeric pin is a code too: kept as a held result, not dropped', () => {
+      expect(plainCodesIn({ pin: 123456789 })).toEqual([{ resultType: 'code', value: '123456789' }]);
     });
 
     it('tells the owner once how many legacy codes were kept, never the codes', async () => {
