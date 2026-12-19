@@ -911,7 +911,8 @@ describe('ProviderEngine', () => {
             prisma.providerCall.updateMany.mock.calls, prisma.supplierHeldResult.createMany.mock.calls, prisma.orderResult.createMany.mock.calls,
           ]);
           expect(written).not.toContain(SECRET);
-          expect(written).toContain('***');
+          // المراقبة لا تحفظ نص المورّد الحر أبدًا (تعمل غالبًا بعد محو بيانات الدخول)
+          expect(prisma.providerCall.create.mock.calls[0][0].data.responseBody).toEqual({});
           expect(sensitive.purgeItem).toHaveBeenCalledWith('item-1');
         });
 
@@ -1021,6 +1022,18 @@ describe('ProviderEngine', () => {
         expect(staff.notify).toHaveBeenCalledWith(expect.objectContaining({
           type: 'supplier.no_resend', priority: 'URGENT', dedupeKey: 'supplier.no_resend:item-1:call-open:inputs_purged',
         }));
+      });
+
+      it('once the login is purged nothing is known to scrub: the supplier free text is not kept at all (raw, errorMessage, lastError)', async () => {
+        const purged = { ...withLogin('ord-1'), inputs: [{ fieldKey: 'password', value: '[purged]', isSensitive: true }] };
+        prisma.orderItem.findUniqueOrThrow.mockResolvedValue(purged);
+        primary.checkStatus.mockResolvedValue({ ...leaky, raw: { order_id: 'ord-1', status: 'failed', error: SECRET, body: { echo: SECRET } } });
+        await engine.pollItem('item-1');
+        expect(stored()).not.toContain(SECRET);
+        expect(stored()).not.toContain('me@example.com');
+        const row = prisma.providerCall.create.mock.calls[0][0].data;
+        expect(row.responseBody).toEqual({ order_id: 'ord-1', status: 'failed' });
+        expect(row.errorMessage).toBe('نص المورّد محجوب: بيانات الدخول مُحيت (supplier_failed)');
       });
 
       it('replay by re-sending (submit) scrubs the supplier text', async () => {

@@ -1,4 +1,4 @@
-import { isPurged, PURGED_VALUE, scrubSecrets, secretsOf } from '../../src/modules/providers/sensitive-inputs';
+import { isPurged, PURGED_VALUE, scrubSecrets, secretsOf, withoutSupplierText } from '../../src/modules/providers/sensitive-inputs';
 import { SensitiveInputsService } from '../../src/modules/providers/sensitive-inputs.service';
 
 describe('sensitive inputs (customer login details)', () => {
@@ -42,6 +42,19 @@ describe('sensitive inputs (customer login details)', () => {
     expect(out.errorMessage).toBe('bad ***');
   });
 
+  it('without the login values, the supplier free text is not kept: identifiers, codes and logic fields stay, errorMessage is fixed', () => {
+    const out = withoutSupplierText({
+      status: 'FAILED' as const, errorCode: 'bad_login', errorMessage: 'login hunter22 refused', retryable: false,
+      raw: { order_id: 'ord-9', status: 'failed', unitPrice: 0.4, lookupFailed: true, needsStaff: 'راجع المورّد', note: 'hunter22', body: { echo: 'hunter22' } },
+    });
+    expect(out).toEqual({
+      status: 'FAILED', errorCode: 'bad_login', retryable: false, errorMessage: 'نص المورّد محجوب: بيانات الدخول مُحيت (bad_login)',
+      raw: { order_id: 'ord-9', status: 'failed', unitPrice: 0.4, lookupFailed: true, needsStaff: 'راجع المورّد' },
+    });
+    const delivered = withoutSupplierText({ status: 'DELIVERED' as const, providerRef: 'r', results: [{ resultType: 'code', value: 'C-1' }], raw: { order_id: 'r', msg: 'x' } });
+    expect(delivered).toEqual({ status: 'DELIVERED', providerRef: 'r', results: [{ resultType: 'code', value: 'C-1' }], raw: { order_id: 'r' } });
+  });
+
   it('collects only live sensitive values (purged and short ones ignored)', () => {
     const decrypt = (v: string) => v.slice(4);
     expect(secretsOf([
@@ -59,6 +72,8 @@ describe('sensitive inputs (customer login details)', () => {
     expect(orderSql).toContain(`it.status IN ('DELIVERED', 'REFUNDED', 'CANCELLED')`);
     expect(orderSql).toContain(`o.status IN ('FAILED', 'REFUNDED', 'CANCELLED')`);
     expect(orderSql).toContain('"isSensitive" = true');
+    // بند له طلب مفتوح عند المورّد: تبقى بياناته (ليمحوها المسوّي من الردود) حتى مهلتها القصوى
+    expect(orderSql).toContain('NOT EXISTS (SELECT 1 FROM provider_calls pc WHERE pc."orderItemId" = it.id AND pc."openOrder" = true)');
     expect(prisma.$executeRaw.mock.calls[0]).toContain(7);
     const quoteSql = (prisma.$executeRaw.mock.calls[1][0] as string[]).join('?');
     expect(quoteSql).toContain(`c.status <> 'ACTIVE'`);

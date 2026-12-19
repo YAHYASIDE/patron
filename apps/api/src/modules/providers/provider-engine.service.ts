@@ -16,7 +16,7 @@ import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
 import { PIN_REF_PREFIX } from './adapters/reloadly.adapter';
 import { SensitiveInputsService } from './sensitive-inputs.service';
-import { isPurged, scrubSecrets, secretsOf } from './sensitive-inputs';
+import { isPurged, scrubSecrets, secretsOf, withoutSupplierText } from './sensitive-inputs';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import {
   CLOSED_STAFF_DELIVERED_CODE, OpenSupplierOrder, RELEASED_CODE, RELEASE_UNPINNED_CODE, findOpenSupplierOrder, findReleasedOrder, isUnconfirmed, refOf, resolveUnresolvedNotice,
@@ -324,7 +324,7 @@ export class ProviderEngine {
     const supplier = await this.registry.credentialsFor(open.providerId);
     const result = isUnconfirmed(open)
       ? await this.replay(item, supplier, open)
-      : await this.settle(item, supplier, open, await this.check(supplier, open.ref!, this.secretsFor(item)), { ref: open.ref! });
+      : await this.settle(item, supplier, open, await this.check(supplier, open.ref!, this.cleanerFor(item.inputs)), { ref: open.ref! });
     if (result.status === 'PROCESSING' && checks >= RECONCILE_ALERT_CHECKS && checks % RECONCILE_ALERT_CHECKS === 0) {
       await this.alertUnresolved(item.id, open.providerId, checks);
     }
@@ -348,7 +348,7 @@ export class ProviderEngine {
     const waiting: FulfilmentResult = { status: item.status === 'PROCESSING' ? 'PROCESSING' : item.status };
     let outcome: FulfilOutcome;
     if (byKey) {
-      outcome = await this.lookup(supplier, key, this.secretsFor(item));
+      outcome = await this.lookup(supplier, key, this.cleanerFor(item.inputs));
     } else {
       // إعادة الإرسال شراءٌ محتمل: لا لبند حُسم بطريق آخر، ولا لطلب أُغلق (استرجاع، إلغاء)، ولا لطلب قديم
       // ربما نسي المورّد مفتاحه. يبقى مفتوحًا وينبَّه المالك ليحسمه مع المورّد.
@@ -601,12 +601,14 @@ export class ProviderEngine {
     const key = row.idempotencyKey ?? (typeof sent === 'string' ? sent : null);
     const ref = refOf(row.responseBody);
     const realRef = ref && !ref.startsWith(UNCONFIRMED_REF_PREFIX) ? ref : null;
-    // بيانات دخول البند (ما لم تُمحَ بعد) لمحوها من رد المورّد قبل حفظه أو حجز أكواده أو التنبيه به
-    const secrets = this.secretsFor({
-      inputs: await this.prisma.orderInput.findMany({ where: { orderItemId: row.orderItemId }, select: { value: true, isSensitive: true } }),
-    });
-    const outcome = realRef ? await this.check(supplier, realRef, secrets)
-      : key && supplier.adapter.lookupByKey ? await this.lookup(supplier, key, secrets) : null;
+    // المراقبة تعمل بعد الحسم، وبيانات الدخول تُمحى معه غالبًا: لا يُحفظ نص المورّد الحر فيها أبدًا، ويُمحى من الباقي
+    // ما بقي من بيانات البند
+    const clean = this.cleanerFor(
+      await this.prisma.orderInput.findMany({ where: { orderItemId: row.orderItemId }, select: { value: true, isSensitive: true } }),
+      true,
+    );
+    const outcome = realRef ? await this.check(supplier, realRef, clean)
+      : key && supplier.adapter.lookupByKey ? await this.lookup(supplier, key, clean) : null;
     if (!outcome) return null;
     const released = row.errorCode === RELEASED_CODE || row.errorCode === RELEASE_UNPINNED_CODE;
     // «سلّم يدويًا وأغلق»: المورّد نفّذ هذا الطلب، فبقاؤه هو نفسه «قيد التنفيذ» ليس شراءً ثانيًا
@@ -688,31 +690,28 @@ export class ProviderEngine {
   }
 
   /**
-   * سؤال المورّد عن طلب بمرجعه؛ استثناء منه لا يثبت شيئًا فيبقى الطلب كما هو. الرد يُمحى منه ما يطابق بيانات دخول
-   * الزبون (secrets) قبل أن يصل إلى أي حفظ (provider_calls، الأكواد المحجوزة) أو تنبيه، في كل مسار يسأل به.
+   * سؤال المورّد عن طلب بمرجعه؛ استثناء منه لا يثبت شيئًا فيبقى الطلب كما هو. الرد يمرّ على clean (cleanerFor) قبل أن
+   * يصل إلى أي حفظ (provider_calls، lastError، الأكواد المحجوزة) أو تنبيه، في كل مسار يسأل به.
    */
-  private async check({ adapter, creds, code }: Supplier, ref: string, secrets: string[]): Promise<FulfilOutcome> {
+  private async check({ adapter, creds, code }: Supplier, ref: string, clean: OutcomeCleaner): Promise<FulfilOutcome> {
     try {
       const outcome = await adapter.checkStatus(ref, creds);
       this.metrics.providerCalls.inc({ provider: code, operation: 'status', result: outcome.status.toLowerCase() });
-      return scrubSecrets(outcome, secrets);
+      return clean(outcome);
     } catch (err) {
-      return scrubSecrets<FulfilOutcome>(
-        { status: 'PENDING', providerRef: ref, raw: { order_id: ref, lookupFailed: true, note: `status_exception: ${(err as Error).message}` } },
-        secrets,
-      );
+      return clean({ status: 'PENDING', providerRef: ref, raw: { order_id: ref, lookupFailed: true, note: `status_exception: ${(err as Error).message}` } });
     }
   }
 
-  /** سؤال المورّد بالمفتاح دون شراء؛ استثناء منه لا يثبت شيئًا فيبقى الطلب «غير مؤكد». يُمحى من الرد ما يطابق بيانات الدخول كما في check. */
-  private async lookup({ adapter, creds, code }: Supplier, idempotencyKey: string, secrets: string[]): Promise<FulfilOutcome> {
+  /** سؤال المورّد بالمفتاح دون شراء؛ استثناء منه لا يثبت شيئًا فيبقى الطلب «غير مؤكد». الرد يمرّ على clean كما في check. */
+  private async lookup({ adapter, creds, code }: Supplier, idempotencyKey: string, clean: OutcomeCleaner): Promise<FulfilOutcome> {
     try {
       const outcome = await adapter.lookupByKey?.(idempotencyKey, creds);
       if (!outcome) return unconfirmed(idempotencyKey, 'lookup_unsupported');
       this.metrics.providerCalls.inc({ provider: code, operation: 'status', result: outcome.status.toLowerCase() });
-      return scrubSecrets(outcome, secrets);
+      return clean(outcome);
     } catch (err) {
-      return scrubSecrets(unconfirmed(idempotencyKey, `lookup_exception: ${(err as Error).message}`), secrets);
+      return clean(unconfirmed(idempotencyKey, `lookup_exception: ${(err as Error).message}`));
     }
   }
 
@@ -769,7 +768,7 @@ export class ProviderEngine {
       outcome = unconfirmed(idempotencyKey, `adapter_exception: ${(err as Error).message}`);
     }
     // ما يعيده المورّد (رسالة خطأ، رد) لا يحمل بيانات دخول الزبون إلى provider_calls أو السجل أو التنبيهات
-    outcome = scrubSecrets(outcome, this.secretsFor(item));
+    outcome = this.cleanerFor(item.inputs)(outcome);
 
     stopTimer();
     this.metrics.providerCalls.inc({ provider: code, operation: 'fulfil', result: outcome.status.toLowerCase() });
@@ -1018,6 +1017,19 @@ export class ProviderEngine {
         return '';
       }
     });
+  }
+
+  /**
+   * منظّف ردود المورّد لبند: يمحو منها بيانات دخول الزبون (scrubSecrets، ولا يمسّ المعرّفات ولا الأكواد). فإن مُحيت
+   * بيانات البند (أو withhold، كالمراقبة) فلا يُعرف ما يُمحى، فلا يُحفظ نص المورّد الحر أصلًا (withoutSupplierText).
+   */
+  private cleanerFor(inputs: Array<{ value: string; isSensitive: boolean }>, withhold = false): OutcomeCleaner {
+    const purged = withhold || inputs.some((i) => i.isSensitive && isPurged(i.value));
+    const secrets = this.secretsFor({ inputs });
+    return (outcome) => {
+      const scrubbed = scrubSecrets(outcome, secrets);
+      return purged ? withoutSupplierText(scrubbed) : scrubbed;
+    };
   }
 
   /** مدخلات الزبون للمورّد: الحساسة تُفكّ هنا فقط؛ الممحوة (بعد التسليم أو 7 أيام) لا تُرسل. */
@@ -1509,6 +1521,9 @@ function sameOrderRef(a: string, b: string): boolean {
   const bare = (ref: string) => (ref.startsWith(PIN_REF_PREFIX) ? ref.slice(PIN_REF_PREFIX.length) : ref);
   return bare(a) === bare(b);
 }
+
+/** ما يمرّ عليه كل رد من المورّد قبل أي حفظ أو تنبيه (ProviderEngine.cleanerFor). */
+type OutcomeCleaner = (outcome: FulfilOutcome) => FulfilOutcome;
 
 /** نتيجة طلب أُرسل ولم يُعرف مصيره: يحلّها ProviderEngine.pollItem بالسؤال بالمفتاح نفسه عند المورّد نفسه. */
 function unconfirmed(idempotencyKey: string, note: string): FulfilOutcome {

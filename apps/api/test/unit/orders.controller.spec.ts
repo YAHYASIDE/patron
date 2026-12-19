@@ -70,6 +70,12 @@ describe('Orders controllers', () => {
     });
   });
 
+  it('revealing held supplier codes is never cached and is rate limited', () => {
+    const handler = OrdersAdminController.prototype.revealHeldResults;
+    expect(Reflect.getMetadata('__headers__', handler)).toEqual([{ name: 'Cache-Control', value: 'private, no-store' }]);
+    expect(Reflect.getMetadata('THROTTLER:LIMITdefault', handler)).toBe(20);
+  });
+
   describe('OrdersAdminController', () => {
     let controller: OrdersAdminController;
     beforeEach(() => { controller = new OrdersAdminController(orders); });

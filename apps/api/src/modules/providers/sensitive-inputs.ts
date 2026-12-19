@@ -42,6 +42,26 @@ const KEEP_KEYS = new Set([
   'idempotencyKey', 'idempotency_key', 'customIdentifier', 'custom_identifier', 'key', 'title', 'kind',
 ]);
 
+/** حقول raw التي يقرؤها المنطق (المرجع، الحالة، السعر، الإشارات)، وحدها تبقى حين لا يُحفظ نص المورّد الحر. */
+const LOGIC_RAW_KEYS = [
+  'order_id', 'txn_id', 'transactionId', 'status', 'kind', 'quantity', 'unitPrice', 'cap', 'lookupFailed', 'needsStaff',
+  'priceAboveCap', 'accountRefusal', 'httpStatus',
+];
+
+/**
+ * نتيجة المورّد بلا أي نص حر منه: حين مُحيت بيانات دخول البند فلا يُعرف ما يُمحى من رده، وفي المراقبة دائمًا.
+ * تبقى المعرّفات والنتائج ورموز الحالة وحقول المنطق (LOGIC_RAW_KEYS)، ويصير errorMessage نصًا ثابتًا برمزه.
+ */
+export function withoutSupplierText<T extends { status: string; raw?: unknown; errorCode?: string; errorMessage?: string }>(outcome: T): T {
+  const raw = outcome.raw && typeof outcome.raw === 'object' && !Array.isArray(outcome.raw) ? (outcome.raw as Record<string, unknown>) : null;
+  const kept = raw ? Object.fromEntries(LOGIC_RAW_KEYS.filter((k) => raw[k] !== undefined).map((k) => [k, raw[k]])) : outcome.raw;
+  return {
+    ...outcome,
+    raw: kept,
+    ...(outcome.errorMessage !== undefined && { errorMessage: `نص المورّد محجوب: بيانات الدخول مُحيت (${outcome.errorCode ?? 'error'})` }),
+  };
+}
+
 /** صيغ القيمة كما قد يردّدها المورّد: كما هي، ومرمّزة في JSON، ومرمّزة في عنوان URL. */
 function forms(secret: string): string[] {
   return [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret)];

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Ip, Param, ParseUUIDPipe, Post, Query, Req, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Ip, Param, ParseUUIDPipe, Post, Query, Req, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Request } from 'express';
@@ -170,6 +170,8 @@ export class OrdersAdminController {
    * أكواد مورّد محجوزة: وصلت بعد أن سُلّم البند أو استُرجع (اشتباه دفع مزدوج). كشفها مدقَّق، ويحتاج
    * صلاحيتي «التسليم اليدوي» و«مخزون الأكواد» معًا.
    */
+  // يعيد أكوادًا مفكوكة: لا تُخزَّن في أي ذاكرة وسيطة، ومعدّل محدود كنقطة كشف أكواد الزبون
+  @Throttle({ default: { limit: 20, ttl: 60_000 } }) @Header('Cache-Control', 'private, no-store')
   @RequirePermissions('orders.fulfil_manual', 'codes.manage') @HttpCode(200) @Post(':id/items/:itemId/held-results/reveal')
   revealHeldResults(
     @Param('id', ParseUUIDPipe) id: string,
