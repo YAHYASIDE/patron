@@ -203,7 +203,8 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
       if (!offer) return fail('not_found', 'Bulk Epin no longer lists this offer', true, { offers: Array.isArray(res?.offers) ? res.offers.length : null });
       const fields = recipientFields(res, offer);
       const filled = fillFields(fields, req.inputs);
-      if ('missing' in filled) return fail(`missing_${filled.missing}`, `This offer needs "${filled.missing}"`, false);
+      // لم يُرسل شيء: حقل لا نملكه هنا قد يملأه مورّد آخر بأسمائه، فلا يُوقف الانتقال إليه
+      if ('missing' in filled) return fail(`missing_${filled.missing}`, `This offer needs "${filled.missing}"`, true);
       params.fields = filled.values;
     }
 
@@ -244,7 +245,8 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
       const e = err as ProviderHttpError;
       const refused = e instanceof ProviderHttpError && e.status !== null ? REFUSALS[e.status] : undefined;
       // رفض موثّق (4xx): لم يُخصم شيء. 422 = بيانات المستلم أو الطلب خاطئة، لن تتغيّر عند مورّد آخر
-      if (refused) return fail(beCode(e.body) ?? refused, e.message, e.status !== 422, safeBody(e.body, e.status));
+      // كل رفض موثّق قابل لإعادة المحاولة عند مورّد آخر، و422 منه (انظر preOrderFailure)
+      if (refused) return fail(beCode(e.body) ?? refused, e.message, true, safeBody(e.body, e.status));
       // مهلة، انقطاع بعد الإرسال، 5xx أو رمز غير موثّق: ربما أُنشئ الطلب. لا شراء آخر.
       return this.unknownOutcome(req.idempotencyKey, e?.message ?? 'create order failed', e?.status ?? null);
     }
@@ -288,7 +290,8 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
       return fail('below_sale_price', `Supplier price ${price} is above what the customer paid (${saleCeiling} per unit)`, true, raw);
     }
     if (maxUnitCost !== undefined && maxUnitCost > 0 && price > maxUnitCost * 1.005) {
-      return fail('price_above_cost', `Supplier price ${price} is above the agreed cost ${maxUnitCost}`, false, raw);
+      // كما في Reloadly (otherMayDeliver): سعر Bulk Epin فوق الحد لا يمنع مورّدًا آخر مربوطًا أرخص
+      return fail('price_above_cost', `Supplier price ${price} is above the agreed cost ${maxUnitCost}`, true, raw);
     }
     return null;
   }
@@ -297,7 +300,9 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
   private preOrderFailure(err: unknown): FulfilOutcome {
     const e = err as ProviderHttpError;
     if (e instanceof ProviderHttpError && e.status !== null && REFUSALS[e.status]) {
-      return fail(beCode(e.body) ?? REFUSALS[e.status], e.message, e.status !== 422, safeBody(e.body, e.status));
+      // 422 قد يعني بيانات لاعب خاطئة أو طلبًا لا يناسب Bulk Epin وحده، والوثائق لا تفرّق بينهما برمز. لم يُخصم
+      // شيء، فيُجرَّب المورّد التالي: إن كانت البيانات خاطئة فعلًا سيرفضها هو أيضًا دون شراء
+      return fail(beCode(e.body) ?? REFUSALS[e.status], e.message, true, safeBody(e.body, e.status));
     }
     return this.toTransportFailure(err);
   }
@@ -575,6 +580,15 @@ function fillFields(fields: Array<{ key: string; required: boolean }>, inputs: R
     else if (f.required) return { missing: f.key.replace(/[^A-Za-z0-9_]/g, '').slice(0, 40) || 'field' };
   }
   return { values };
+}
+
+/**
+ * هل تملأ مدخلات منتجنا (مفاتيح حقول لعبته) حقول المستلم المطلوبة عند Bulk Epin؟ بالقاعدة نفسها التي يملأ
+ * بها الشراء الحقول (fillFields)، فلا يُقترح ربط عرض شحن سيرفضه الشراء لحقل ناقص.
+ */
+export function bulkEpinFieldsCovered(required: string[], inputKeys: string[]): boolean {
+  const inputs = Object.fromEntries(inputKeys.map((k) => [k, 'x']));
+  return !('missing' in fillFields(required.map((key) => ({ key, required: true })), inputs));
 }
 
 function pick(inputs: Record<string, string>, keys: string[]) {

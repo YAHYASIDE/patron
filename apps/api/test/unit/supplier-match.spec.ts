@@ -1,5 +1,5 @@
 import {
-  CsvReader, isCostRow, isGameKey, jaccard, nameTokens, normalizeName, ourTokens, offerTokens, parseExportRow, suggestMatches,
+  CsvReader, isCostRow, isGameKey, requiredFieldsOf, jaccard, nameTokens, normalizeName, ourTokens, offerTokens, parseExportRow, suggestMatches,
   tokensMatch, type MatchProduct, type OfferRow,
 } from '../../src/modules/providers/supplier-match';
 import { headerLine, rowLine, type ExportRow } from '../../src/modules/providers/price-export';
@@ -123,6 +123,52 @@ describe('tokensMatch', () => {
   });
 });
 
+describe('tokensMatch: real pairs (payment review)', () => {
+  const T = (a: string, b: string, extra: Partial<ExportRow> = {}) => tokensMatch(ours(a, extra), offer(b));
+
+  it.each([
+    ['PlayStation Plus Essential 3 Months (US)', 'PlayStation Plus Essential 3 Months Egypt'],
+    ['PlayStation Plus Essential 1 Month', 'PlayStation Plus Essential 1 Month Lebanon'],
+    ['Xbox Game Pass Ultimate 1 Month', 'Xbox Game Pass Ultimate 1 Month Kuwait'],
+    ['Xbox Game Pass Ultimate 1 Month', 'Xbox Game Pass Ultimate 1 Month Trial'],
+    ['Free Fire 100 Diamonds', 'Free Fire 100 Diamonds Pakistan'],
+    ['Free Fire 100 Diamonds', 'Free Fire 100 Diamonds (PK)'],
+    ['Free Fire 100 Diamonds', 'Free Fire 100 Diamonds Bangladesh'],
+    ['Free Fire 100 Diamonds', 'Free Fire 100 Diamonds Vietnam'],
+    ['Free Fire 100 Diamonds', 'Free Fire 100 Diamonds Thailand'],
+    ['Free Fire 100 Diamonds', 'Free Fire (LATAM) - 100 Diamonds'],
+    ['Call of Duty Mobile 80 CP', 'Call of Duty Warzone 80 CP'],
+    ['Apex Legends 1000 Coins', 'Apex Legends Mobile 1000 Coins'],
+    ['Clash of Clans 500 Gems', 'Clash of Clans 500 Gems iOS'],
+    ['Google Play 10 USD (US)', 'Google Play 10 USD'],
+    ['Google Play 10 USD', 'Google Play (US) - 10 USD'],
+  ])('%s ≠ %s', (a, b) => {
+    expect(T(a, b)).toBe(false);
+  });
+
+  it.each([
+    ['PUBG Mobile 60 UC', 'PUBG Mobile (Auto) - 60 UC', {}],
+    ['PUBG Mobile — 1200 + 120 UC (GLOBAL)', 'PUBG Mobile (Global) - 1200 + 120 UC', {}],
+    ['Mobile Legends Gift Card - 56 Diamonds', 'Mobile Legends Voucher (Global) - 56 Diamonds', {}],
+    ['Netflix US - Netflix $30', 'Netflix (US) - 30 USD', { value: '30 USD', country: 'US', region: 'US' }],
+    ['Playstation Network US - USA $25', 'PlayStation (US) - 25 USD', { value: '25 USD' }],
+    ['Xbox US - Xbox Live US $50', 'Xbox Gift Cards (US) - 50 USD', { country: 'US' }],
+    ['XBOX Live Prepaids - PLN - XBOX Live 70 PLN Prepaid Card PL - Xbox - Other', 'Xbox Gift Cards (PL) - 70 PLN', { value: '70 PLN', country: 'PL', category: 'بطاقات هدايا (Xbox)' }],
+    ['XBOX Live Prepaids - EUR DE - XBOX Live EUR 15 Prepaid Card DE - Xbox - Germany', 'Xbox Gift Cards (DE) - 15 EUR', { value: '15 EUR', country: 'DE', region: 'DE', category: 'بطاقات هدايا (Xbox)' }],
+    ['Amazon ASIA - Amazon TRY 1 Gift Card TR - Other - Asia', 'Amazon (TR) - 1 TRY', { value: '1 TRY', country: 'TR', region: 'Asia', category: 'بطاقات هدايا (Other)' }],
+    ['3 Months Telegram Premium', 'Telegram Premium - 3 Months', {}],
+    ['Telegram Stars 50', 'Telegram Stars - 50 Stars', {}],
+    ['Bigo Live Diamonds - bigo 200', 'Bigo Live - 200 Diamonds', {}],
+    ['Minecraft - 3500 Minecoins', 'Minecraft (Minecoins) - 3500 Minecoins', {}],
+  ])('%s = %s', (a, b, extra) => {
+    expect(T(a, b, extra as Partial<ExportRow>)).toBe(true);
+  });
+
+  it('a European card bought in one country does not match the EU-wide offer', () => {
+    expect(T('Twitch EUR 15 Gift Card IE - Other - Europe', 'Twitch (EU) - 15 EUR', { value: '15 EUR', country: 'IE', region: 'Europe', category: 'بطاقات هدايا (Other)' })).toBe(false);
+  });
+});
+
 describe('isGameKey', () => {
   it('excludes Steam, Xbox One, CD keys, editions, PC and the game-keys category', () => {
     expect(isGameKey({ name: 'Steam Wallet 20 USD', category: 'بطاقات هدايا' })).toBe(true);
@@ -194,6 +240,18 @@ describe('suggestMatches', () => {
     ];
     const out = suggestMatches(rows, T, new Map([['A', product('A')], ['B', product('B')]]), new Set());
     expect(out.map((s) => s.productSku)).toEqual(['A']);
+  });
+
+  it('a top-up whose recipient fields our product cannot fill is not suggested', () => {
+    const rows = base();
+    rows[2] = { ...rows[2], notes: 'حقول المستلم: player_id، server' };
+    rows[3] = { ...rows[3], notes: 'حقول المستلم: player_id' };
+    const out = suggestMatches(rows, T, products({ inputKeys: ['player_id'] }), new Set());
+    expect(out.map((s) => s.productSku)).toEqual(['TOP-PUBG-325']);
+    expect(suggestMatches(rows, T, products({ inputKeys: ['player_id', 'zone_id'] }), new Set())).toHaveLength(2);
+    expect(suggestMatches(rows, T, products({ inputKeys: [] }), new Set())).toEqual([]);
+    expect(requiredFieldsOf('يحتاج الخادم أو المنطقة')).toEqual(['server']);
+    expect(requiredFieldsOf('')).toEqual([]);
   });
 
   it('game keys and editions never match', () => {

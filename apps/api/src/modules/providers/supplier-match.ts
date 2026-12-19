@@ -5,6 +5,7 @@
  * المطابقة محافظة عمدًا: اقتراح ناقص أهون من ربط منتج بعرض لمنطقة أو فئة أخرى.
  */
 import { COLUMNS, type ExportRow } from './price-export';
+import { bulkEpinFieldsCovered } from './adapters/bulkepin.adapter';
 
 /** رمز المورّد الجديد ← اسمه في عمود «المورد» في الملف. */
 export const MATCH_SUPPLIERS: Readonly<Record<string, string>> = { bulkepin: 'Bulk Epin', fazercards: 'FazerCards' };
@@ -148,62 +149,80 @@ const CURRENCIES = new Set([
   'xof', 'xaf',
 ]);
 
-const REGIONS = new Set([
-  'us', 'uk', 'eu', 'tr', 'sa', 'ae', 'br', 'in', 'id', 'my', 'ph', 'ca', 'au', 'jp', 'pl', 'mx', 'de', 'fr', 'it', 'es', 'nl', 'latam',
-  'mena', 'gcc', 'sg', 'kr', 'na', 'asia', 'row', 'at', 'be', 'ch', 'se', 'no', 'dk', 'fi', 'ie', 'pt', 'gr', 'cz', 'hu', 'ro', 'bg',
-  'sk', 'si', 'hr', 'nz', 'za', 'eg', 'ma', 'dz', 'tn', 'kw', 'qa', 'bh', 'om', 'jo', 'lb', 'iq', 'th', 'vn', 'hk', 'tw', 'cn', 'pk',
-  'bd', 'ng', 'ke', 'ar', 'cl', 'co', 'pe', 'ua', 'ru', 'kz', 'il', 'mr', 'ml', 'sn',
-]);
+/** رموز الدول ISO 3166-1 (حرفان؛ gb تُكتب uk). */
+const ISO2 = new Set((
+  'ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl bm bn bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck '
+  + 'cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg eh er es et fi fj fk fm fo fr ga gd ge gf gg gh gi gl gm gn gp gq gr gs gt '
+  + 'gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly '
+  + 'ma mc md me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn '
+  + 'pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt '
+  + 'tv tw tz ua ug uk um us uy uz va vc ve vg vi vn vu wf ws xk ye yt za zm zw'
+).split(' '));
 
-/** رموز مناطق تشبه كلمات إنجليزية: تُعدّ منطقة فقط إن كُتبت بحروف كبيرة منفصلة (ID، IN…) أو جاءت من عمود الدولة. */
-const AMBIGUOUS = new Set(['in', 'id', 'it', 'no', 'at', 'be', 'my', 'na', 'row', 'co', 'ma', 'ar', 'om', 'us']);
+/** مناطق واسعة: تُحذف من مجموعة المنطقة إن وُجدت معها دولة بعينها (وسم المورّد للمجموعة لا هوية المنتج). */
+const BROAD = new Set(['eu', 'asia', 'row', 'na', 'latam', 'mena', 'gcc', 'apac', 'emea']);
+
 /**
- * في اسم منتجنا تكون هذه منطقة فقط بين قوسين أو من عمودَي الدولة والمنطقة: «Player ID» ليست إندونيسيا، ومنطقة
- * زائدة في منتجنا توسّع ما يطابقه (عكس الأمان).
+ * رموز تُعدّ منطقة أينما كُتبت (بحروف صغيرة أيضًا): لا تشبه كلمة إنجليزية ولا اسم منتج. غيرها من رموز ISO
+ * لا يُعدّ منطقة إلا بين قوسين أو بحروف كبيرة منفصلة أو من عمود الدولة.
  */
-const STRICT_OURS = new Set(['in', 'id', 'it', 'no', 'at', 'be', 'na', 'co', 'ma', 'ar', 'om']);
+const PLAIN_REGIONS = new Set([
+  'uk', 'eu', 'tr', 'sa', 'ae', 'br', 'ph', 'ca', 'au', 'jp', 'pl', 'mx', 'de', 'fr', 'es', 'nl', 'latam', 'mena', 'gcc', 'sg', 'kr', 'asia',
+  'ch', 'se', 'dk', 'fi', 'ie', 'pt', 'gr', 'cz', 'hu', 'ro', 'bg', 'sk', 'hr', 'nz', 'za', 'eg', 'dz', 'tn', 'kw', 'qa', 'bh', 'jo', 'lb',
+  'iq', 'th', 'vn', 'hk', 'tw', 'cn', 'pk', 'bd', 'ng', 'ke', 'cl', 'ua', 'ru', 'kz', 'il', 'mr', 'ml', 'sn', 'apac', 'emea',
+]);
+/** رموز ISO هي أيضًا كلمات في أسماء المنتجات (PS Plus، Apple TV، GG، CD Key، AI): لا تُعدّ منطقة إلا بين قوسين. */
+const PRODUCT_WORDS = new Set(['ps', 'tv', 'gg', 'cd', 'fm', 'ai', 'pc', 'vip', 'xp']);
+/**
+ * في اسم منتجنا تكون هذه منطقة فقط بين قوسين أو من عمود الدولة: «Player ID» ليست إندونيسيا.
+ * (في اسم العرض تُعدّ منطقة إن كُتبت بحروف كبيرة: منطقة زائدة في العرض تمنع التطابق، وهذا الجانب الآمن.)
+ */
+const STRICT_OURS = new Set(['in', 'id', 'it', 'no', 'at', 'be', 'na', 'co', 'ma', 'ar', 'om', 'is', 'to', 'so', 'do', 'me', 'am', 'as', 'by', 'go', 'my', 'us', 'mt', 'st', 'pa', 'pe', 'ge', 'la', 'li', 'lt']);
 
-/** أسماء مناطق طويلة ← رمزها. */
-const REGION_ALIASES: Array<[RegExp, string]> = [
-  [/\bunited states( of america)?\b/g, 'us'],
-  [/\busa\b/g, 'us'],
-  [/\bunited kingdom\b/g, 'uk'],
-  [/\bgreat britain\b/g, 'uk'],
-  [/\bgb\b/g, 'uk'],
-  [/\beurope(an)?\b/g, 'eu'],
-  [/\bnorth america\b/g, 'na'],
-  [/\blatin america\b/g, 'latam'],
-  [/\bmiddle east\b/g, 'mena'],
-  [/\bsaudi arabia\b/g, 'sa'],
-  [/\bunited arab emirates\b/g, 'ae'],
-  [/\buae\b/g, 'ae'],
-  [/\bksa\b/g, 'sa'],
-  [/\bturkey\b|\bturkiye\b/g, 'tr'],
-  [/\bbrazil\b/g, 'br'],
-  [/\bindia\b/g, 'in'],
-  [/\bindonesia\b/g, 'id'],
-  [/\bmalaysia\b/g, 'my'],
-  [/\bphilippines\b/g, 'ph'],
-  [/\bsingapore\b/g, 'sg'],
-  [/\bcanada\b/g, 'ca'],
-  [/\baustralia\b/g, 'au'],
-  [/\bjapan\b/g, 'jp'],
-  [/\bpoland\b/g, 'pl'],
-  [/\bmexico\b/g, 'mx'],
-  [/\bgermany\b/g, 'de'],
-  [/\bfrance\b/g, 'fr'],
-  [/\bitaly\b/g, 'it'],
-  [/\bspain\b/g, 'es'],
-  [/\bnetherlands\b/g, 'nl'],
-  [/\bkorea\b/g, 'kr'],
-  [/\brest of (the )?world\b/g, 'row'],
+/** أسماء الدول والمناطق بالإنجليزية ← رمزها (الأطول أولًا: «south africa» قبل «africa»). */
+const COUNTRY_NAMES: ReadonlyArray<[string, string]> = ([
+  ['united states of america', 'us'], ['united states', 'us'], ['usa', 'us'], ['america', 'us'],
+  ['united kingdom', 'uk'], ['great britain', 'uk'], ['britain', 'uk'], ['england', 'uk'], ['gb', 'uk'],
+  ['european union', 'eu'], ['europe', 'eu'], ['european', 'eu'], ['north america', 'na'], ['latin america', 'latam'],
+  ['middle east', 'mena'], ['rest of the world', 'row'], ['rest of world', 'row'], ['asia pacific', 'apac'],
+  ['saudi arabia', 'sa'], ['ksa', 'sa'], ['saudi', 'sa'], ['united arab emirates', 'ae'], ['uae', 'ae'], ['emirates', 'ae'],
+  ['turkey', 'tr'], ['turkiye', 'tr'], ['brazil', 'br'], ['brasil', 'br'], ['india', 'in'], ['indonesia', 'id'], ['malaysia', 'my'],
+  ['philippines', 'ph'], ['singapore', 'sg'], ['canada', 'ca'], ['australia', 'au'], ['japan', 'jp'], ['poland', 'pl'],
+  ['mexico', 'mx'], ['germany', 'de'], ['france', 'fr'], ['italy', 'it'], ['spain', 'es'], ['netherlands', 'nl'], ['holland', 'nl'],
+  ['south korea', 'kr'], ['korea', 'kr'], ['egypt', 'eg'], ['kuwait', 'kw'], ['lebanon', 'lb'], ['pakistan', 'pk'],
+  ['bangladesh', 'bd'], ['vietnam', 'vn'], ['viet nam', 'vn'], ['thailand', 'th'], ['qatar', 'qa'], ['bahrain', 'bh'], ['oman', 'om'],
+  ['jordan', 'jo'], ['iraq', 'iq'], ['iran', 'ir'], ['syria', 'sy'], ['yemen', 'ye'], ['palestine', 'ps'], ['israel', 'il'],
+  ['morocco', 'ma'], ['algeria', 'dz'], ['tunisia', 'tn'], ['libya', 'ly'], ['sudan', 'sd'], ['mauritania', 'mr'], ['senegal', 'sn'],
+  ['mali', 'ml'], ['nigeria', 'ng'], ['kenya', 'ke'], ['ghana', 'gh'], ['south africa', 'za'], ['ethiopia', 'et'], ['tanzania', 'tz'],
+  ['uganda', 'ug'], ['cameroon', 'cm'], ['ivory coast', 'ci'], ['cote d ivoire', 'ci'], ['china', 'cn'], ['hong kong', 'hk'],
+  ['taiwan', 'tw'], ['macau', 'mo'], ['nepal', 'np'], ['sri lanka', 'lk'], ['myanmar', 'mm'], ['cambodia', 'kh'], ['laos', 'la'],
+  ['mongolia', 'mn'], ['kazakhstan', 'kz'], ['uzbekistan', 'uz'], ['afghanistan', 'af'], ['russia', 'ru'], ['ukraine', 'ua'],
+  ['belarus', 'by'], ['romania', 'ro'], ['bulgaria', 'bg'], ['hungary', 'hu'], ['czech republic', 'cz'], ['czechia', 'cz'],
+  ['slovakia', 'sk'], ['slovenia', 'si'], ['croatia', 'hr'], ['serbia', 'rs'], ['greece', 'gr'], ['cyprus', 'cy'], ['malta', 'mt'],
+  ['portugal', 'pt'], ['ireland', 'ie'], ['belgium', 'be'], ['luxembourg', 'lu'], ['austria', 'at'], ['switzerland', 'ch'],
+  ['denmark', 'dk'], ['norway', 'no'], ['sweden', 'se'], ['finland', 'fi'], ['iceland', 'is'], ['estonia', 'ee'], ['latvia', 'lv'],
+  ['lithuania', 'lt'], ['new zealand', 'nz'], ['argentina', 'ar'], ['chile', 'cl'], ['colombia', 'co'], ['peru', 'pe'],
+  ['venezuela', 've'], ['ecuador', 'ec'], ['bolivia', 'bo'], ['paraguay', 'py'], ['uruguay', 'uy'], ['guatemala', 'gt'],
+  ['honduras', 'hn'], ['nicaragua', 'ni'], ['costa rica', 'cr'], ['panama', 'pa'], ['el salvador', 'sv'], ['dominican republic', 'do'],
+  ['puerto rico', 'pr'], ['jamaica', 'jm'], ['haiti', 'ht'], ['cuba', 'cu'],
+] as Array<[string, string]>).sort((a, b) => b[0].length - a[0].length);
+
+const NAME_RES: ReadonlyArray<[RegExp, string]> = COUNTRY_NAMES.map(([name, code]) => [new RegExp(`\\b${name}\\b`, 'g'), code]);
+
+/** صيغ مختلفة للاسم نفسه (قبل التقطيع). */
+const SYNONYMS: ReadonlyArray<[RegExp, string]> = [
+  [/\bplay ?station network\b|\bpsn\b|\bplay station\b/g, 'playstation'],
+  [/\bxbox live\b/g, 'xbox'],
 ];
 
-/** كلمات لا تميّز منتجًا من آخر (أو تتعلق بطريقة التسليم لا بالمنتج)، ورموز المناطق الملتبسة حين لا تكون منطقة. */
+/**
+ * كلمات لا تميّز منتجًا من آخر (طريقة التسليم أو نوع البطاقة). كلمات المنصة (mobile، ios، android، pc، xbox،
+ * playstation، switch، steam، trial) ليست هنا: تميّز منتجًا من آخر.
+ */
 const FILLER = new Set([
-  'auto', 'direct', 'topup', 'top', 'up', 'the', 'mobile', 'id', 'via', 'player', 'game', 'gift', 'card', 'cards', 'code', 'pin', 'wallet',
-  'voucher', 'digital', 'key', 'account', 'redeem', 'recharge', 'and', 'of', 'for', 'in', 'with', 'bonus', 'plus', 'x', 'other',
-  ...AMBIGUOUS,
+  'auto', 'direct', 'topup', 'top', 'up', 'the', 'id', 'via', 'player', 'game', 'gift', 'card', 'code', 'pin', 'wallet',
+  'voucher', 'digital', 'key', 'account', 'redeem', 'recharge', 'and', 'of', 'for', 'in', 'with', 'bonus', 'x', 'other', 'prepaid',
+  ...STRICT_OURS,
 ]);
 /** لا تُحسب منطقة ولا كلمة. */
 const IGNORED = new Set(['global', 'international', 'worldwide', 'ww']);
@@ -223,13 +242,14 @@ export function normalizeName(text: string): string {
   for (let i = 0; i < 3; i++) s = s.replace(/(\d)[, \u00a0\u202f](\d{3})(?!\d)/g, '$1$2');
   // 10.50 ← 10d5: كسر عشري لا يُفكّك إلى عددين
   s = s.replace(/(\d+)\.(\d+)/g, (m) => String(Number(m)).replace('.', 'd'));
+  for (const [re, to] of SYNONYMS) s = s.replace(re, ` ${to} `);
   return s;
 }
 
-/** يستخرج أسماء المناطق الطويلة (United States ← us) من نص موحّد، ويعيد النص دونها. */
-function takeAliases(s: string, regions: Set<string>): string {
-  let out = s;
-  for (const [re, code] of REGION_ALIASES) {
+/** يستخرج أسماء الدول والمناطق (Egypt ← eg) من نص موحّد، ويعيد النص دونها. */
+function takeCountryNames(s: string, regions: Set<string>): string {
+  let out = s.replace(/[^a-z0-9 ]+/g, ' ');
+  for (const [re, code] of NAME_RES) {
     out = out.replace(re, () => {
       regions.add(code);
       return ' ';
@@ -248,10 +268,22 @@ function marked(text: string): { upper: Set<string>; parens: Set<string> } {
   return { upper, parens };
 }
 
+const regionCode = (t: string) => (t === 'gb' ? 'uk' : t);
+const isRegionCode = (t: string) => ISO2.has(t) || PLAIN_REGIONS.has(t) || t === 'gb';
+
+/** مفرد الكلمة بلا s الجمع (coins ← coin، months ← month)، على الجانبين بالقاعدة نفسها. */
+const singular = (w: string) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w);
+
+/** منطقة واسعة مع دولة بعينها لا تُحسب (Amazon ASIA … TR = تركيا). */
+export function normalizeRegions(regions: Set<string>): Set<string> {
+  const specific = [...regions].filter((r) => !BROAD.has(r));
+  return specific.length ? new Set(specific) : regions;
+}
+
 /**
  * يقطّع نصًا: الأعداد، العملات، المناطق، والكلمات الباقية دون الحشو والكلمات ذات الحرف الواحد.
- * `extraRegions`: رموز من عمودَي الدولة والمنطقة (تُعدّ منطقة دائمًا). `side`: «ours» لمنتجنا (رموز ملتبسة
- * أقل تُعدّ منطقة)، «offer» للعرض الجديد (كل رمز كبير يُعدّ منطقة، فيضيق التطابق).
+ * `extraRegions`: رموز من عمود الدولة (تُعدّ منطقة دائمًا). `side`: «ours» لمنتجنا (رموز ملتبسة أقل تُعدّ منطقة)،
+ * «offer» للعرض الجديد (كل رمز كبير يُعدّ منطقة، فيضيق التطابق).
  */
 export function nameTokens(text: string, extraRegions: Iterable<string> = [], side: 'ours' | 'offer' = 'offer'): NameTokens {
   const { upper, parens } = marked(text);
@@ -259,7 +291,7 @@ export function nameTokens(text: string, extraRegions: Iterable<string> = [], si
   const currencies = new Set<string>();
   const regions = new Set<string>();
   const words = new Set<string>();
-  const clean = takeAliases(normalizeName(text), regions).replace(/[^a-z0-9 ]+/g, ' ');
+  const clean = takeCountryNames(normalizeName(text), regions);
   for (const t of clean.split(/\s+/)) {
     if (!t || IGNORED.has(t)) continue;
     if (/^\d+$/.test(t)) {
@@ -270,36 +302,55 @@ export function nameTokens(text: string, extraRegions: Iterable<string> = [], si
       currencies.add(t);
       continue;
     }
-    if (REGIONS.has(t)) {
-      const isRegion = !AMBIGUOUS.has(t) || parens.has(t) || (upper.has(t) && !(side === 'ours' && STRICT_OURS.has(t)));
-      if (isRegion) {
-        regions.add(t);
+    if (isRegionCode(t)) {
+      const asWritten = parens.has(t)
+        || (PLAIN_REGIONS.has(t) && !PRODUCT_WORDS.has(t))
+        || (upper.has(t) && !PRODUCT_WORDS.has(t) && !(side === 'ours' && STRICT_OURS.has(t)));
+      if (asWritten) {
+        regions.add(regionCode(t));
         continue;
       }
     }
-    if (FILLER.has(t) || t.length < 2) continue;
-    words.add(t);
+    const w = singular(t);
+    if (FILLER.has(w) || FILLER.has(t) || w.length < 2) continue;
+    words.add(w);
   }
-  for (const r of extraRegions) regions.add(r);
-  return { numbers: [...numbers].sort(), currencies, regions, words };
+  for (const r of extraRegions) regions.add(regionCode(r));
+  return { numbers: [...numbers].sort(), currencies, regions: normalizeRegions(regions), words };
 }
 
-/** رموز منطقة من عمودَي الدولة والمنطقة: ما كان رمزًا أو اسمًا معروفًا فقط (النص العربي و«Other» يُتركان). */
+/** رموز منطقة من عمود (رمز ISO أو اسم دولة)؛ النص العربي و«Other» يُتركان. */
 export function columnRegions(...cols: string[]): string[] {
   const out = new Set<string>();
   for (const c of cols) {
-    const s = takeAliases(normalizeName(c), out).replace(/[^a-z0-9 ]+/g, ' ');
-    for (const t of s.split(/\s+/)) if (t && REGIONS.has(t)) out.add(t);
+    const s = takeCountryNames(normalizeName(c), out);
+    for (const t of s.split(/\s+/)) if (t && isRegionCode(t)) out.add(regionCode(t));
   }
   return [...out];
 }
 
-/** تقطيع منتجنا: اسم عرض المورّد الحالي + عمود القيمة + الدولة والمنطقة. */
-export function ourTokens(r: OfferRow): NameTokens {
-  return nameTokens(`${r.name} ${r.value}`, columnRegions(r.country, r.region), 'ours');
+/**
+ * GamesDrop يلحق باسم العرض «- <المنصة> - <المنطقة>» (المنصة نفسها في عمود الفئة بين قوسين): وسم المورّد لا
+ * جزء من اسم المنتج، فيُحذف (الدولة تأتي من عمودها).
+ */
+function withoutSupplierSuffix(r: OfferRow): string {
+  const platform = /\(([^()]+)\)\s*$/.exec(r.category)?.[1]?.trim();
+  if (!platform) return r.name;
+  const esc = platform.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return r.name.replace(new RegExp(`\\s+-\\s+${esc}\\s+-\\s+[^-]*$`, 'i'), '');
 }
 
-/** تقطيع العرض الجديد: اسمه + عمود الدولة (يضيّق المطابقة فقط). */
+/**
+ * تقطيع منتجنا: اسم عرض المورّد الحالي + عمود القيمة + عمود الدولة. عمود «المنطقة» يُستعمل فقط إن لم يذكر
+ * الاسم ولا الدولة منطقة (هو غالبًا وسم مجموعة: Europe، Asia).
+ */
+export function ourTokens(r: OfferRow): NameTokens {
+  const t = nameTokens(`${withoutSupplierSuffix(r)} ${r.value}`, columnRegions(r.country), 'ours');
+  if (t.regions.size === 0) for (const c of columnRegions(r.region)) t.regions.add(c);
+  return { ...t, regions: normalizeRegions(t.regions) };
+}
+
+/** تقطيع العرض الجديد: اسمه + عمود الدولة. */
 export function offerTokens(r: OfferRow): NameTokens {
   return nameTokens(r.name, columnRegions(r.country), 'offer');
 }
@@ -320,14 +371,16 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
 const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((x) => b.has(x));
 
 /**
- * هل العرض الجديد هو منتجنا نفسه؟ الأعداد نفسها (ولا بد من عدد)، العملة نفسها إن ذكرها الاثنان، تشابه الكلمات
- * ≥ 0.75، وأمان المنطقة: منطقة العرض فارغة أو جزء من منطقة منتجنا (بطاقة لاتينية أو ماليزية لا تطابق منتجًا
- * بلا منطقة).
+ * هل العرض الجديد هو منتجنا نفسه؟
+ * - الأعداد نفسها (ولا بد من عدد)، والعملة نفسها إن ذكرها الاثنان؛
+ * - كل كلمة مميِّزة في العرض موجودة في منتجنا (لا Warzone ولا iOS ولا Trial زائدة)، وتشابه الكلمات ≥ 0.75؛
+ * - المنطقة نفسها تمامًا: منتج إقليمي لا يطابق عرضًا بلا منطقة، ومنتج بلا منطقة لا يطابق عرضًا إقليميًا.
  */
 export function tokensMatch(ours: NameTokens, offer: NameTokens): boolean {
   if (!ours.numbers.length || ours.numbers.join(' ') !== offer.numbers.join(' ')) return false;
   if (ours.currencies.size && offer.currencies.size && !sameSet(ours.currencies, offer.currencies)) return false;
-  if ([...offer.regions].some((r) => !ours.regions.has(r))) return false;
+  if (!sameSet(ours.regions, offer.regions)) return false;
+  if ([...offer.words].some((w) => !ours.words.has(w))) return false;
   return jaccard(ours.words, offer.words) >= 0.75;
 }
 
@@ -344,6 +397,20 @@ export interface MatchProduct {
   activeSuppliers: Set<string>;
   /** له ربط (مفعّل أو لا) عند المورّد الجديد. */
   linkedToTarget: boolean;
+  /** مفاتيح حقول اللعبة التي يملؤها الزبون (player_id، zone_id…). */
+  inputKeys?: string[];
+}
+
+/**
+ * حقول المستلم التي يطلبها عرض شحن، من ملاحظات الملف: Bulk Epin «حقول المستلم: a، b»، وFazerCards «يحتاج الخادم
+ * أو المنطقة» (حقل خادم).
+ */
+export function requiredFieldsOf(notes: string): string[] {
+  const out: string[] = [];
+  const m = /حقول المستلم:\s*([^؛]+)/.exec(notes);
+  if (m) out.push(...m[1].split(/[،,]/).map((f) => f.trim()).filter(Boolean));
+  if (notes.includes('يحتاج الخادم أو المنطقة')) out.push('server');
+  return out;
 }
 
 export interface MatchSuggestion {
@@ -415,6 +482,9 @@ export function suggestMatches(
         if (cand.row.priceUsd! >= currentCost * MIN_SAVING_FACTOR) continue;
         // شحن مباشر لا يُستبدل برمز ولا العكس: الزبون ينتظر ما اشتراه
         if (ours.delivery && cand.row.delivery && ours.delivery !== cand.row.delivery) continue;
+        // عرض شحن يطلب حقلًا لا يملؤه زبوننا (رقم خادم مثلًا) سيُرفض عند الشراء: لا يُقترح
+        const fields = requiredFieldsOf(cand.row.notes);
+        if (fields.length && !bulkEpinFieldsCovered(fields, p.inputKeys ?? [])) continue;
         if (best && best.priceUsd! <= cand.row.priceUsd!) continue;
         if (tokensMatch(t, cand.tokens)) best = cand.row;
       }

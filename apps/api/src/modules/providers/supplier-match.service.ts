@@ -9,14 +9,22 @@ import {
   type MatchProduct, type MatchSuggestion, type OfferRow,
 } from './supplier-match';
 
+/** ملف أقدم من هذا لا يُعتمد: الأسعار تتغيّر، وحدّ الشراء يُبنى على تكلفة اليوم. */
+export const MAX_EXPORT_AGE_MS = 48 * 60 * 60_000;
+
+/** مفاتيح حقول اللعبة (inputSchema: [{ key, … }]). */
+function inputKeysOf(schema: unknown): string[] {
+  if (!Array.isArray(schema)) return [];
+  return schema.flatMap((f) => (f && typeof f === 'object' && typeof (f as { key?: unknown }).key === 'string' ? [(f as { key: string }).key] : []));
+}
+
 /** رموز المنتجات في استعلام واحد (حدّ معاملات PostgreSQL). */
 const SKU_CHUNK = 5000;
-/** أعلى أولوية يقبلها LinkProductDto. */
-const MAX_PRIORITY = 100;
 
 export const NO_EXPORT_REASON = 'لا يوجد ملف أسعار بعد. شغّل «تصدير أسعار الشراء» من صفحة «المورّدون»، وانتظر حتى ينتهي، ثم عد إلى هنا.';
 const noOffersReason = (label: string) =>
   `ملف الأسعار الأخير لا يحوي عروض ${label} بأسعار. تأكد أن المورّد متصل، ثم أعد «تصدير أسعار الشراء».`;
+export const STALE_EXPORT_REASON = 'ملف الأسعار الأخير أقدم من 48 ساعة، والأسعار تتغيّر. شغّل «تصدير أسعار الشراء» من جديد من صفحة «المورّدون»، ثم عد إلى هنا.';
 const NOTHING_CHEAPER_REASON = 'لا يوجد الآن منتج نبيعه بسعر أعلى من عرض مطابق عند هذا المورّد.';
 
 export const SKIP_REASONS = {
@@ -86,7 +94,7 @@ export class SupplierMatchService {
       const found = await this.prisma.product.findMany({
         where: { sku: { in: skus.slice(i, i + SKU_CHUNK) }, deletedAt: null },
         select: {
-          id: true, sku: true, nameAr: true, sellPrice: true, currency: true, delivery: true,
+          id: true, sku: true, nameAr: true, sellPrice: true, currency: true, delivery: true, game: { select: { inputSchema: true } },
           providers: { select: { providerId: true, isActive: true, priority: true, provider: { select: { code: true, isActive: true } } } },
         },
       });
@@ -104,6 +112,7 @@ export class SupplierMatchService {
           activeSuppliers: active,
           linkedToTarget: p.providers.some((l) => l.providerId === providerId),
           priorities: p.providers.filter((l) => l.isActive).map((l) => l.priority),
+          inputKeys: inputKeysOf(p.game?.inputSchema),
         });
       }
     }
@@ -111,8 +120,13 @@ export class SupplierMatchService {
   }
 
   private async compute(providerId: string, label: string) {
-    const [status, rows] = await Promise.all([this.exports.status(), this.readRows(label)]);
+    const status = await this.exports.status();
     const exportFinishedAt = status?.lastFile?.finishedAt ?? null;
+    const finished = exportFinishedAt ? Date.parse(exportFinishedAt) : NaN;
+    if (exportFinishedAt && !(Date.now() - finished <= MAX_EXPORT_AGE_MS)) {
+      return { exportFinishedAt, reason: STALE_EXPORT_REASON, items: [] as MatchSuggestion[], products: new Map() };
+    }
+    const rows = exportFinishedAt ? await this.readRows(label) : null;
     if (!rows) return { exportFinishedAt, reason: NO_EXPORT_REASON, items: [] as MatchSuggestion[], products: new Map() };
     if (!rows.some((r) => r.supplier === label && r.priceUsd !== null)) {
       return { exportFinishedAt, reason: noOffersReason(label), items: [] as MatchSuggestion[], products: new Map() };
@@ -165,9 +179,11 @@ export class SupplierMatchService {
         });
         continue;
       }
-      // بعد روابط المنتج الحالية: إن لم يُعرف سعر أي مورّد لحظيًا يبقى ترتيب الأولوية القديم كما كان
+      // بعد روابط المنتج الحالية: إن لم يُعرف سعر أي مورّد لحظيًا يبقى ترتيب الأولوية القديم كما كان. حدّ
+      // LinkProductDto (100) للطلبات من اللوحة؛ هنا يُتجاوز عمدًا (العمود عدد صحيح) حتى يبقى الرابط الجديد بعد
+      // رابط أولويته 100، فلا يتقدّم عليه بالترتيب الثانوي (providerCost الأقل)
       const priorities = prioritiesOf.get(s.productId) ?? [];
-      const priority = Math.min(MAX_PRIORITY, (priorities.length ? Math.max(...priorities) : 0) + 1);
+      const priority = (priorities.length ? Math.max(...priorities) : 0) + 1;
       try {
         const row = await this.setup.link(
           providerId,

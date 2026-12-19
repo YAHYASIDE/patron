@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { Readable } from 'stream';
 
-import { NO_EXPORT_REASON, SKIP_REASONS, SupplierMatchService } from '../../src/modules/providers/supplier-match.service';
+import { NO_EXPORT_REASON, SKIP_REASONS, STALE_EXPORT_REASON, SupplierMatchService } from '../../src/modules/providers/supplier-match.service';
 import { headerLine, rowLine, type ExportRow } from '../../src/modules/providers/price-export';
 
 const exportRow = (o: Partial<ExportRow>): ExportRow => ({
@@ -17,6 +17,8 @@ const FILE = headerLine() + [
   exportRow({ supplier: 'Bulk Epin', offerId: 'topups:pubg_mobile_auto:325_uc', name: 'PUBG Mobile (Auto) - 325 UC', priceUsd: 4.4676 }),
 ].map(rowLine).join('');
 
+const FINISHED = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
+
 const P60 = '00000000-0000-4000-8000-000000000060';
 const P325 = '00000000-0000-4000-8000-000000000325';
 const BE = '00000000-0000-4000-8000-0000000000be';
@@ -30,11 +32,13 @@ describe('SupplierMatchService', () => {
   /** روابط المورّد الجديد في «قاعدة البيانات» المزيّفة. */
   let beLinks: Array<{ productId: string; providerSku: string; id: string }>;
   let file: string | null;
+  let gdPriority: number;
 
   const dbProduct = (id: string, sku: string) => ({
     id, sku, nameAr: `شدات ببجي ${sku}`, sellPrice: 12, currency: 'USD', delivery: 'AUTO_PROVIDER',
+    game: { inputSchema: [{ key: 'player_id', labelAr: 'رقم اللاعب', required: true }] },
     providers: [
-      { providerId: GD, isActive: true, priority: 0, provider: { code: 'gamesdrop', isActive: true } },
+      { providerId: GD, isActive: true, priority: gdPriority, provider: { code: 'gamesdrop', isActive: true } },
       ...beLinks.filter((l) => l.productId === id).map(() => ({ providerId: BE, isActive: true, priority: 1, provider: { code: 'bulkepin', isActive: true } })),
     ],
   });
@@ -43,6 +47,7 @@ describe('SupplierMatchService', () => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     beLinks = [];
     file = FILE;
+    gdPriority = 0;
     prisma = {
       provider: { findUnique: jest.fn(({ where }: any) => Promise.resolve(where.id === BE ? { id: BE, code: 'bulkepin', isActive: true } : where.id === GD ? { id: GD, code: 'gamesdrop', isActive: true } : null)) },
       product: {
@@ -55,7 +60,7 @@ describe('SupplierMatchService', () => {
       auditLog: { create: jest.fn(() => Promise.resolve({})) },
     };
     exportsSvc = {
-      status: jest.fn(() => Promise.resolve({ lastFile: { finishedAt: '2026-12-19T00:30:00.000Z' } })),
+      status: jest.fn(() => Promise.resolve({ lastFile: { finishedAt: FINISHED } })),
       latestFile: jest.fn(() => Promise.resolve(file === null ? null : { name: 'x.csv', body: Readable.from([Buffer.from(file, 'utf8')]), size: null })),
     };
     setup = {
@@ -72,7 +77,7 @@ describe('SupplierMatchService', () => {
 
   it('lists cheaper offers from the latest export file, sorted by saving', async () => {
     const res = await service.suggestions(BE);
-    expect(res.exportFinishedAt).toBe('2026-12-19T00:30:00.000Z');
+    expect(res.exportFinishedAt).toBe(FINISHED);
     expect(res.reason).toBeUndefined();
     expect(res.items).toEqual([
       expect.objectContaining({ productId: P325, productName: 'شدات ببجي TOP-PUBG-325', currentSupplier: 'GamesDrop', currentCost: 4.61, newCost: 4.4676, savingPercent: 3.1, sellPrice: 12, sellCurrency: 'USD' }),
@@ -144,6 +149,22 @@ describe('SupplierMatchService', () => {
     prisma.provider.findUnique.mockResolvedValueOnce({ id: BE, code: 'bulkepin', isActive: false });
     await expect(service.apply(BE, [{ productId: P60, providerSku: 'x' }], 'owner')).rejects.toBeInstanceOf(BadRequestException);
     expect(setup.link).not.toHaveBeenCalled();
+  });
+
+  it('an export older than 48 hours is refused with the Arabic reason (the file is not even read)', async () => {
+    exportsSvc.status.mockResolvedValue({ lastFile: { finishedAt: new Date(Date.now() - 49 * 60 * 60_000).toISOString() } });
+    const res = await service.suggestions(BE);
+    expect(res).toMatchObject({ reason: STALE_EXPORT_REASON, items: [] });
+    expect(exportsSvc.latestFile).not.toHaveBeenCalled();
+    await expect(service.apply(BE, [{ productId: P60, providerSku: 'topups:pubg_mobile_auto:60_uc' }], 'owner'))
+      .resolves.toMatchObject({ linked: 0, skipped: [{ productId: P60, reason: SKIP_REASONS.notSuggested }] });
+    expect(setup.link).not.toHaveBeenCalled();
+  });
+
+  it('an existing link at priority 100 still sorts before the new one (101)', async () => {
+    gdPriority = 100;
+    await service.apply(BE, [{ productId: P60, providerSku: 'topups:pubg_mobile_auto:60_uc' }], 'owner');
+    expect(setup.link).toHaveBeenCalledWith(BE, expect.objectContaining({ priority: 101 }), 'owner');
   });
 
   it('the export file has no offers of this supplier → reason, no list', async () => {
