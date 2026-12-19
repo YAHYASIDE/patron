@@ -17,7 +17,7 @@ describe('inStockMap', () => {
   it('reads code stock, provider routes and stockQty like the public catalogue', async () => {
     const prisma: any = {
       productCode: { groupBy: jest.fn().mockResolvedValue([{ productId: 'c1', _count: { _all: 3 } }]) },
-      productProvider: { groupBy: jest.fn().mockResolvedValue([]) },
+      productProvider: { groupBy: jest.fn().mockResolvedValue([]), findMany: jest.fn().mockResolvedValue([]) },
     };
     const map = await inStockMap(prisma, [
       { id: 'c1', delivery: 'CODE_POOL', stockQty: null },
@@ -30,13 +30,17 @@ describe('inStockMap', () => {
       { id: 'm4', delivery: 'MANUAL', stockQty: null, selfDelivery: false },
     ] as any);
     expect(Object.fromEntries(map)).toEqual({ c1: true, c2: false, a1: false, m1: true, m2: false, m3: true, m4: false });
-    expect(prisma.productProvider.groupBy.mock.calls[0][0].where.provider).toEqual({ isActive: true, isHealthy: true });
+    expect(prisma.productProvider.findMany.mock.calls[0][0].where.provider).toEqual({ isActive: true, isHealthy: true });
   });
 
   it('counts a healthy route as stock and makes no query for an empty list', async () => {
     const prisma: any = {
       productCode: { groupBy: jest.fn() },
-      productProvider: { groupBy: jest.fn().mockResolvedValue([{ productId: 'a1', _count: { _all: 1 } }]) },
+      productProvider: {
+        findMany: jest.fn().mockResolvedValue([
+          { productId: 'a1', providerCost: '3', provider: { code: 'gamesdrop', balance: 10, balanceCurrency: 'USD', balanceAt: new Date() } },
+        ]),
+      },
     };
     expect((await inStockMap(prisma, [{ id: 'a1', delivery: 'AUTO_PROVIDER', stockQty: null }] as any)).get('a1')).toBe(true);
     expect((await inStockMap(prisma, [])).size).toBe(0);
@@ -65,7 +69,7 @@ describe('WatchesService', () => {
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       productCode: { groupBy: jest.fn().mockResolvedValue([]) },
-      productProvider: { groupBy: jest.fn().mockResolvedValue([]) },
+      productProvider: { groupBy: jest.fn().mockResolvedValue([]), findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn((fn: (t: unknown) => unknown) => fn(tx)),
     };
     notifications = { notify: jest.fn().mockResolvedValue({ id: 'n1' }) };

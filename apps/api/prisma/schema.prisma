@@ -523,12 +523,16 @@ model Provider {
   apiSecretEnc String?
   extraConfig  Json? // per-provider knobs (currency, callback url, ...)
 
-  isActive        Boolean  @default(true)
-  priority        Int      @default(0) // lower = tried first
-  balance         Decimal  @default(0) @db.Decimal(14, 4)
-  lowBalanceAlert Decimal? @db.Decimal(14, 4)
-  timeoutMs       Int      @default(20000)
-  maxRetries      Int      @default(2)
+  isActive        Boolean   @default(true)
+  priority        Int       @default(0) // lower = tried first
+  balance         Decimal   @default(0) @db.Decimal(14, 4)
+  /// لقطة الرصيد التي يكتبها فحص الصحة (كل دقيقتين) حين يقرأ الرصيد فعلًا: عملته ووقت قراءته. يقرؤها توفّر
+  /// المنتج في المتجر وحارس الشراء دون سؤال المورّد في كل زيارة. null = لم يُقرأ رصيد بعد.
+  balanceCurrency String?   @db.VarChar(3)
+  balanceAt       DateTime?
+  lowBalanceAlert Decimal?  @db.Decimal(14, 4)
+  timeoutMs       Int       @default(20000)
+  maxRetries      Int       @default(2)
 
   lastHealthCheckAt DateTime?
   isHealthy         Boolean   @default(true)

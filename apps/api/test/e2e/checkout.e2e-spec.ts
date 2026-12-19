@@ -294,6 +294,8 @@ async function seed(prisma: PrismaService, providerBase: string, apiKeyEnc: stri
       // only needs it to be decryptable, not meaningful.
       apiKeyEnc,
       isActive: true, isHealthy: true,
+      // رصيد مقروء يكفي: شرط البيع دائمًا (supplier-balance.ts)
+      balance: 1000, balanceCurrency: 'USD', balanceAt: new Date(),
     },
   });
   await prisma.productProvider.create({

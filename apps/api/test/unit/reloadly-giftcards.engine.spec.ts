@@ -34,6 +34,9 @@ const product = (discount: number) => ({
 });
 const delivered = (ref: string): FulfilOutcome => ({ status: 'DELIVERED', providerRef: ref, results: [{ resultType: 'code', value: 'GD-CODE' }], raw: {} });
 
+// رصيد معروف يكفي (شرط البيع دائمًا: supplier-balance.ts)
+const FUNDED = { balance: 1000, balanceCurrency: 'USD', balanceAt: new Date() };
+
 describe('ProviderEngine: بطاقة بين GamesDrop وReloadly', () => {
   let prisma: any;
   let gd: any;
@@ -42,7 +45,7 @@ describe('ProviderEngine: بطاقة بين GamesDrop وReloadly', () => {
 
   const candidates = [
     { providerId: 'prov-gd', providerSku: '7001', providerCost: '26', priority: 0, provider: { code: 'gamesdrop' } },
-    { providerId: 'prov-rl', providerSku: 'gc:120:25', providerCost: '26', priority: 0, provider: { code: 'reloadly' } },
+    { providerId: 'prov-rl', providerSku: 'gc:120:25', providerCost: '26', priority: 0, provider: { code: 'reloadly', ...FUNDED } },
   ];
 
   beforeEach(() => {

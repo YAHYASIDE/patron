@@ -167,6 +167,42 @@ describe('ProviderEngine', () => {
     });
   });
 
+  describe('supplier balance (always, owner 19 Dec 2026)', () => {
+    const now = () => new Date();
+    it('skips a supplier whose known balance does not cover the cost and buys from the funded one', async () => {
+      registry.candidatesFor.mockResolvedValue([
+        { providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '8', priority: 0, provider: { code: 'bulkepin', balance: 2, balanceCurrency: 'USD', balanceAt: now() } },
+        { providerId: 'prov-2', providerSku: 'sku-a', providerCost: '8.2', priority: 1, provider: { code: 'fazercards', balance: 100, balanceCurrency: 'USD', balanceAt: now() } },
+      ]);
+      secondary.fulfil.mockResolvedValue(delivered('ext-2'));
+      const result = await engine.fulfilItem('item-1');
+      expect(primary.fulfil).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ status: 'DELIVERED', providerId: 'prov-2' });
+    });
+
+    it('an unknown balance at a supplier that reports it counts as insufficient; nobody funded → fails without buying', async () => {
+      registry.candidatesFor.mockResolvedValue([
+        { providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '8', priority: 0, provider: { code: 'reloadly', balance: 0, balanceCurrency: null, balanceAt: null } },
+        { providerId: 'prov-2', providerSku: 'sku-a', providerCost: '8.2', priority: 1, provider: { code: 'fazercards', balance: 100, balanceCurrency: 'USD', balanceAt: new Date(Date.now() - 3600_000) } },
+      ]);
+      await engine.fulfilItem('item-1');
+      expect(primary.fulfil).not.toHaveBeenCalled();
+      expect(secondary.fulfil).not.toHaveBeenCalled();
+      expect(JSON.stringify(prisma.orderItem.updateMany.mock.calls)).toContain('balance_short');
+    });
+
+    it('needs the balance for the whole quantity', async () => {
+      prisma.orderItem.findUniqueOrThrow.mockResolvedValue({
+        id: 'item-1', orderId: 'o-1', productId: 'p1', quantity: 3, attemptCount: 1, inputs: [], unitPrice: '10.0000', order: { fxRate: '1' },
+      });
+      registry.candidatesFor.mockResolvedValue([
+        { providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '8', priority: 0, provider: { code: 'bulkepin', balance: 20, balanceCurrency: 'USD', balanceAt: now() } },
+      ]);
+      await engine.fulfilItem('item-1');
+      expect(primary.fulfil).not.toHaveBeenCalled();
+    });
+  });
+
   it('fails over to the secondary on a retryable error', async () => {
     primary.fulfil.mockResolvedValue(retryable());
     secondary.fulfil.mockResolvedValue(delivered('ext-2'));

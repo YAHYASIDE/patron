@@ -1,6 +1,7 @@
 import { DeliveryMode } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { funded, type BalanceSnapshot } from '../providers/supplier-balance';
 
 /**
  * Whether a customer can order a product — the one rule the catalogue (list
@@ -8,7 +9,9 @@ import { PrismaService } from '../../common/prisma/prisma.service';
  * so the store never shows as orderable what checkout refuses.
  *
  * - CODE_POOL: an unused code exists.
- * - AUTO_PROVIDER: an active route to an active, healthy provider exists.
+ * - AUTO_PROVIDER: an active route to an active, healthy provider exists, at a supplier whose known balance
+ *   covers that route's cost (owner's rule, 19 Dec 2026: providers/supplier-balance.ts; read from the balance
+ *   snapshot the health check writes, never a live call per page view).
  * - MANUAL (owner's decision, 15 Nov 2026): the owner can actually deliver it —
  *   live code stock (what deliverFromStock hands out), or a link to an active
  *   supplier (even with automatic delivery off: the owner buys there by hand),
@@ -29,7 +32,7 @@ export interface AvailabilityProduct {
 export interface DeliverySources {
   /** unused codes (CODE_POOL), or unused and unexpired codes (MANUAL code stock) */
   codes: number;
-  /** active links to an active, healthy provider: automatic delivery */
+  /** active links to an active, healthy provider whose balance covers the link's cost: automatic delivery */
   routes: number;
   /** links of any state to an active supplier */
   suppliers: number;
@@ -55,6 +58,16 @@ export function isAvailable(product: AvailabilityProduct, sources: DeliverySourc
 
 const byProduct = (rows: Array<{ productId: string; _count: { _all: number } }>) =>
   new Map(rows.map((r) => [r.productId, r._count._all]));
+
+/** عدد الروابط الممولة لكل منتج، بصيغة groupBy نفسها. */
+function fundedCounts(links: Array<{ productId: string; providerCost: unknown; provider: BalanceSnapshot }>) {
+  const counts = new Map<string, number>();
+  const now = Date.now();
+  for (const l of links) {
+    if (funded(l.provider, Number(l.providerCost), now)) counts.set(l.productId, (counts.get(l.productId) ?? 0) + 1);
+  }
+  return [...counts].map(([productId, n]) => ({ productId, _count: { _all: n } }));
+}
 
 /**
  * Sources for any number of products in at most four aggregate queries
@@ -82,11 +95,16 @@ export async function loadDeliverySources(prisma: PrismaService, products: Avail
         })
       : [],
     auto.length
-      ? prisma.productProvider.groupBy({
-          by: ['productId'],
-          where: { productId: { in: auto }, isActive: true, provider: { isActive: true, isHealthy: true } },
-          _count: { _all: true },
-        })
+      ? prisma.productProvider
+          .findMany({
+            where: { productId: { in: auto }, isActive: true, provider: { isActive: true, isHealthy: true } },
+            select: {
+              productId: true, providerCost: true,
+              provider: { select: { code: true, balance: true, balanceCurrency: true, balanceAt: true } },
+            },
+          })
+          // رابط عند مورّد لا يكفي رصيده لا يُعدّ طريق تسليم (قطعة واحدة؛ الكمية يفحصها عرض السعر)
+          .then((links) => fundedCounts(links))
       : [],
     manual.length
       ? prisma.productProvider.groupBy({

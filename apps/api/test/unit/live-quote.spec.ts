@@ -14,6 +14,9 @@ const ok = (cost: number): SupplierQuote => ({ ok: true, cost, currency: 'USD' }
 const no = (reason: Extract<SupplierQuote, { ok: false }>['reason']): SupplierQuote => ({ ok: false, reason });
 const delivered = (ref = 'ext-1'): FulfilOutcome => ({ status: 'DELIVERED', providerRef: ref, results: [{ resultType: 'code', value: 'C' }], raw: {} });
 
+// رصيد معروف يكفي (شرط البيع دائمًا: supplier-balance.ts)
+const FUNDED = { balance: 1000, balanceCurrency: 'USD', balanceAt: new Date() };
+
 describe('مقارنة الأسعار: المنطق الخالص', () => {
   const guard = { maxUnitCost: 9, saleCeiling: 9.99 };
 
@@ -117,7 +120,7 @@ describe('LiveQuoteService', () => {
   it('مورّد بسعر ثابت (بلا تسعير لحظي): سعره التكلفة المتفق عليها، بلا أي طلب', async () => {
     const fixed = { code: 'fazercards', fulfil: jest.fn() };
     registry.getAdapter.mockReturnValue(fixed);
-    await expect(service.quote(link({ provider: { code: 'fazercards' }, providerCost: '7.5' }))).resolves.toEqual(ok(7.5));
+    await expect(service.quote(link({ provider: { code: 'fazercards', ...FUNDED }, providerCost: '7.5' }))).resolves.toEqual(ok(7.5));
     expect(registry.credentialsFor).not.toHaveBeenCalled();
   });
 
@@ -167,7 +170,7 @@ describe('ProviderEngine + مقارنة الأسعار اللحظية', () => {
 
   const candidates = [
     { providerId: 'prov-gd', providerSku: '101', providerCost: '9', priority: 0, provider: { code: 'gamesdrop' } },
-    { providerId: 'prov-rl', providerSku: '651:100', providerCost: '9', priority: 1, provider: { code: 'reloadly' } },
+    { providerId: 'prov-rl', providerSku: '651:100', providerCost: '9', priority: 1, provider: { code: 'reloadly', ...FUNDED } },
   ];
 
   beforeEach(() => {
@@ -323,7 +326,7 @@ describe('SupplyFeasibilityService (قبل قبول الطلب)', () => {
   let service: SupplyFeasibilityService;
   const links = [
     { providerId: 'prov-gd', providerSku: '101', providerCost: '9', provider: { code: 'gamesdrop' } },
-    { providerId: 'prov-rl', providerSku: '651:100', providerCost: '9', provider: { code: 'reloadly' } },
+    { providerId: 'prov-rl', providerSku: '651:100', providerCost: '9', provider: { code: 'reloadly', ...FUNDED } },
   ];
   const line = (over: Partial<any> = {}): SupplyLine => ({
     productId: 'p1', productNameAr: 'بطاقة', delivery: 'AUTO_PROVIDER', quantity: 1, unitPrice: D(10), ...over,
@@ -341,6 +344,40 @@ describe('SupplyFeasibilityService (قبل قبول الطلب)', () => {
     live.quoteMany.mockResolvedValue([ok(12), ok(8)]);
     await expect(service.assertFeasible([line()], ctx())).resolves.toBeUndefined();
     expect(staff.notify).not.toHaveBeenCalled();
+  });
+
+  it('رصيد المورّد شرط دائمًا: لا مورّد مموّل للكمية = «غير متوفر حاليًا» قبل أي سؤال سعر', async () => {
+    const now = new Date();
+    registry.candidatesFor.mockResolvedValue([
+      { providerId: 'prov-be', providerSku: 'topups:a:b', providerCost: '9', provider: { code: 'bulkepin', balance: 0, balanceCurrency: 'USD', balanceAt: now } },
+      { providerId: 'prov-fz', providerSku: 'tu:a:b', providerCost: '9', provider: { code: 'fazercards', balance: 0, balanceCurrency: null, balanceAt: null } },
+    ]);
+    const err = await service.assertFeasible([line()], ctx()).catch((e) => e);
+    expect(err).toBeInstanceOf(BadRequestException);
+    expect(err.getResponse()).toMatchObject({ error: 'PRODUCT_UNAVAILABLE', message: 'هذا المنتج غير متوفر حاليًا', productId: 'p1', reason: 'supplier_balance' });
+    expect(live.quoteMany).not.toHaveBeenCalled();
+  });
+
+  it('فحص الرصيد يسبق مهلة الأسعار: سطر غير مموّل يُرفض ولو علق سؤال سعر سطر آخر', async () => {
+    const now = new Date();
+    registry.candidatesFor.mockImplementation((id: string) => Promise.resolve(id === 'poor'
+      ? [{ providerId: 'prov-be', providerSku: 'topups:a:b', providerCost: '9', provider: { code: 'bulkepin', balance: 0, balanceCurrency: 'USD', balanceAt: now } }]
+      : links));
+    live.quoteMany.mockReturnValue(new Promise(() => undefined)); // لا جواب أبدًا
+    const err = await service.assertFeasible([line({ productId: 'ok' }), line({ productId: 'poor' })], ctx()).catch((e) => e);
+    expect(err.getResponse()).toMatchObject({ error: 'PRODUCT_UNAVAILABLE', productId: 'poor' });
+    expect(live.quoteMany).not.toHaveBeenCalled();
+  });
+
+  it('يُحكم بالمموّلين وحدهم: رصيد يكفي قطعة لا يكفي ثلاثًا، ومورّد مموّل واحد يكفي', async () => {
+    const now = new Date();
+    const poor = { providerId: 'prov-be', providerSku: 'topups:a:b', providerCost: '9', provider: { code: 'bulkepin', balance: 20, balanceCurrency: 'USD', balanceAt: now } };
+    const rich = { providerId: 'prov-fz', providerSku: 'tu:a:b', providerCost: '9.1', provider: { code: 'fazercards', balance: 500, balanceCurrency: 'USD', balanceAt: now } };
+    registry.candidatesFor.mockResolvedValue([poor, rich]);
+    live.quoteMany.mockResolvedValue([ok(9)]);
+    await expect(service.assertFeasible([line({ quantity: 3, unitPrice: D(11) })], ctx())).resolves.toBeUndefined();
+    // سُئل المموّل وحده
+    expect(live.quoteMany.mock.calls[0][0].map((l: any) => l.providerId)).toEqual(['prov-fz']);
   });
 
   it('يرفض بجواب نهائي من الجميع، برسالة عربية، ويُعلم المالك مرة واحدة', async () => {

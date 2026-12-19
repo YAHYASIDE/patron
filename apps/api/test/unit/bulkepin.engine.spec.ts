@@ -31,6 +31,9 @@ const offers = { ok: true, kind: 'topups', fields, ui: { fields }, offers: [{ of
 const quote = (unit: number) => ({ ok: true, quote: { kind: 'topups', quantity: 1, total_usd: unit, unit_price_usd: unit, balance: 50, can_pay: true } });
 const delivered = (ref: string): FulfilOutcome => ({ status: 'DELIVERED', providerRef: ref, results: [{ resultType: 'message', value: 'ok' }], raw: {} });
 
+// رصيد معروف يكفي (شرط البيع دائمًا: supplier-balance.ts)
+const FUNDED = { balance: 1000, balanceCurrency: 'USD', balanceAt: new Date() };
+
 describe('ProviderEngine: Bulk Epin first, GamesDrop as the backup', () => {
   let prisma: any;
   let gd: any;
@@ -38,7 +41,7 @@ describe('ProviderEngine: Bulk Epin first, GamesDrop as the backup', () => {
   let inputs: Array<{ fieldKey: string; value: string; isSensitive: boolean }>;
 
   const candidates = [
-    { providerId: 'prov-be', providerSku: 'topups:pubg_mobile_auto:uc60', providerCost: '0.91', priority: 0, provider: { code: 'bulkepin' } },
+    { providerId: 'prov-be', providerSku: 'topups:pubg_mobile_auto:uc60', providerCost: '0.91', priority: 0, provider: { code: 'bulkepin', ...FUNDED } },
     { providerId: 'prov-gd', providerSku: '371', providerCost: '0.95', priority: 1, provider: { code: 'gamesdrop' } },
   ];
 
