@@ -14,6 +14,7 @@ import { ComparedQuote, LiveQuoteService } from './live-quote.service';
 import { TrialModeService } from '../catalog/trial-mode.service';
 import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
+import { funded } from './supplier-balance';
 import { SensitiveInputsService } from './sensitive-inputs.service';
 import { isPurged, scrubSecrets, secretsOf } from './sensitive-inputs';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
@@ -182,6 +183,15 @@ export class ProviderEngine {
           previousProviderCode = code;
           continue;
         }
+      }
+
+      // رصيد المورّد شرط دائمًا (طلب المالك، 19 ديسمبر 2026): مورّد لا يغطي رصيده المعروف تكلفة الرابط × الكمية
+      // (أو رصيده مجهول عند مورّد يعلن رصيده) يُتخطّى إلى البديل المؤهل، كفشل قابل لإعادة المحاولة. من لقطة فحص
+      // الصحة، بلا سؤال حي (القراءة الحية الأشدّ في وضع التجربة أدناه). استئناف طلب مفتوح لا يُفحص.
+      if (!open && !funded(candidate.provider, Number(candidate.providerCost) * item.quantity)) {
+        lastError = `balance_short: ${code} balance ${Number(candidate.provider.balance)} ${candidate.provider.balanceCurrency ?? '?'} does not cover ${Number(candidate.providerCost) * item.quantity} USD`;
+        previousProviderCode = code;
+        continue;
       }
 
       // وضع التجربة (طلب المالك، 18 ديسمبر 2026) يُظهر منتجات حجبها رصيد المورّد: لا يُرسل طلب شراء تتجاوز

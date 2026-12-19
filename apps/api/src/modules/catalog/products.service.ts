@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { priceLockOf } from '../providers/price-follow';
+import { DEFAULT_MARGIN_PERCENT, MARGIN_KEY, marginOf, marginPrices, priceLockOf } from '../providers/price-follow';
+import { currencyStepsOf, usdRatesOf } from '../providers/price-context';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { paginate } from '../../common/dto/pagination.dto';
 import { PricingService } from './pricing.service';
@@ -365,6 +366,72 @@ export class ProductsService {
     return { id, priceLocked: lock };
   }
 
+  /**
+   * هامش ربح هذا المنتج (طلب المالك، 19 ديسمبر 2026). يُحفظ في metadata.marginPercent بدمج jsonb (كالتجميد)، ثم:
+   * - سعره مجمّد: يُحفظ الهامش ولا يتغيّر السعر (reason locked)؛
+   * - تكلفته مجهولة: يُحفظ ولا يُعاد التسعير (no_cost)؛
+   * - إلغاء الهامش (null): يعود المنتج إلى القاعدة المعتادة دون تغيير سعره الآن (default)؛
+   * - غير ذلك: سعر البيع بالدولار وكل سعر ثابت مفعّل = التكلفة × (1 + الهامش) بعد الخصم، مقرّبًا لأعلى، في معاملة
+   *   واحدة محروسة بعدم التجميد والحذف. العملات المحسوبة من الدولار تتبعه وحدها.
+   */
+  async setMargin(id: string, marginPercent: number | null, actorId: string) {
+    const p = await this.prisma.product.findFirst({
+      where: { id, deletedAt: null },
+      select: {
+        id: true, sellPrice: true, costPrice: true, discountPercent: true, metadata: true,
+        prices: { where: { isActive: true }, select: { id: true, currencyCode: true, sellPrice: true } },
+      },
+    });
+    if (!p) throw new NotFoundException('Product not found');
+    const before = { marginPercent: marginOf(p.metadata), sellPrice: Number(p.sellPrice) };
+    const locked = !!priceLockOf(p.metadata);
+    const cost = p.costPrice !== null ? Number(p.costPrice) : null;
+    let reason: 'locked' | 'no_cost' | 'default' | null = marginPercent === null ? 'default' : locked ? 'locked' : !cost || cost <= 0 ? 'no_cost' : null;
+    let next: ReturnType<typeof marginPrices> | null = null;
+    if (reason === null) {
+      const fixed = p.prices.map((x) => ({ id: x.id, currencyCode: x.currencyCode, sellPrice: Number(x.sellPrice) }));
+      const codes = fixed.map((f) => f.currencyCode);
+      const [rates, steps] = await Promise.all([usdRatesOf(this.prisma, codes), currencyStepsOf(this.prisma, codes)]);
+      next = marginPrices({ discountPercent: p.discountPercent, fixed }, cost!, marginPercent!, rates, steps);
+    }
+    await this.prisma.$transaction(async (tx) => {
+      if (marginPercent === null) {
+        await tx.$executeRaw`
+          UPDATE products SET metadata = COALESCE(metadata, '{}'::jsonb) - ${MARGIN_KEY}::text, "updatedAt" = now()
+          WHERE id = ${id}::uuid AND "deletedAt" IS NULL`;
+      } else {
+        await tx.$executeRaw`
+          UPDATE products SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(${MARGIN_KEY}::text, ${marginPercent}::numeric),
+            "updatedAt" = now()
+          WHERE id = ${id}::uuid AND "deletedAt" IS NULL`;
+      }
+      if (next) {
+        const n = await tx.$executeRaw`
+          UPDATE products SET "sellPrice" = ${next.sellPrice}, "updatedAt" = now()
+          WHERE id = ${id}::uuid AND "deletedAt" IS NULL AND NOT (COALESCE(metadata, '{}'::jsonb) ? 'priceLocked')`;
+        if (n === 0) {
+          // جُمّد السعر في اللحظة نفسها: الهامش محفوظ والسعر كما هو
+          reason = 'locked';
+          next = null;
+        } else {
+          for (const f of next.fixed) {
+            await tx.productPrice.updateMany({ where: { id: f.id, isActive: true }, data: { sellPrice: f.to } });
+          }
+        }
+      }
+      await tx.auditLog.create({
+        data: {
+          userId: actorId, action: 'catalog.product.margin', entityType: 'Product', entityId: id,
+          before, after: { marginPercent, sellPrice: next?.sellPrice ?? before.sellPrice, fixed: next?.fixed ?? [], reason },
+        },
+      });
+    });
+    return {
+      id, marginPercent, defaultMarginPercent: DEFAULT_MARGIN_PERCENT, repriced: !!next,
+      sellPrice: next?.sellPrice ?? before.sellPrice, ...(reason && { reason }),
+    };
+  }
+
   async remove(id: string, actorId: string) {
     const open = await this.prisma.orderItem.count({
       where: { productId: id, status: { in: ['PENDING', 'PROCESSING'] } },
@@ -422,7 +489,7 @@ export class ProductsService {
 /** علامات تضعها الأنظمة وحدها (التجميد وإيقافاته): تعديل المنتج العادي لا يمحوها. */
 const INTERNAL_METADATA_KEYS = [
   'priceLocked', 'lockedStop', 'autoFrozen', 'keyPaused', 'keyPruned', 'priceJumpStop', 'airtimeHeld', 'airtimeStopped', 'airtimeGone',
-  OWNER_HIDDEN, 'trialOnly', 'giftGone', 'supplierCapStop', 'supplierGone', 'supplierLinkGone', 'supplierTopup', 'supplierUnlinked',
+  OWNER_HIDDEN, 'trialOnly', 'giftGone', 'supplierCapStop', MARGIN_KEY, 'supplierGone', 'supplierLinkGone', 'supplierTopup', 'supplierUnlinked',
 ] as const;
 /**
  * علامات «أوقفه نظام آليًا وسيعيده»: إن أظهر المالك المنتج أو أخفاه بيده تُمحى، فلا يعكس الفحص قراره لاحقًا.

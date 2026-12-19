@@ -8,6 +8,7 @@ import { purchaseCap } from './provider-engine.service';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { SupplyCheck, SupplyContext, SupplyLine } from '../orders/supply-check';
 import { SupplierQuote } from './adapters/provider-adapter.interface';
+import { funded } from './supplier-balance';
 
 /** سبب الجواب النهائي كما يقرؤه المالك. */
 const REASON_AR: Record<string, string> = {
@@ -16,6 +17,9 @@ const REASON_AR: Record<string, string> = {
   not_found: 'العرض غير موجود',
   mapping: 'ربط المنتج بالمورّد غير صالح',
 };
+
+/** رسالة الزبون حين لا يملك أي مورّد له رصيدًا يكفي (المتجر يترجمها). */
+export const UNFUNDED_MESSAGE = 'هذا المنتج غير متوفر حاليًا';
 
 /** رسالة الزبون حين لا يبيعه أي مورّد الآن بسعر البيع (المتجر يترجمها). */
 export const NO_SUPPLIER_MESSAGE = 'هذا المنتج غير متوفر الآن بهذا السعر، جرّب لاحقًا';
@@ -69,7 +73,18 @@ export class SupplyFeasibilityService implements SupplyCheck {
       return;
     }
 
-    const blocked = results.filter((r): r is NonNullable<typeof r> => r !== null);
+    // لا مورّد رصيده يكفي: «غير متوفر حاليًا» (المتجر يزيل السطر ويقول السبب)، قبل أي فحص سعر
+    const unfunded = results.find((r) => !!r?.unfunded);
+    if (unfunded) {
+      throw new BadRequestException({
+        error: 'PRODUCT_UNAVAILABLE',
+        message: UNFUNDED_MESSAGE,
+        productId: unfunded!.line.productId,
+        productNameAr: unfunded!.line.productNameAr,
+        reason: 'supplier_balance',
+      });
+    }
+    const blocked = results.flatMap((r) => (r && r.rows ? [{ line: r.line, rows: r.rows }] : []));
     if (blocked.length === 0) return;
     for (const b of blocked) await this.tellOwner(b);
     const first = blocked[0];
@@ -84,8 +99,15 @@ export class SupplyFeasibilityService implements SupplyCheck {
   /** null إن أمكن الشراء أو لم يُعرف (فيُقبل)، وإلا تفاصيل الرفض. */
   private async checkLine(line: SupplyLine, ctx: SupplyContext) {
     const order = { fxRate: ctx.fxRate, fxMarkup: ctx.fxMarkup ?? null, wholesaleMinMarginPercent: ctx.wholesaleMinMarginPercent ?? null };
-    const links = await this.registry.candidatesFor(line.productId);
-    if (links.length === 0) return null; // assertAvailable رفضه قبل هذا إن لم يكن له مورّد
+    const all = await this.registry.candidatesFor(line.productId);
+    if (all.length === 0) return null; // assertAvailable رفضه قبل هذا إن لم يكن له مورّد
+    // رصيد المورّد شرط دائمًا (supplier-balance.ts): يُحكم بالمموّلين وحدهم، ولا منتج بلا مورّد مموّل
+    const now = Date.now();
+    const links = all.filter((l) => funded(l.provider, Number(l.providerCost) * line.quantity, now));
+    if (links.length === 0) {
+      this.logger.warn(`order refused before payment: no supplier of ${line.productId} has the balance for ${line.quantity} unit(s)`);
+      return { line, unfunded: true as const };
+    }
     // الحدّ نفسه الذي يحرس الشراء (purchaseCap على سعر البند في الطلب): سعر القطعة بعد خصم المنتج ÷ سعر
     // الصرف ناقص سنت، بلا حصة الكوبون؛ فالكوبون قد يأخذ الهامش كله بقاعدة المالك ولا يمنع الشراء
     // (وعرض الجملة بحدّه الأضيق: ÷ هامش الصرف ÷ (1 + الحد الأدنى))

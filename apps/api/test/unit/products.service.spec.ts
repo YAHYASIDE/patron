@@ -35,6 +35,8 @@ describe('ProductsService', () => {
       },
       productProvider: {
         groupBy: jest.fn().mockResolvedValue([]),
+        // طرق التسليم الآلي بلقطة رصيد مورّدها (supplier-balance.ts)
+        findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
       },
       productPrice: {
@@ -156,12 +158,38 @@ describe('ProductsService', () => {
         product({ id: 'b', delivery: DeliveryMode.AUTO_PROVIDER }),
       ]);
       prisma.product.count.mockResolvedValue(2);
-      prisma.productProvider.groupBy.mockResolvedValue([{ productId: 'b', _count: { _all: 1 } }]);
+      prisma.productProvider.findMany.mockResolvedValue([
+        { productId: 'b', providerCost: '5', provider: { code: 'gamesdrop', balance: 100, balanceCurrency: 'USD', balanceAt: new Date() } },
+      ]);
 
       const res = await service.findAllPublic(query());
       const byId = new Map(res.data.map((r: any) => [r.id, r.inStock]));
       expect(byId.get('a')).toBe(false);
       expect(byId.get('b')).toBe(true);
+    });
+
+    it('shows «unavailable» when no linked supplier has the balance for the cost (owner, 19 Dec 2026)', async () => {
+      prisma.product.findMany.mockResolvedValue([
+        product({ id: 'poor', delivery: DeliveryMode.AUTO_PROVIDER }),
+        product({ id: 'unknown', delivery: DeliveryMode.AUTO_PROVIDER }),
+        product({ id: 'mixed', delivery: DeliveryMode.AUTO_PROVIDER }),
+        product({ id: 'gd-unknown', delivery: DeliveryMode.AUTO_PROVIDER }),
+      ]);
+      prisma.product.count.mockResolvedValue(4);
+      const now = new Date();
+      prisma.productProvider.findMany.mockResolvedValue([
+        { productId: 'poor', providerCost: '5', provider: { code: 'bulkepin', balance: 0, balanceCurrency: 'USD', balanceAt: now } },
+        { productId: 'unknown', providerCost: '5', provider: { code: 'fazercards', balance: 0, balanceCurrency: null, balanceAt: null } },
+        { productId: 'mixed', providerCost: '5', provider: { code: 'bulkepin', balance: 0, balanceCurrency: 'USD', balanceAt: now } },
+        { productId: 'mixed', providerCost: '5.2', provider: { code: 'reloadly', balance: 50, balanceCurrency: 'USD', balanceAt: now } },
+        { productId: 'gd-unknown', providerCost: '5', provider: { code: 'gamesdrop', balance: 0, balanceCurrency: null, balanceAt: null } },
+      ]);
+      const res = await service.findAllPublic(query());
+      const byId = new Map(res.data.map((r: any) => [r.id, r.inStock]));
+      expect(byId.get('poor')).toBe(false);
+      expect(byId.get('unknown')).toBe(false);
+      expect(byId.get('mixed')).toBe(true);
+      expect(byId.get('gd-unknown')).toBe(true);
     });
 
     it('treats a null stockQty as unlimited for MANUAL products', async () => {

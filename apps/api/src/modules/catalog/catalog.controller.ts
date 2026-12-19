@@ -10,7 +10,7 @@ import { Public } from '../../common/decorators/public.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import {
-  AddCodesDto, CreateCategoryDto, CreateGameDto, CreateProductDto, PriceLockDto, QueryCatalogDto,
+  AddCodesDto, CreateCategoryDto, CreateGameDto, CreateProductDto, PriceLockDto, ProductMarginDto, QueryCatalogDto,
   UpdateCategoryDto, UpdateGameDto, UpdateProductDto,
 } from './dto/catalog.dto';
 
@@ -140,6 +140,12 @@ export class CatalogAdminController {
   @RequirePermissions('catalog.write', 'catalog.pricing') @Patch('products/:id/price-lock')
   setPriceLock(@Param('id', ParseUUIDPipe) id: string, @Body() dto: PriceLockDto, @CurrentUser('id') actorId: string) {
     return this.products.setPriceLock(id, dto.locked, actorId);
+  }
+
+  // هامش الربح لهذا المنتج: يعيد تسعيره فورًا (ما لم يكن سعره مجمّدًا)، ويتبعه الفحص الليلي عند غلاء المورّد
+  @RequirePermissions('catalog.write', 'catalog.pricing') @Patch('products/:id/margin')
+  setMargin(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ProductMarginDto, @CurrentUser('id') actorId: string) {
+    return this.products.setMargin(id, dto.marginPercent ?? null, actorId);
   }
 
   @RequirePermissions('catalog.delete') @Delete('products/:id')

@@ -43,6 +43,11 @@ export type FollowProduct = {
   lockedStop: boolean;
   /** أخفته القاعدة القديمة بسبب السعر (metadata.autoFrozen): يُعاد تحت القاعدة الجديدة. */
   oldFreeze: boolean;
+  /**
+   * هامش ربح حدّده المالك لهذا المنتج (metadata.marginPercent)، أو null: القاعدة المعتادة (الربح السابق، و10%
+   * حين لا يُعرف). مع الهامش المحدد يُرفع السعر إليه بالضبط حين يرتفع سعر المورّد أو يصبح الربح تحته.
+   */
+  marginPercent?: number | null;
 };
 
 export type FollowContext = {
@@ -64,7 +69,7 @@ export type FollowAction =
   | 'jump_stop'; // غير مجمّد وقفز السعر أكثر من BIG_JUMP ضعفًا: يتوقف البيع وينتظر المالك
 
 /** سبب الرفع: غلاء المورّد، أو سعر الصرف (التكلفة لم تتغيّر لكن سعر البيع بعملة ما صار تحتها)، أو منتج أعادته القاعدة الجديدة، أو تكلفة سابقة مجهولة. */
-export type RaiseReason = 'cost' | 'fx' | 'old_rule' | 'unknown_cost';
+export type RaiseReason = 'cost' | 'fx' | 'old_rule' | 'unknown_cost' | 'margin';
 
 export type FollowDecision = {
   action: FollowAction;
@@ -202,14 +207,17 @@ export function followDecision(p: FollowProduct, cost: number, ctx: FollowContex
   const reactivate = p.oldFreeze || p.lockedStop;
   const lossNow = cost >= sellUsdBefore;
   const unknownAndThin = p.lastCost === null && base.marginPercent < ctx.minMarginPercent;
-  if ((rose || reactivate || lossNow || unknownAndThin) && sellUsdBefore > 0) {
+  const override = p.marginPercent ?? null;
+  // ربح المنتج تحت الهامش الذي حدّده المالك (بعد سعر الصرف أو تغيّر سابق): يُرفع إليه
+  const belowOverride = override !== null && base.marginPercent < override - 0.01;
+  if ((rose || reactivate || lossNow || unknownAndThin || belowOverride) && sellUsdBefore > 0) {
     const prevMargin = p.lastCost !== null && p.lastCost > 0 ? percent(sellUsdBefore, p.lastCost) : null;
-    const m = targetMargin(prevMargin, ctx.minMarginPercent);
+    const m = override ?? targetMargin(prevMargin, ctx.minMarginPercent);
     const targetUsd = cost * (1 + m / 100);
     const factor = targetUsd / sellUsdBefore;
     if (factor > 1 + 1e-9) {
       // غلاء المورّد: كل الأسعار بالنسبة نفسها. غير ذلك: يُرفع ما تحت الحد وحده
-      const reason: RaiseReason = rose ? 'cost' : reactivate ? 'old_rule' : p.lastCost === null ? 'unknown_cost' : 'fx';
+      const reason: RaiseReason = rose ? 'cost' : reactivate ? 'old_rule' : p.lastCost === null ? 'unknown_cost' : belowOverride ? 'margin' : 'fx';
       const next = rose ? scalePrices(p, factor, ctx.steps) : floorPrices(p, targetUsd, ctx.rates, ctx.steps);
       const sellUsdAfter = lowestSellUsd({ ...p, sellPrice: next.sellPrice, fixed: applyFixed(p.fixed, next.fixed) }, ctx.rates);
       return {
@@ -273,4 +281,46 @@ export function mruBeforeAfter(
   const rate = rates.get('MRU');
   if (!rate) return null;
   return { from: Math.ceil(round6(p.sellPrice * rate)), to: Math.ceil(round6(d.sellPrice * rate)) };
+}
+
+// ─── هامش الربح لكل منتج (طلب المالك، 19 ديسمبر 2026) ───
+
+/** مفتاح الهامش في metadata المنتج. */
+export const MARGIN_KEY = 'marginPercent';
+/** الهامش الافتراضي للمنتجات المستوردة. */
+export const DEFAULT_MARGIN_PERCENT = FLOOR_MARGIN_PERCENT;
+/** حدود الهامش الذي يقبله المالك: فوق الصفر (لا بيع بالتكلفة) وبحدّ معقول. */
+export const MARGIN_MIN = 1;
+export const MARGIN_MAX = 500;
+
+/** الهامش الذي حدّده المالك لهذا المنتج، أو null. */
+export function marginOf(metadata: unknown): number | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  const v = Number((metadata as Record<string, unknown>)[MARGIN_KEY]);
+  return Number.isFinite(v) && v >= MARGIN_MIN && v <= MARGIN_MAX ? v : null;
+}
+
+/**
+ * أسعار المنتج بهامش المالك: ما يدفعه الزبون بعد الخصم = التكلفة × (1 + الهامش)، مقرّبًا لأعلى (الدولار بالسنت،
+ * الأوقية بوحدة كاملة)، في السعر الأساسي وكل سعر ثابت بعملة أخرى. قد يرفع السعر أو يخفضه، ولا ينزل أبدًا تحت
+ * التكلفة (الهامش ≥ 1%).
+ */
+export function marginPrices(
+  p: Pick<FollowProduct, 'discountPercent' | 'fixed'>,
+  cost: number,
+  marginPercent: number,
+  rates: ReadonlyMap<string, number>,
+  steps: ReadonlyMap<string, number>,
+) {
+  const keep = 1 - (p.discountPercent && p.discountPercent > 0 ? p.discountPercent : 0) / 100;
+  const targetUsd = cost * (1 + marginPercent / 100);
+  const sellPrice = ceilCents(targetUsd / keep);
+  const fixed: Array<{ id: string; currencyCode: string; from: number; to: number }> = [];
+  for (const f of p.fixed) {
+    const rate = rates.get(f.currencyCode);
+    if (!rate || rate <= 0) continue;
+    const to = round6(ceilTo((targetUsd * rate) / keep, stepFor(f.currencyCode, steps)));
+    if (to !== f.sellPrice) fixed.push({ id: f.id, currencyCode: f.currencyCode, from: f.sellPrice, to });
+  }
+  return { sellPrice, fixed };
 }

@@ -12,7 +12,7 @@ import { mapLimit } from './gamesdrop-activation';
 import { BULK_CATEGORIES } from './bulk-catalog.service';
 import { PRICE_WATCH_KEY, readSettings, watchDecision, type PriceWatchSettings } from './price-watch';
 import {
-  BIG_JUMP, followCheapest, hasMetaKey, mruBeforeAfter, PRICE_EPS, priceLockOf, usd, type FollowContext, type FollowDecision, type FollowProduct,
+  BIG_JUMP, followCheapest, hasMetaKey, marginOf, mruBeforeAfter, PRICE_EPS, priceLockOf, usd, type FollowContext, type FollowDecision, type FollowProduct,
 } from './price-follow';
 import { currencyStepsOf } from './price-context';
 
@@ -378,7 +378,9 @@ export class PriceWatchService {
     if (d.action === 'raise' && !restored) {
       const mru = mruBeforeAfter(product, d, ctx.rates);
       const why =
-        d.reason === 'fx'
+        d.reason === 'margin'
+          ? `ربح ${p.nameAr} صار تحت الهامش الذي حدّدته له`
+          : d.reason === 'fx'
           ? `انخفض سعر بيع ${p.nameAr} بالدولار بسبب سعر الصرف (سعر المورّد لم يتغيّر: ${usd(d.cost)})`
           : d.reason === 'unknown_cost'
             ? `سعر المورّد لـ ${p.nameAr} (${usd(d.cost)}) لا يترك ربحًا كافيًا`
@@ -522,5 +524,7 @@ function followInput(p: WatchedProduct, providerCost: number): FollowProduct {
     locked: !!priceLockOf(p.metadata),
     lockedStop: hasMetaKey(p.metadata, 'lockedStop'),
     oldFreeze: hasMetaKey(p.metadata, 'autoFrozen'),
+    // هامش حدّده المالك لهذا المنتج يحكم الرفع؛ بدونه قاعدة الربح المعتادة كما هي
+    marginPercent: marginOf(p.metadata),
   };
 }

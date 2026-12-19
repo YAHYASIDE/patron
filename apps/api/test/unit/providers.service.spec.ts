@@ -71,7 +71,9 @@ describe('ProvidersService', () => {
 
       expect(res).toEqual([{ code: 'fazercards', healthy: true }]);
       // one update for balance, one for health flag
-      expect(prisma.provider.update).toHaveBeenCalledWith({ where: { id: 'p1' }, data: { balance: 500 } });
+      expect(prisma.provider.update).toHaveBeenCalledWith({
+        where: { id: 'p1' }, data: { balance: 500, balanceCurrency: expect.any(String), balanceAt: expect.any(Date) },
+      });
       const healthUpdate = prisma.provider.update.mock.calls.find(
         (c: any) => c[0].data.isHealthy !== undefined,
       );

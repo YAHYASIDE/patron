@@ -55,9 +55,14 @@ export class ProvidersService {
         if (healthy) {
           const balance = await adapter.getBalance(creds).catch(() => null);
           if (balance) {
+            // لقطة الرصيد بعملته ووقت قراءته: يقرؤها توفّر المنتج وحارس الشراء (supplier-balance.ts)
             await this.prisma.provider.update({
               where: { id: provider.id },
-              data: { balance: balance.balance },
+              data: {
+                balance: balance.balance,
+                balanceCurrency: String(balance.currency ?? '').toUpperCase().slice(0, 3) || null,
+                balanceAt: new Date(),
+              },
             });
             const dedupeKey = `provider.low_balance:${provider.id}`;
             if (provider.lowBalanceAlert && balance.balance < Number(provider.lowBalanceAlert)) {
