@@ -158,6 +158,9 @@ export function authError(err: unknown): string {
       return `${tNow('محاولات كثيرة من هذا الجهاز.')} ${wait(retryAfter)}`;
     case 'RESEND_COOLDOWN':
       return `${tNow('أُرسل رمز قبل قليل.')} ${wait(retryAfter)}`;
+    case 'CODE_LIMIT_REACHED':
+      // بلغ الحساب سقف الرموز اليومي لحمايته من التخمين
+      return tNow('طُلبت رموز كثيرة لهذا الحساب اليوم. حاول لاحقًا أو تواصل مع المتجر.');
     case 'INVALID_CODE':
       return tNow('الرمز غير صحيح أو انتهت صلاحيته.');
     case 'CODE_ATTEMPTS_EXCEEDED':
