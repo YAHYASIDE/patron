@@ -15,6 +15,31 @@ export const HIDDEN_LABEL = 'محجوب';
 /** مهلة الأمان: لا تبقى قيمة حساسة أكثر من هذا مهما كانت حالة الطلب. */
 export const SENSITIVE_TTL_DAYS = 7;
 
+/**
+ * قاعدة المالك (19 ديسمبر 2026): «لا تفعّل المنتجات التي تتطلب كلمات المرور أو رموز الدخول». حقل كهذا: نوعه
+ * password، أو مفتاحه أو اسمه يدل على كلمة مرور أو رمز دخول أو تحقق (OTP، login code، رمز التحقق…). علامة
+ * sensitive وحدها (معرّف خادم مثلًا) والبريد ليسا كلمة مرور.
+ */
+const SECRET_LOGIN_FIELD = new RegExp([
+  'pass(?:word|wd|code|phrase)', 'mot\\s*de\\s*passe', '(?<![a-z])(?:pwd|otp|2fa|mfa)(?![a-z])', 'one[\\s_-]?time', 'two[\\s_-]?factor',
+  '(?:log[\\s_-]?in|sign[\\s_-]?in|auth|verification|verify|security|access|sms|backup)[\\s_-]?(?:code|pin)',
+  'كلمة\\s*(?:ال)?(?:مرور|سر)', 'رمز\\s*(?:ال)?(?:تحقق|دخول|تأكيد)',
+].join('|'), 'i');
+
+/**
+ * لعبة تطلب من الزبون كلمة مرور أو رمز دخول (inputSchema): منتجاتها لا تُعرض للبيع. الاستيراد ينشئها مخفية،
+ * والمزامنة لا تُظهرها (ownerHidden)، وعرض السعر يرفضها (QuotesService). القاعدة نفسها في ترحيل إخفاء الموجود.
+ */
+export function requiresSecretLogin(schema: unknown): boolean {
+  if (!Array.isArray(schema)) return false;
+  return schema.some((f) => {
+    if (!f || typeof f !== 'object') return false;
+    const field = f as Record<string, unknown>;
+    if (field.type === 'password') return true;
+    return ['key', 'label', 'labelAr', 'labelEn'].some((k) => typeof field[k] === 'string' && SECRET_LOGIN_FIELD.test(field[k] as string));
+  });
+}
+
 /** قيمة ممحوة؟ */
 export const isPurged = (value: string) => value === PURGED_VALUE;
 

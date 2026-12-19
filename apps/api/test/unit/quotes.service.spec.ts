@@ -374,33 +374,45 @@ describe('QuotesService', () => {
       expect(created.find((i: any) => i.fieldKey === 'player').value).toBe('PLAYER1');
     });
 
-    it('always encrypts a password field, and a login email, even without the sensitive flag', async () => {
+    it('refuses any product whose game asks for a password or a login code (owner rule), with a generic reason', async () => {
+      prisma.product.findFirst.mockResolvedValue(withGame([
+        { key: 'email', labelEn: 'Email', type: 'email', required: true },
+        { key: 'password', labelEn: 'Password', type: 'password', required: true },
+        { key: 'login_consent', labelEn: 'Consent', type: 'consent', required: true, options: [{ value: 'yes' }] },
+      ]));
+      const inputs = [{ key: 'email', value: 'me@x.io' }, { key: 'password', value: 'pw123456' }, { key: 'login_consent', value: 'yes' }];
+      await expect(service.create('u1', dto({ items: [{ productId: 'p1', quantity: 1, inputs }] })))
+        .rejects.toMatchObject({ response: expect.objectContaining({ error: 'PRODUCT_UNAVAILABLE', message: 'Product p1 is unavailable' }) });
+      prisma.product.findFirst.mockResolvedValue(withGame([{ key: 'otp', labelEn: 'Login code', required: true }]));
+      await expect(service.create('u1', dto({ items: [{ productId: 'p1', quantity: 1, inputs: [{ key: 'otp', value: '123456' }] }] })))
+        .rejects.toMatchObject({ response: expect.objectContaining({ error: 'PRODUCT_UNAVAILABLE' }) });
+      expect(crypto.encrypt).not.toHaveBeenCalled();
+      expect(tx.checkoutQuote.create).not.toHaveBeenCalled();
+    });
+
+    it('always encrypts a login email (consent schema), even without the sensitive flag', async () => {
       prisma.product.findFirst.mockResolvedValue(
         withGame([
           { key: 'email', labelEn: 'Email', type: 'email', required: true },
-          { key: 'password', labelEn: 'Password', type: 'password', required: true },
           { key: 'login_consent', labelEn: 'Consent', type: 'consent', required: true, options: [{ value: 'yes' }] },
         ]),
       );
       await service.create('u1', dto({
-        items: [{ productId: 'p1', quantity: 1, inputs: [
-          { key: 'email', value: 'me@x.io' }, { key: 'password', value: 'pw123456' }, { key: 'login_consent', value: 'yes' },
-        ] }],
+        items: [{ productId: 'p1', quantity: 1, inputs: [{ key: 'email', value: 'me@x.io' }, { key: 'login_consent', value: 'yes' }] }],
       }));
       const created = tx.checkoutQuote.create.mock.calls[0][0].data.items.create[0].inputs.create;
-      expect(created.find((i: any) => i.fieldKey === 'password')).toMatchObject({ value: 'enc:pw123456', isSensitive: true });
       expect(created.find((i: any) => i.fieldKey === 'email')).toMatchObject({ value: 'enc:me@x.io', isSensitive: true });
       expect(created.find((i: any) => i.fieldKey === 'login_consent')).toMatchObject({ value: 'yes', isSensitive: false });
     });
 
     it('refuses a login top-up without the consent tick', async () => {
       prisma.product.findFirst.mockResolvedValue(withGame([
-        { key: 'password', labelEn: 'Password', type: 'password', required: true },
+        { key: 'email', labelEn: 'Email', type: 'email', required: true },
         { key: 'login_consent', labelEn: 'Consent', type: 'consent', required: true, options: [{ value: 'yes' }] },
       ]));
-      await expect(service.create('u1', dto({ items: [{ productId: 'p1', quantity: 1, inputs: [{ key: 'password', value: 'pw' }] }] })))
+      await expect(service.create('u1', dto({ items: [{ productId: 'p1', quantity: 1, inputs: [{ key: 'email', value: 'me@x.io' }] }] })))
         .rejects.toThrow(/Missing required field: Consent/);
-      await expect(service.create('u1', dto({ items: [{ productId: 'p1', quantity: 1, inputs: [{ key: 'password', value: 'pw' }, { key: 'login_consent', value: 'no' }] }] })))
+      await expect(service.create('u1', dto({ items: [{ productId: 'p1', quantity: 1, inputs: [{ key: 'email', value: 'me@x.io' }, { key: 'login_consent', value: 'no' }] }] })))
         .rejects.toThrow(/Choose one of the options for Consent/);
     });
 

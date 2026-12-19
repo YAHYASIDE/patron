@@ -1,4 +1,4 @@
-import { isPurged, PURGED_VALUE, safeToken, scrubSecrets, secretsOf, withoutSupplierText } from '../../src/modules/providers/sensitive-inputs';
+import { isPurged, requiresSecretLogin, PURGED_VALUE, safeToken, scrubSecrets, secretsOf, withoutSupplierText } from '../../src/modules/providers/sensitive-inputs';
 import { SensitiveInputsService } from '../../src/modules/providers/sensitive-inputs.service';
 
 describe('sensitive inputs (customer login details)', () => {
@@ -119,5 +119,30 @@ describe('sensitive inputs (customer login details)', () => {
     expect(await svc.purgeItem('item-1')).toBe(2);
     expect(prisma.$executeRaw.mock.calls[0]).toContain(PURGED_VALUE);
     expect(await svc.purgeItem('item-2')).toBe(0);
+  });
+});
+
+describe('requiresSecretLogin (owner rule: no product that asks for a password or a login code)', () => {
+  const field = (over: Record<string, unknown>) => ({ key: 'player_id', labelAr: 'معرّف اللاعب', labelEn: 'Player ID', type: 'text', required: true, sensitive: false, ...over });
+
+  it('a password field (by type, key or label) or a login code makes the product unsellable', () => {
+    expect(requiresSecretLogin([field({}), field({ key: 'pw', type: 'password', sensitive: true })])).toBe(true);
+    expect(requiresSecretLogin([field({ key: 'account_password', type: 'text' })])).toBe(true);
+    expect(requiresSecretLogin([field({ key: 'otp' })])).toBe(true);
+    expect(requiresSecretLogin([field({ key: 'login_otp' })])).toBe(true);
+    expect(requiresSecretLogin([field({ key: 'f1', labelEn: 'Login code' })])).toBe(true);
+    expect(requiresSecretLogin([field({ key: 'f2', labelEn: 'Verification code' })])).toBe(true);
+    expect(requiresSecretLogin([field({ key: 'f3', labelAr: 'رمز التحقق' })])).toBe(true);
+    expect(requiresSecretLogin([field({ key: 'f4', labelAr: 'كلمة المرور' })])).toBe(true);
+  });
+
+  it('a server id marked sensitive, an e-mail, ids and look-alike words are not passwords', () => {
+    expect(requiresSecretLogin([field({}), field({ key: 'server_id', labelAr: 'رقم الخادم', labelEn: 'Server ID', sensitive: true })])).toBe(false);
+    expect(requiresSecretLogin([field({ key: 'email', type: 'email', sensitive: true })])).toBe(false);
+    expect(requiresSecretLogin([field({ key: 'network', type: 'select', options: [{ value: 'redotpay_uid' }] }), field({ key: 'redotpay_uid' })])).toBe(false);
+    expect(requiresSecretLogin([field({ key: 'passport_no', labelEn: 'Passport number' })])).toBe(false);
+    expect(requiresSecretLogin(null)).toBe(false);
+    expect(requiresSecretLogin({ key: 'password' })).toBe(false);
+    expect(requiresSecretLogin([null, 'password', 3])).toBe(false);
   });
 });

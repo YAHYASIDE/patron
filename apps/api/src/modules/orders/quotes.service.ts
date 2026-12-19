@@ -10,6 +10,7 @@ import { ZERO, sum } from '../../common/money/money';
 import { currencyNotOffered, servedMarkets } from '../markets/served-markets';
 import { CreateQuoteDto, CreateQuoteItemDto } from './dto/order.dto';
 import { SUPPLY_CHECK, SupplyCheck } from './supply-check';
+import { requiresSecretLogin } from '../providers/sensitive-inputs';
 import { trialSellable, trialUnavailable, visibleWhere } from '../catalog/trial-mode';
 import { TrialModeService } from '../catalog/trial-mode.service';
 import { WholesaleQuoteContext, WholesaleService } from '../catalog/wholesale.service';
@@ -256,7 +257,8 @@ export class QuotesService {
       },
     });
     // ما أظهره وضع التجربة وهو نافد عند المورّد أو بلغ سعر شرائه سعر بيعنا: يُعرض «غير متوفّر» ولا يُباع
-    if (!product || (product.isActive === false && trialUnavailable(product.metadata))) {
+    // قاعدة المالك: منتج لعبته تطلب كلمة مرور أو رمز دخول لا يُباع أبدًا، ولو أُظهر بطريقة ما (رسالة عامة)
+    if (!product || (product.isActive === false && trialUnavailable(product.metadata)) || requiresSecretLogin(product.game?.inputSchema)) {
       throw new BadRequestException({ message: `Product ${item.productId} is unavailable`, error: 'PRODUCT_UNAVAILABLE' });
     }
     const named = { productNameAr: product.nameAr };
