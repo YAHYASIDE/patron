@@ -380,6 +380,8 @@ export const catalog = {
       brand?: string;
       /** منطقة تفعيل واحدة من العلامة (GLOBAL، EU، AU…). */
       area?: string;
+      /** عرض المتجر: الحقول التي يقرؤها المتجر فقط، بصفحة حتى 1000 (الخادم الأقدم يرفضه بـ 400). */
+      view?: 'store';
     } = {},
   ) {
     return request<Paginated<Product>>(`/catalog/products${qs(params)}`).then((r) => ({
