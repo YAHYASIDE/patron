@@ -83,6 +83,16 @@ describe('ReloadlyCensusService', () => {
     expect(JSON.stringify(saved.create.value)).not.toMatch(/client-secret|client-id|tok:/);
   });
 
+  it('a product with more than one supplier is compared on its GamesDrop link limit, not on costPrice (the cheapest link)', async () => {
+    prisma.product.findMany.mockResolvedValue([{
+      id: 'p1', sku: 'GC-PSN-US-10', nameEn: 'PlayStation Store Card $10', currency: 'USD', costPrice: '9', metadata: null, game: null,
+      providers: [{ providerCost: '10.5' }], _count: { providers: 2 },
+    }]);
+    const result: any = await service.run();
+    expect(prisma.product.findMany.mock.calls[0][0].select._count).toEqual({ select: { providers: true } });
+    expect(result.compare.topCheaperAtReloadly[0]).toMatchObject({ gd: 10.5, gdSku: 'GC-PSN-US-10' });
+  });
+
   it('runs once per version and skips without an active Reloadly provider', async () => {
     prisma.systemSetting.findUnique.mockResolvedValueOnce({ key: RELOADLY_CENSUS_KEY });
     await expect(service.runOnce()).resolves.toBeNull();

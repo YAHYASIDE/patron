@@ -1,16 +1,18 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { DeliveryMode, Prisma } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { ProviderRegistry } from './provider-registry.service';
 import { ProviderSetupService } from './provider-setup.service';
+import { LiveQuoteService } from './live-quote.service';
+import { isDefinitive, judgeQuote } from './live-quote';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { mapLimit } from './gamesdrop-activation';
 import { BULK_CATEGORIES } from './bulk-catalog.service';
 import { PRICE_WATCH_KEY, readSettings, watchDecision, type PriceWatchSettings } from './price-watch';
 import {
-  BIG_JUMP, hasMetaKey, mruBeforeAfter, PRICE_EPS, priceLockOf, usd, type FollowContext, type FollowDecision, type FollowProduct,
+  BIG_JUMP, followCheapest, hasMetaKey, mruBeforeAfter, PRICE_EPS, priceLockOf, usd, type FollowContext, type FollowDecision, type FollowProduct,
 } from './price-follow';
 import { currencyStepsOf } from './price-context';
 
@@ -38,10 +40,22 @@ type WatchedProduct = {
   id: string; sku: string; nameAr: string; sellPrice: Prisma.Decimal; costPrice: Prisma.Decimal | null; currency: string;
   discountPercent: number | null; metadata: Prisma.JsonValue; isActive: boolean;
   prices: Array<{ id: string; currencyCode: string; sellPrice: Prisma.Decimal }>;
+  /** روابط المنتج المفعّلة الأخرى عند مورّدين مفعّلين (غير المفحوص). */
+  providers?: OtherLink[];
 };
+
+type OtherLink = { id: string; providerId: string; providerSku: string; providerCost: Prisma.Decimal; provider: { code: string } };
+
+/** أرخص رابط آخر اتُّبع سعره بدل سعر الرابط المفحوص (يُحفظ في سجل التدقيق). */
+type Via = { code: string; linkId: string; cost: number; ownCost: number };
 
 /** أمثلة في رسالة ملخّص واحدة. */
 const EXAMPLES = 3;
+/**
+ * أقل فاصل بين سؤالين لمورّد آخر (غير GamesDrop) في هذا الفحص، سؤال واحد في كل مرة لكل مورّد:
+ * أقل من 100 طلب في الدقيقة (حدّ Bulk Epin)، فلا يزاحم الفحصُ أسئلة الشراء.
+ */
+export const OTHER_QUOTE_GAP_MS = 650;
 const day = () => new Date().toISOString().slice(0, 10);
 
 /**
@@ -57,13 +71,22 @@ const day = () => new Date().toISOString().slice(0, 10);
 export class PriceWatchService {
   private readonly log = new Logger(PriceWatchService.name);
   private running = false;
+  /** أسعار المورّدين الآخرين الآن (قراءة فقط، بمهلة قصيرة وذاكرة دقيقة). */
+  private readonly quotes: LiveQuoteService;
+  /** طابور كل مورّد آخر: نهاية آخر سؤال مع الفاصل. */
+  private readonly lanes = new Map<string, Promise<void>>();
+  /** الفاصل بين أسئلة المورّد الآخر؛ يُصفّر في الاختبارات. */
+  protected otherQuoteGapMs = OTHER_QUOTE_GAP_MS;
 
   constructor(
     private prisma: PrismaService,
     private registry: ProviderRegistry,
     private setup: ProviderSetupService,
     private staff: StaffNotificationsService,
-  ) {}
+    @Optional() liveQuotes?: LiveQuoteService,
+  ) {
+    this.quotes = liveQuotes ?? new LiveQuoteService(registry);
+  }
 
   async settings(): Promise<PriceWatchSettings> {
     const row = await this.prisma.systemSetting.findUnique({ where: { key: PRICE_WATCH_KEY } });
@@ -120,7 +143,7 @@ export class PriceWatchService {
     const changes: Change[] = [];
     const counts = {
       checked: 0, ok: 0, rose: 0, raised: 0, dropped: 0, restored: 0, stopped: 0, resumed: 0, thin: 0,
-      jumped: 0, limitRaised: 0, unavailable: 0, stale: 0, errors: 0,
+      jumped: 0, limitRaised: 0, unavailable: 0, stale: 0, errors: 0, uncertain: 0,
     };
 
     const providers = await this.prisma.provider.findMany({ where: { isActive: true }, select: { id: true, code: true } });
@@ -147,6 +170,11 @@ export class PriceWatchService {
             select: {
               id: true, sku: true, nameAr: true, sellPrice: true, costPrice: true, currency: true, discountPercent: true, metadata: true,
               isActive: true, prices: { where: { isActive: true }, select: { id: true, currencyCode: true, sellPrice: true } },
+              // المحرّك يشتري من أرخص رابط مفعّل: سعر الروابط الأخرى يدخل في التكلفة المتّبعة
+              providers: {
+                where: { isActive: true, providerId: { not: provider.id }, provider: { isActive: true } },
+                select: { id: true, providerId: true, providerSku: true, providerCost: true, provider: { select: { code: true } } },
+              },
             },
           },
         },
@@ -162,15 +190,30 @@ export class PriceWatchService {
         counts.checked++;
         const product = followInput(p, Number(link.providerCost));
         const { offer } = await this.setup.quoteWithRetry(adapter, creds, link.providerSku);
-        const d = watchDecision({ ...product, currency: p.currency }, offer, ctx);
+        let d = watchDecision({ ...product, currency: p.currency }, offer, ctx);
         if (d.action === 'skip') {
           if (d.reason === 'error') counts.errors++;
           else counts.unavailable++;
           return;
         }
+        let via: Via | null = null;
+        if (offer.ok && p.providers?.length) {
+          const { best: other, unknown } = await this.cheapestOther(p.providers);
+          if (other && other.cost < offer.price - PRICE_EPS) {
+            d = followCheapest(product, offer.price, other.cost, ctx);
+            via = { code: other.code, linkId: other.linkId, cost: other.cost, ownCost: offer.price };
+          }
+          // رابط آخر لم يُجب جوابًا نهائيًا (مهلة، خطأ، كثرة طلبات): ربما كان هو الأرخص، والتكلفة المحفوظة
+          // سعره. لا رفع (لا يُخفض بعدها) ولا إيقاف بسعر ناقص: يُترك المنتج ويُفحص في المرة التالية
+          if (unknown && (d.rose || d.action === 'raise' || d.deactivate)) {
+            counts.uncertain++;
+            this.log.log(`price watch ${p.sku}: another supplier did not answer, skipped`);
+            return;
+          }
+        }
         try {
           // تغيّر المنتج أثناء الفحص (عدّله المالك أو جمّده أو حذفه): لا يُكتب فوقه، يُفحص في المرة التالية
-          if ((await this.apply(link.id, p, product, d, actorId)) === 'stale') {
+          if ((await this.apply(link.id, p, product, d, actorId, via)) === 'stale') {
             counts.stale++;
             this.log.log(`price watch ${p.sku}: changed during the run, skipped`);
             return;
@@ -236,7 +279,7 @@ export class PriceWatchService {
    * تُبنى من الصف الحالي لا من الصورة القديمة.
    */
   private async apply(
-    linkId: string, p: WatchedProduct, product: FollowProduct, d: FollowDecision, actorId: string | null,
+    linkId: string, p: WatchedProduct, product: FollowProduct, d: FollowDecision, actorId: string | null, via: Via | null = null,
   ): Promise<'applied' | 'stale' | 'noop'> {
     const costChanged = product.lastCost === null || Math.abs(d.cost - product.lastCost) > PRICE_EPS;
     const touches = costChanged || d.action === 'raise' || d.reactivate || d.deactivate || d.newProviderCost !== null;
@@ -281,13 +324,49 @@ export class PriceWatchService {
             after: {
               sku: p.sku, linkId, cost: d.cost, sellPrice: d.sellPrice, fixed: d.fixed, factor: d.factor, reason: d.reason,
               sellUsdBefore: d.sellUsdBefore, sellUsdAfter: d.sellUsdAfter, marginPercent: d.marginPercent,
-              providerCost: d.newProviderCost, isActive: data.isActive ?? p.isActive,
+              providerCost: d.newProviderCost, isActive: data.isActive ?? p.isActive, ...(via ? { via } : {}),
             } as Prisma.InputJsonValue,
           },
         });
       }
       return 'applied' as const;
     });
+  }
+
+  /**
+   * أرخص سعر حالي مؤكَّد بين روابط المنتج الأخرى: سعر المورّد الآن (LiveQuoteService، قراءة فقط) بشرط أن
+   * يقبله حدّ شراء الرابط (providerCost) كما يحكم المحرّك عند الشراء (judgeQuote). حدّ الشراء سقف لا تكلفة،
+   * فلا يُعدّ سعرًا وحده؛ ورابط لم يُعرف سعره أو كان فوق حدّه أو نفد لا يُحسب (يُتّبع سعر الرابط المفحوص كما كان).
+   */
+  private async cheapestOther(links: OtherLink[]): Promise<{ best: { code: string; linkId: string; cost: number } | null; unknown: boolean }> {
+    let best: { code: string; linkId: string; cost: number } | null = null;
+    // رابط لم يُعرف جوابه (غير نهائي) قد يكون الأرخص: المستدعي لا يرفع ولا يوقف بسببه
+    let unknown = false;
+    for (const l of links) {
+      const cap = Number(l.providerCost);
+      if (!(cap > 0)) continue;
+      try {
+        const q = await this.paced(l.providerId, () => this.quotes.quote(l));
+        if (!isDefinitive(q)) { unknown = true; continue; }
+        if (!q.ok || q.currency !== 'USD' || !(q.cost > 0) || judgeQuote(q, { maxUnitCost: cap }) !== 'fits') continue;
+        if (!best || q.cost < best.cost) best = { code: l.provider.code, linkId: l.id, cost: q.cost };
+      } catch (e) {
+        unknown = true;
+        this.log.warn(`price watch other link ${l.id}: ${(e as Error).message}`);
+      }
+    }
+    return { best, unknown };
+  }
+
+  /** سؤال واحد في كل مرة لكل مورّد آخر، وبين السؤالين otherQuoteGapMs على الأقل. */
+  private paced<T>(providerId: string, ask: () => Promise<T>): Promise<T> {
+    const prev = this.lanes.get(providerId) ?? Promise.resolve();
+    const result = prev.then(ask);
+    const gap = this.otherQuoteGapMs;
+    const done = result.then(() => undefined, () => undefined)
+      .then(() => (gap > 0 ? new Promise<void>((r) => setTimeout(r, gap)) : undefined));
+    this.lanes.set(providerId, done);
+    return result;
   }
 
   /** تنبيهات منتج واحد (مكرّرها في اليوم نفسه يحدّث الرسالة نفسها). ما يُجمع في ملخّص لا يُرسل هنا. */
