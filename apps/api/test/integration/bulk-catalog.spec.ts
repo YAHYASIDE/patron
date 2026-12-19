@@ -240,6 +240,31 @@ describe('Bulk catalog: game keys and other-country cards (Postgres)', () => {
     expect(await prisma.systemSetting.findUnique({ where: { key: 'supplier.bulk_catalog.attempt' } })).not.toBeNull();
   });
 
+  it('a catalogue larger than the Postgres bind limit (32767) is read in pages, not one huge IN list', async () => {
+    const { svc } = service();
+    await svc.run('boot');
+    // مثل الإنتاج: عشرات الآلاف من روابط المورّد في الأقسام الكبيرة (أكثر من حدّ متغيّرات الاستعلام الواحد)
+    const N = 33_000;
+    const cat = await prisma.category.findUniqueOrThrow({ where: { slug: 'pc-keys' } });
+    await prisma.$executeRaw`
+      INSERT INTO products (id, sku, "nameAr", "nameEn", type, delivery, "costPrice", "sellPrice", currency, "categoryId", "updatedAt")
+      SELECT gen_random_uuid(), 'KEY-STEAM-B' || n, 'مفتاح ' || n, 'Key ' || n, 'LICENSE', 'AUTO_PROVIDER', 10, 11, 'USD', ${cat.id}::uuid, now()
+      FROM generate_series(1, ${N}::int) n`;
+    await prisma.$executeRaw`
+      INSERT INTO product_providers (id, "productId", "providerId", "providerSku", "providerCost", "updatedAt")
+      SELECT gen_random_uuid(), p.id, ${providerId}::uuid, 'B' || substr(p.sku, 12), 11, now() FROM products p WHERE p.sku LIKE 'KEY-STEAM-B%'`;
+    const priced = await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-B1' } });
+    await prisma.productPrice.create({ data: { productId: priced.id, currencyCode: 'USD', sellPrice: 11 } });
+    await prisma.systemSetting.delete({ where: { key: 'supplier.bulk_catalog' } });
+    // البطاقات بلا علامة والدول لم تُصحَّح بعد: الفحوص الثلاثة تقرأ كل الروابط
+    await prisma.systemSetting.deleteMany({ where: { key: { in: ['supplier.card_brands.v3', 'supplier.name_countries.v1', 'supplier.keys_quality.v1'] } } });
+
+    // اختفت كلها من كتالوج المورّد: تتوقف كلها، والموجود في الكتالوج يبقى
+    expect(await svc.run('boot')).toMatchObject({ checked: N + 4, paused: N });
+    expect(await prisma.product.count({ where: { sku: { startsWith: 'KEY-STEAM-B' }, isActive: false } })).toBe(N);
+    expect((await prisma.product.findUniqueOrThrow({ where: { sku: 'KEY-STEAM-11' } })).isActive).toBe(true);
+  }, 300_000);
+
   it('groups other-country cards under their brand, also for cards added before grouping', async () => {
     rows = [
       key('21', 'Google Play USD 10 US', { productName: 'Google Play US', category: 'Gift Cards', platform: undefined, region: 'US' }),

@@ -217,6 +217,28 @@ describe('International airtime from Reloadly (Postgres)', () => {
     expect(await prisma.product.count({ where: { sku: { startsWith: 'AIR-401-' }, isActive: false } })).toBe(2);
   });
 
+  it('a vanished operator is paused even when Reloadly gift cards (gc: links) live in another category', async () => {
+    balance = 100;
+    const { svc } = service();
+    await svc.run('boot');
+    // بطاقة هدايا من Reloadly نفسه في قسم آخر: رمزها عند المورّد `gc:<productId>:<القيمة>` لا رقم مشغّل
+    const cards = await prisma.category.create({ data: { slug: 'intl-cards', nameAr: 'بطاقات', nameEn: 'Cards' } });
+    const card = await prisma.product.create({
+      data: {
+        sku: 'RL-GC-1', nameAr: 'بطاقة', nameEn: 'Card', type: 'GIFT_CARD', delivery: 'AUTO_PROVIDER', categoryId: cards.id, currency: 'USD', costPrice: 9, sellPrice: 11,
+        providers: { create: { providerId, providerSku: 'gc:1234:10', providerCost: 10 } },
+      },
+    });
+    // تركسل اختفى من Reloadly كليًا
+    operators = [orange(), lebara, mattel];
+    await nextDay();
+    expect(await svc.run('schedule')).toMatchObject({ complete: true, gone: 2 });
+    expect(await prisma.product.count({ where: { sku: { startsWith: 'AIR-401-' }, isActive: false } })).toBe(2);
+    // البطاقة في قسمها لا تُمسّ
+    expect(await prisma.product.findUniqueOrThrow({ where: { id: card.id } })).toMatchObject({ isActive: true });
+    expect((await prisma.product.findUniqueOrThrow({ where: { id: card.id } })).metadata).toBeNull();
+  });
+
   it('an interrupted raise is rolled back whole, so the next run raises once (no compounding)', async () => {
     balance = 100;
     const { svc } = service();

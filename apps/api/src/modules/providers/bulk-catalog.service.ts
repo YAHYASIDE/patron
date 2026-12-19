@@ -24,6 +24,11 @@ export const BULK_CATEGORIES = [KEYS_CATEGORY.slug, INTL_CATEGORY.slug];
 const ALL_PAGES = 150;
 /** منتجات تُكتب في استعلام واحد. */
 const CHUNK = 500;
+/**
+ * روابط تُقرأ في صفحة واحدة. Prisma يجلب المنتج وأسعاره الثابتة بقائمة معرّفات (IN) فيها كل روابط الصفحة،
+ * وPostgres لا يقبل أكثر من 32767 متغيّرًا في الاستعلام: قراءة الأقسام الكبيرة (عشرات الآلاف) دفعةً واحدة تفشل.
+ */
+const LINK_PAGE = 5000;
 /** لا يعمل مرتين في أقل من هذا (إعادة تشغيل الخدمة + المهمة اليومية). */
 const MIN_GAP_MS = 20 * 3600_000;
 /**
@@ -47,6 +52,23 @@ const CARD_BRANDS_KEY = 'supplier.card_brands.v3';
  * («Steam Wallet USD 2 Gift Card HN - Steam - Other» ← هندوراس، لا «دول محددة»).
  */
 const NAME_COUNTRIES_KEY = 'supplier.name_countries.v1';
+
+/** يقرأ كل الصفوف صفحةً صفحة بترتيب المعرّف (`after`: آخر معرّف في الصفحة السابقة). */
+async function readPaged<T extends { id: string }>(page: (after: string | undefined) => Promise<T[]>, size = LINK_PAGE): Promise<T[]> {
+  const out: T[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const rows = await page(after);
+    for (const r of rows) out.push(r);
+    if (rows.length < size) return out;
+    after = rows[rows.length - 1].id;
+  }
+}
+
+/** شرط صفحة الروابط وترتيبها لـ readPaged. */
+const linkPage = (after: string | undefined) => ({
+  where: after ? { id: { gt: after } } : {}, orderBy: { id: 'asc' as const }, take: LINK_PAGE,
+});
 
 type NewProduct = {
   offerId: string; sku: string; nameAr: string; nameEn: string; description: string; imageUrl: string | null;
@@ -360,17 +382,21 @@ export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestr
    * بعلامة keyPruned: لا تُحذف، ولا يعيدها فحص الأسعار.
    */
   private async pruneKeys(providerId: string, unique: CensusOffer[]) {
-    const links = await this.prisma.productProvider.findMany({
-      where: { providerId, product: { deletedAt: null, category: { slug: { in: BULK_CATEGORIES } } } },
-      select: {
-        productId: true, providerSku: true, providerCost: true,
-        product: {
-          select: {
-            isActive: true, metadata: true, nameAr: true, sellPrice: true, costPrice: true, discountPercent: true,
-            prices: { where: { isActive: true }, select: { id: true, currencyCode: true, sellPrice: true } },
+    const links = await readPaged((after) => {
+      const page = linkPage(after);
+      return this.prisma.productProvider.findMany({
+        ...page,
+        where: { ...page.where, providerId, product: { deletedAt: null, category: { slug: { in: BULK_CATEGORIES } } } },
+        select: {
+          id: true, productId: true, providerSku: true, providerCost: true,
+          product: {
+            select: {
+              isActive: true, metadata: true, nameAr: true, sellPrice: true, costPrice: true, discountPercent: true,
+              prices: { where: { isActive: true }, select: { id: true, currencyCode: true, sellPrice: true } },
+            },
           },
         },
-      },
+      });
     });
     const keyLinks = links.map((l) => {
       const m = l.product.metadata;
@@ -411,12 +437,17 @@ export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestr
    * لتُعرض مناطق كل علامة بأعلامها.
    */
   private async brandCards(providerId: string, unique: CensusOffer[]) {
-    const links = await this.prisma.productProvider.findMany({
-      where: {
-        providerId,
-        product: { deletedAt: null, category: { slug: { in: [INTL_CATEGORY.slug, KEYS_CATEGORY.slug] } }, NOT: { metadata: { path: ['area'], not: Prisma.AnyNull } } },
-      },
-      select: { productId: true, providerSku: true, product: { select: { sku: true } } },
+    const links = await readPaged((after) => {
+      const page = linkPage(after);
+      return this.prisma.productProvider.findMany({
+        ...page,
+        where: {
+          ...page.where,
+          providerId,
+          product: { deletedAt: null, category: { slug: { in: [INTL_CATEGORY.slug, KEYS_CATEGORY.slug] } }, NOT: { metadata: { path: ['area'], not: Prisma.AnyNull } } },
+        },
+        select: { id: true, productId: true, providerSku: true, product: { select: { sku: true } } },
+      });
     });
     const bySku = new Map<string, CensusOffer>();
     for (const r of unique) if (!bySku.has(r.sku)) bySku.set(r.sku, r);
@@ -451,9 +482,13 @@ export class BulkCatalogService implements OnApplicationBootstrap, OnModuleDestr
    * لا يمسّ السعر ولا التكلفة ولا الظهور. يُعاد كل تشغيل ولا يكتب إلا ما تغيّر.
    */
   private async nameCountries(providerId: string, unique: CensusOffer[]) {
-    const links = await this.prisma.productProvider.findMany({
-      where: { providerId, product: { deletedAt: null, category: { slug: { in: BULK_CATEGORIES } } } },
-      select: { productId: true, providerSku: true, product: { select: { sku: true, nameAr: true, metadata: true } } },
+    const links = await readPaged((after) => {
+      const page = linkPage(after);
+      return this.prisma.productProvider.findMany({
+        ...page,
+        where: { ...page.where, providerId, product: { deletedAt: null, category: { slug: { in: BULK_CATEGORIES } } } },
+        select: { id: true, productId: true, providerSku: true, product: { select: { sku: true, nameAr: true, metadata: true } } },
+      });
     });
     const bySku = new Map<string, CensusOffer>();
     for (const r of unique) if (!bySku.has(r.sku)) bySku.set(r.sku, r);
