@@ -42,7 +42,10 @@ describe('CodesService', () => {
       },
       user: { findUnique: jest.fn().mockResolvedValue({ fullName: 'Sidi', phone: PHONE.to, email: null, roles: [] }) },
       $queryRaw: jest.fn().mockResolvedValue([{ locked: true }]),
-      $transaction: jest.fn().mockImplementation((fn: (tx: unknown) => unknown) => fn(prisma)),
+      // يدعم الشكلين: دالة معاملة تفاعلية، أو مصفوفة عمليات ذرية
+      $transaction: jest
+        .fn()
+        .mockImplementation((arg: unknown) => (Array.isArray(arg) ? Promise.all(arg) : (arg as (tx: unknown) => unknown)(prisma))),
     };
     staff = {
       notifyOnce: jest.fn().mockResolvedValue(true),
@@ -310,6 +313,9 @@ describe('CodesService', () => {
         userId: 'staff1', action: 'auth.code_budget_reset', entityType: 'User', entityId: 'u1',
       });
       expect(staff.resolveFor).toHaveBeenCalledWith('User', 'u1', ['auth.code_limit']);
+      // العلامة وسجل التدقيق في معاملة واحدة
+      expect(Array.isArray(prisma.$transaction.mock.calls.at(-1)[0])).toBe(true);
+      expect(prisma.$transaction.mock.calls.at(-1)[0]).toHaveLength(2);
       await make().reopenBudget('u1', { id: 'staff1', roles: ['support'] }, 'verify');
       expect(prisma.loginAttempt.createMany.mock.calls[1][0].data).toHaveLength(1);
     });

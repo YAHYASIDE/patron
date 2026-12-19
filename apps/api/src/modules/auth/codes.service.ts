@@ -281,12 +281,15 @@ export class CodesService {
       throw new ForbiddenException({ error: 'CODE_BUDGET_STAFF_ACCOUNT', message: 'هذا حساب موظف: لا يعيد فتح رموزه إلا المالك.' });
     }
     const groups: CodeGroup[] = group ? [group] : ['access', 'verify'];
-    await this.prisma.loginAttempt.createMany({
-      data: groups.map((g) => ({ identifier: budgetIdentifier(g, userId), ipAddress: ACCOUNT_SCOPE, success: true, reason: REOPEN_REASON })),
-    });
-    await this.prisma.auditLog.create({
-      data: { userId: actor.id, action: 'auth.code_budget_reset', entityType: 'User', entityId: userId, after: { groups } },
-    });
+    // إعادة الفتح وسجل التدقيق معًا في معاملة واحدة: لا إعادة فتح بلا أثر في السجل
+    await this.prisma.$transaction([
+      this.prisma.loginAttempt.createMany({
+        data: groups.map((g) => ({ identifier: budgetIdentifier(g, userId), ipAddress: ACCOUNT_SCOPE, success: true, reason: REOPEN_REASON })),
+      }),
+      this.prisma.auditLog.create({
+        data: { userId: actor.id, action: 'auth.code_budget_reset', entityType: 'User', entityId: userId, after: { groups } },
+      }),
+    ]);
     await this.staff.resolveFor('User', userId, [CODE_LIMIT]);
     return { reopened: groups };
   }
