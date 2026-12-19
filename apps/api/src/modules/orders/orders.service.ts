@@ -1,7 +1,7 @@
 import {
-  BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException,
+  BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional,
 } from '@nestjs/common';
-import { OrderStatus, PaymentStatus, Prisma, QuoteStatus } from '@prisma/client';
+import { OrderStatus, PaymentStatus, Prisma, PriceTier, QuoteStatus } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
@@ -12,6 +12,7 @@ import { cursorWhere, toCursorPage } from '../../common/dto/cursor.dto';
 import { assertTransition, deriveOrderStatus } from './order-state.machine';
 import { createdAtRange, ManualFulfilDto, QueryOrdersDto } from './dto/order.dto';
 import { agentForOrder } from '../agents/referrals';
+import { WholesaleService } from '../catalog/wholesale.service';
 import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { TRANSFER_UNDER_REVIEW_SQL, transferUnderReview } from '../payments/transfer-review';
 import { STAFF_CLOSED_CODE, UNCONFIRMED_REF_PREFIX } from '../providers/adapters/provider-adapter.interface';
@@ -62,6 +63,8 @@ export class OrdersService {
     private outbox: OutboxService,
     private audit: AuditService,
     private reference: ReferenceService,
+    // سعر الجملة: إعادة التحقق من أهلية المندوب قبل الطلب؛ غيابه في الاختبارات = لا تحقق
+    @Optional() private wholesale?: WholesaleService,
   ) {}
 
   /**
@@ -91,6 +94,14 @@ export class OrdersService {
     if (quote.expiresAt < new Date()) {
       await this.prisma.checkoutQuote.update({ where: { id: quoteId }, data: { status: QuoteStatus.EXPIRED } });
       throw new BadRequestException({ message: 'This quote has expired — please request a new price', error: 'QUOTE_EXPIRED' });
+    }
+    // عرض بسعر الجملة: المندوب يجب أن يبقى مستحقًا الآن (أُطفئ الإعداد أو أُوقف المندوب بعد العرض → سعر جديد)
+    if (quote.priceTier === PriceTier.WHOLESALE && this.wholesale && !(await this.wholesale.termsFor(userId))) {
+      await this.prisma.checkoutQuote.updateMany({ where: { id: quoteId, status: QuoteStatus.ACTIVE }, data: { status: QuoteStatus.EXPIRED } });
+      throw new BadRequestException({
+        message: 'لم يعد سعر الجملة متاحًا لحسابك؛ اطلب السعر من جديد',
+        error: 'WHOLESALE_NOT_ELIGIBLE',
+      });
     }
 
     const order = await this.prisma.$transaction(async (tx) => {
@@ -122,8 +133,12 @@ export class OrdersService {
           fxRateId: quote.fxRateId,
           totalBase: quote.totalBase,
           couponId: quote.couponId,
-          // credited to the customer's referring agent, if still active; fixed from here on
-          agentId: await agentForOrder(tx, userId),
+          // credited to the customer's referring agent, if still active; fixed from here on.
+          // شراء المندوب بسعر الجملة لا يُنسب لأي مندوب: لا عمولة عليه (ولا لمندوب أحال هذا المندوب)
+          priceTier: quote.priceTier,
+          fxMarkup: quote.fxMarkup,
+          wholesaleMinMarginPercent: quote.wholesaleMinMarginPercent,
+          agentId: quote.priceTier === PriceTier.WHOLESALE ? null : await agentForOrder(tx, userId),
           ipAddress: meta.ip,
           userAgent: meta.userAgent,
           items: {
@@ -135,6 +150,7 @@ export class OrdersService {
               unitPrice: qi.unitPrice,
               unitCost: qi.unitCostBase,
               lineTotal: qi.lineTotal,
+              listUnitPrice: qi.listUnitPrice,
               taxAmount: qi.taxAmount,
               plannedProviderId: qi.plannedProviderId,
               inputs: {
@@ -921,7 +937,7 @@ export class OrdersService {
 }
 
 /** Order columns only staff may read; the customer's API never carries them. */
-const STAFF_ONLY_ORDER_FIELDS = ['adminNote', 'idempotencyKey', 'ipAddress', 'userAgent', 'fxRateId', 'quoteId', 'version', 'agentId'] as const;
+const STAFF_ONLY_ORDER_FIELDS = ['adminNote', 'idempotencyKey', 'ipAddress', 'userAgent', 'fxRateId', 'quoteId', 'version', 'agentId', 'fxMarkup', 'wholesaleMinMarginPercent'] as const;
 /** Order line columns only staff may read: what it cost us and how it was routed. */
 const STAFF_ONLY_ITEM_FIELDS = ['unitCost', 'plannedProviderId', 'fulfilledByProviderId', 'attemptCount', 'lastError', 'version'] as const;
 

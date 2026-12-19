@@ -2,9 +2,10 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { auth } from '@/lib/api';
+import { auth, shop } from '@/lib/api';
 import { agentApi, type AgentCommission } from '@/lib/agent';
 import { useFetch } from '@/lib/hooks';
+import { getCurrency } from '@/lib/currency';
 import { locale, money, num } from '@/lib/format';
 import { tNow, useT } from '@/lib/i18n';
 import { CopyIcon, ShareIcon } from '@/components/discovery-icons';
@@ -118,6 +119,8 @@ function AgentDashboard() {
         </section>
       </div>
 
+      {a.wholesale?.enabled && <WholesaleBox month={a.wholesale.month} />}
+
       <section className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Tile label={t('قيد الانتظار')} hint={t('{n} طلب لم يكتمل بعد', { n: s.pending.count })} value={money(s.pending.amount, cur)} />
         <Tile label={t('مستحقة')} hint={t('{n} طلب مكتمل', { n: s.earned.count })} value={money(s.earned.amount, cur)} />
@@ -200,6 +203,55 @@ function AgentDashboard() {
         </section>
       )}
     </Shell>
+  );
+}
+
+/**
+ * سعر الجملة: رصيد المحفظة ورابط الشحن، ومشتريات الجملة هذا الشهر وربحك المتوقّع منها
+ * (سعر البيع المقترح − ما دفعته).
+ */
+function WholesaleBox({ month }: { month: { currency: string; orders: number; spent: string; profit: string }[] }) {
+  const t = useT();
+  const wallets = useFetch(() => shop.wallet(), []);
+  const balances = (wallets.data ?? []).filter((w) => Number(w.balance) > 0);
+  return (
+    <section className="surface mt-4 rounded-2xl p-5 shadow-card">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-base font-bold">{t('سعر الجملة')}</h2>
+          <p className="mt-1 text-sm text-muted">
+            {t('تشتري بسعر الجملة وتدفع من محفظتك، ثم تبيع بسعر البيع المقترح. لا عمولة ولا أكواد خصم على مشترياتك بالجملة.')}
+          </p>
+        </div>
+        <Link href="/wallet" className="flex-none rounded-xl bg-teal px-4 py-2.5 text-sm font-bold text-white">
+          {t('اشحن محفظتك')}
+        </Link>
+      </div>
+      <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <div className="rounded-xl border border-[rgb(var(--line))] p-3">
+          <div className="text-xs font-bold text-muted">{t('رصيد المحفظة')}</div>
+          <div className="tnum mt-1 font-extrabold">
+            {wallets.loading && !wallets.data
+              ? '…'
+              : balances.length
+                ? balances.map((w) => money(w.balance, w.currencyCode)).join(' · ')
+                : money(0, getCurrency())}
+          </div>
+        </div>
+        {(month.length ? month : [{ currency: getCurrency(), orders: 0, spent: '0', profit: '0' }]).map((m) => (
+          <div key={m.currency} className="rounded-xl border border-[rgb(var(--line))] p-3">
+            <div className="text-xs font-bold text-muted">{t('ربحك المتوقّع هذا الشهر')}</div>
+            <div className="tnum mt-1 font-extrabold text-teal">{money(m.profit, m.currency)}</div>
+            <div className="mt-0.5 text-[11px] text-muted">
+              {t('{n} طلب جملة بقيمة {amount}', { n: m.orders, amount: money(m.spent, m.currency) })}
+            </div>
+          </div>
+        ))}
+      </div>
+      <Link href="/orders" className="mt-3 inline-block text-sm font-bold text-teal hover:underline">
+        {t('مشترياتي')}
+      </Link>
+    </section>
   );
 }
 

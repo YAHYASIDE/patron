@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
-import { DeliveryMode, Prisma, QuoteStatus } from '@prisma/client';
+import { DeliveryMode, Prisma, PriceTier, QuoteStatus } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
@@ -12,6 +12,7 @@ import { CreateQuoteDto, CreateQuoteItemDto } from './dto/order.dto';
 import { SUPPLY_CHECK, SupplyCheck } from './supply-check';
 import { trialSellable, trialUnavailable, visibleWhere } from '../catalog/trial-mode';
 import { TrialModeService } from '../catalog/trial-mode.service';
+import { WholesaleQuoteContext, WholesaleService } from '../catalog/wholesale.service';
 
 /** The shape `present()` reads; see the note on PresentableOrder. */
 interface PresentableQuote {
@@ -60,6 +61,8 @@ export class QuotesService {
     @Optional() @Inject(SUPPLY_CHECK) private supply?: SupplyCheck,
     // وضع التجربة: ما يظهر في المتجر يُشترى بالطريق العادي؛ غيابه = السلوك العادي
     @Optional() private trial?: TrialModeService,
+    // سعر الجملة للمندوبين؛ غيابه = سعر الزبون دائمًا
+    @Optional() private wholesale?: WholesaleService,
   ) {}
 
   async create(userId: string, dto: CreateQuoteDto, ip?: string) {
@@ -76,7 +79,20 @@ export class QuotesService {
     const currency = wanted ?? fallback;
     const currencyRow = await this.pricing.assertSupported(currency);
 
-    const priced = await Promise.all(dto.items.map((item) => this.priceItem(item, currency)));
+    // مندوب نشط مفعّل له سعر الجملة والإعداد العام مشغّل → يُسعَّر بالجملة. العرض «جملة» (محفظة فقط، بلا كوبون
+    // ولا عمولة) فقط إن نزل بند واحد على الأقل فعلًا تحت سعر الزبون؛ وإلا فهو عرض زبون عادي بكل وسائل الدفع.
+    const wholesale = (await this.wholesale?.quoteContext(userId, currency)) ?? null;
+    const pricedLines = await Promise.all(dto.items.map((item) => this.priceItem(item, currency, wholesale)));
+    const isWholesale = !!wholesale && pricedLines.some((p) => p.wholesaleApplied);
+    const priced = isWholesale ? pricedLines : pricedLines.map((p) => ({ ...p, listUnitPrice: null }));
+    const priceTier = isWholesale ? PriceTier.WHOLESALE : PriceTier.RETAIL;
+    if (isWholesale && dto.couponCode) {
+      throw new BadRequestException({ message: 'لا تُستعمل القسائم مع سعر الجملة', error: 'COUPON_NOT_FOR_WHOLESALE' });
+    }
+    // يُجمَّدان مع العرض والطلب: حدّ الشراء في المحرّك لطلب الجملة = سعر القطعة ÷ (الصرف × هامش الصرف) ÷ (1 + الحد الأدنى)
+    const capTerms = isWholesale && wholesale
+      ? { fxMarkup: wholesale.ctx.markup, wholesaleMinMarginPercent: wholesale.terms.minMarginPercent }
+      : { fxMarkup: null, wholesaleMinMarginPercent: null };
 
     const subtotal = sum(priced.map((p) => p.lineTotal));
     const totalCostBase = sum(priced.map((p) => p.unitCostBase.mul(p.quantity)));
@@ -109,7 +125,7 @@ export class QuotesService {
     if (this.supply) {
       await this.supply.assertFeasible(
         priced.map((p) => ({ productId: p.productId, productNameAr: p.productNameAr, delivery: p.delivery, quantity: p.quantity, unitPrice: p.unitPrice })),
-        { fxRate: rate },
+        { fxRate: rate, ...capTerms },
       );
     }
 
@@ -130,6 +146,8 @@ export class QuotesService {
           totalBase: total.div(rate).toDecimalPlaces(4),
           totalCostBase,
           couponId: coupon?.id,
+          priceTier,
+          ...capTerms,
           ipAddress: ip,
           expiresAt: new Date(Date.now() + QUOTE_TTL_MINUTES * 60_000),
           items: {
@@ -142,6 +160,7 @@ export class QuotesService {
               unitPriceBase: p.unitPriceBase,
               unitCostBase: p.unitCostBase,
               lineTotal: p.lineTotal,
+              listUnitPrice: p.listUnitPrice,
               plannedProviderId: p.plannedProviderId,
               inputs: { create: p.inputs },
             })),
@@ -202,9 +221,9 @@ export class QuotesService {
    * quantity, send the customer back to a missing field) and still complete
    * the rest of the order instead of failing as a whole.
    */
-  private async priceItem(item: CreateQuoteItemDto, currency: string) {
+  private async priceItem(item: CreateQuoteItemDto, currency: string, wholesale: WholesaleQuoteContext | null = null) {
     try {
-      return await this.priceItemOrThrow(item, currency);
+      return await this.priceItemOrThrow(item, currency, wholesale);
     } catch (err) {
       if (!(err instanceof BadRequestException)) throw err;
       const body = err.getResponse();
@@ -218,7 +237,7 @@ export class QuotesService {
     }
   }
 
-  private async priceItemOrThrow(item: CreateQuoteItemDto, currency: string) {
+  private async priceItemOrThrow(item: CreateQuoteItemDto, currency: string, wholesale: WholesaleQuoteContext | null = null) {
     const trial = (await this.trial?.enabled()) ?? false;
     const product = await this.prisma.product.findFirst({
       where: { id: item.productId, deletedAt: null, ...visibleWhere(trial) },
@@ -268,15 +287,36 @@ export class QuotesService {
     const planned = product.providers[0];
     const unitCostBase = planned ? planned.providerCost : product.costPrice;
 
+    // سعر الجملة: من سعر الزبون والتكلفة نفسها التي تُجمَّد هنا، فحدّ الشراء في المحرّك (purchaseCap)
+    // يُحسب من سعر القطعة هذا ولا يتجاوز providerCost للرابط المخطّط
+    let unitPrice = price.amount;
+    let unitPriceBase = price.baseAmount;
+    let listUnitPrice: Prisma.Decimal | null = null;
+    let wholesaleApplied = false;
+    if (wholesale && this.wholesale) {
+      // التكلفة: أغلى رابط نشط قد يشتري منه المحرّك، لا الرابط المخطّط وحده
+      const costBase = await this.wholesale.costBase(product.id, product.costPrice);
+      const w = this.wholesale.unitPrice(wholesale, { retailAmount: price.amount, unitCostBase: costBase });
+      listUnitPrice = price.amount;
+      if (w.applied) {
+        wholesaleApplied = true;
+        unitPrice = w.amount;
+        // بسعر الصرف نفسه الذي يُحسب به totalBase (total ÷ fxRate)، فتتطابق التقارير
+        unitPriceBase = w.amount.div(wholesale.ctx.rate).toDecimalPlaces(4);
+      }
+    }
+
     return {
       productId: product.id,
       productNameAr: product.nameAr,
       productNameEn: product.nameEn,
       quantity: item.quantity,
-      unitPrice: price.amount,
-      unitPriceBase: price.baseAmount,
+      unitPrice,
+      unitPriceBase,
       unitCostBase,
-      lineTotal: price.amount.mul(item.quantity),
+      listUnitPrice,
+      wholesaleApplied,
+      lineTotal: unitPrice.mul(item.quantity),
       plannedProviderId: planned?.providerId ?? null,
       delivery: product.delivery,
       inputs,
@@ -420,19 +460,31 @@ export class QuotesService {
 
   private present<T extends PresentableQuote>(quote: T) {
     const secondsRemaining = Math.max(0, Math.floor((quote.expiresAt.getTime() - Date.now()) / 1000));
+    // التكلفة وتوجيه المورّد وحدود الشراء وحقول الموظفين: لا تصل إلى الزبون ولا إلى المندوب (سعر الجملة مبنيّ عليها)
+    const shown = withoutKeys(quote, ['totalCostBase', 'ipAddress', 'fxRateId', 'couponId', 'fxMarkup', 'wholesaleMinMarginPercent']);
     return {
-      ...quote,
-      items: quote.items?.map((i) => ({
-        ...i,
-        inputs: i.inputs?.map(({ value, isSensitive, ...rest }) => ({
-          ...rest,
-          // Never echo a decrypted sensitive value back to the client.
-          value: isSensitive ? '••••' : value,
-          isSensitive,
-        })),
-      })),
+      ...shown,
+      items: quote.items?.map((row) => {
+        const i = withoutKeys(row, ['unitCostBase', 'plannedProviderId']);
+        return {
+          ...i,
+          inputs: i.inputs?.map(({ value, isSensitive, ...rest }) => ({
+            ...rest,
+            // Never echo a decrypted sensitive value back to the client.
+            value: isSensitive ? '••••' : value,
+            isSensitive,
+          })),
+        };
+      }),
       secondsRemaining,
       isExpired: secondsRemaining === 0 || quote.status !== QuoteStatus.ACTIVE,
     };
   }
+}
+
+/** نسخة من الصف بلا الحقول المذكورة (حقول للموظفين فقط). */
+function withoutKeys<T extends object>(row: T, keys: readonly string[]): T {
+  const out = { ...row } as Record<string, unknown>;
+  for (const k of keys) delete out[k];
+  return out as T;
 }

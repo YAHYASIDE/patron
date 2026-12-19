@@ -23,7 +23,14 @@ export type AgentRow = Rule & {
   referralsCount: number;
   ordersCount: number;
   statement: Statement;
+  /** سعر الجملة لهذا المندوب (يعمل فقط مع تفعيل الإعداد العام). */
+  wholesaleEnabled: boolean;
+  /** هامش خاص بالمئة؛ null = هامش الإعداد العام. */
+  wholesaleMarginPercent: string | null;
 };
+
+/** إعداد «سعر الجملة للمندوبين» العام (/admin/agents/wholesale/settings). */
+export type WholesaleSettings = { enabled: boolean; marginPercent: number; minMarginPercent: number };
 
 export type CommissionStatus = 'PENDING' | 'EARNED' | 'PAID' | 'VOID';
 

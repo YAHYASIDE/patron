@@ -40,8 +40,10 @@ export const CAP_STOP_KEY = 'supplierCapStop';
 
 /** هامش يبقى بين ما دفعه الزبون في القطعة وما يُدفع للمورّد (سنت بعملة الأساس). */
 const SALE_MARGIN = new Prisma.Decimal('0.01');
+/** حقول الطلب التي يقرأها حدّ الشراء (purchaseCap)، ومنها حدّ طلبات الجملة. */
+const CAP_ORDER_SELECT = { fxRate: true, fxMarkup: true, wholesaleMinMarginPercent: true } as const;
 
-type EngineItem = Prisma.OrderItemGetPayload<{ include: { inputs: true; order: { select: { fxRate: true } } } }>;
+type EngineItem = Prisma.OrderItemGetPayload<{ include: { inputs: true; order: { select: typeof CAP_ORDER_SELECT } } }>;
 type SupplierLink = { providerId: string; providerSku: string; providerCost: Prisma.Decimal.Value };
 type Supplier = { adapter: ProviderAdapter; creds: ProviderCredentials; code: string };
 /** مقارنة الأسعار اللحظية قبل الشراء: تُحفظ مع كل طلب شراء في provider_calls.requestBody.liveQuotes. */
@@ -220,7 +222,7 @@ export class ProviderEngine {
       include: {
         providerCalls: { orderBy: { createdAt: 'desc' }, take: 1 },
         inputs: true,
-        order: { select: { fxRate: true } },
+        order: { select: CAP_ORDER_SELECT },
       },
     });
     // لا سؤال ولا إعادة إرسال لبند حُسم (سُلّم أو فشل أو أُلغي)
@@ -534,7 +536,7 @@ export class ProviderEngine {
     return this.prisma.orderItem.findUniqueOrThrow({
       where: { id: orderItemId },
       // ظهور المنتج: ما فتحه وضع التجربة يُفحص رصيد مورّده قبل الشراء
-      include: { inputs: true, order: { select: { fxRate: true } }, product: { select: { isActive: true, metadata: true } } },
+      include: { inputs: true, order: { select: CAP_ORDER_SELECT }, product: { select: { isActive: true, metadata: true } } },
     });
   }
 
@@ -766,13 +768,33 @@ function dailyLimit(config: Record<string, unknown> | undefined): number | null 
  * والسعر معًا لاحقًا لا يجعل إعادة محاولة طلب قديم شراءً بخسارة.
  */
 export function purchaseCap(
-  item: { unitPrice: Prisma.Decimal.Value; order: { fxRate: Prisma.Decimal.Value } },
+  item: {
+    unitPrice: Prisma.Decimal.Value;
+    order: {
+      fxRate: Prisma.Decimal.Value;
+      /** طلب بسعر الجملة: هامش الصرف والحد الأدنى للهامش المجمّدان مع العرض (null لطلب الزبون). */
+      fxMarkup?: Prisma.Decimal.Value | null;
+      wholesaleMinMarginPercent?: Prisma.Decimal.Value | null;
+    };
+  },
   providerCost: Prisma.Decimal.Value,
 ): { maxUnitCost: number; saleCeiling?: number } {
   const cost = new Prisma.Decimal(providerCost);
   const rate = new Prisma.Decimal(item.order.fxRate);
   if (!rate.gt(0)) return { maxUnitCost: cost.toNumber() };
-  const ceiling = new Prisma.Decimal(item.unitPrice).div(rate).minus(SALE_MARGIN).toDecimalPlaces(4, Prisma.Decimal.ROUND_DOWN);
+  let ceiling = new Prisma.Decimal(item.unitPrice).div(rate).minus(SALE_MARGIN).toDecimalPlaces(4, Prisma.Decimal.ROUND_DOWN);
+  // سعر الجملة: لا يُدفع للمورّد أكثر مما قبضناه (بعد هامش الصرف) ÷ (1 + الحد الأدنى)، فلا يُشترى من رابط أغلى
+  // بهامش أقل من الحد الأدنى، ولا بخسارة في عملة يضاف إليها هامش صرف
+  const min = item.order.wholesaleMinMarginPercent;
+  if (min !== null && min !== undefined) {
+    const markup = new Prisma.Decimal(item.order.fxMarkup ?? 1);
+    const factor = new Prisma.Decimal(1).plus(new Prisma.Decimal(min).div(100));
+    const wholesale = new Prisma.Decimal(item.unitPrice)
+      .div(rate.mul(markup.gt(0) ? markup : 1))
+      .div(factor)
+      .toDecimalPlaces(4, Prisma.Decimal.ROUND_DOWN);
+    ceiling = Prisma.Decimal.min(ceiling, wholesale);
+  }
   return { maxUnitCost: Prisma.Decimal.min(cost, ceiling).toNumber(), saleCeiling: ceiling.toNumber() };
 }
 

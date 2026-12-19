@@ -10,6 +10,7 @@ import DbSizeCard from '@/components/DbSizeCard';
 import Notice from '@/components/Notice';
 import WalletTopupSettings from '@/components/WalletTopupSettings';
 import TrialModeCard from '@/components/TrialModeCard';
+import WholesaleSettingsCard from '@/components/WholesaleSettingsCard';
 
 type Me = {
   id: string;
@@ -30,10 +31,12 @@ export default function SettingsPage() {
     <div className="flex max-w-2xl flex-col gap-5">
       <div>
         <h1 className="text-2xl font-extrabold">الإعدادات</h1>
-        <p className="mt-1 text-sm text-muted">وضع التجربة، طرق استلام الدفع، شحن المحفظة، ردود واتساب، النسخ الاحتياطي، مساحة قاعدة البيانات، وحسابك.</p>
+        <p className="mt-1 text-sm text-muted">وضع التجربة، سعر الجملة للمندوبين، طرق استلام الدفع، شحن المحفظة، ردود واتساب، النسخ الاحتياطي، مساحة قاعدة البيانات، وحسابك.</p>
       </div>
 
       <TrialModeCard />
+
+      <WholesaleSettingsCard />
 
       <ShopWhatsapp />
 

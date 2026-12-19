@@ -1,9 +1,10 @@
-import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
-import { CreateAgentDto, QueryAgentsDto, RecordPayoutDto, UpdateAgentDto } from './agents.dto';
+import { AgentPricesDto, CreateAgentDto, QueryAgentsDto, RecordPayoutDto, UpdateAgentDto, WholesaleSettingsDto } from './agents.dto';
+import { WholesaleService } from '../catalog/wholesale.service';
 import { AgentsService } from './agents.service';
 import { AgentSelfService } from './agent-self.service';
 import { CommissionsService } from './commissions.service';
@@ -17,7 +18,20 @@ export class AgentsAdminController {
   constructor(
     private agents: AgentsService,
     private commissions: CommissionsService,
+    private wholesale: WholesaleService,
   ) {}
+
+  @ApiOperation({ summary: 'إعداد سعر الجملة للمندوبين (مطفأ افتراضيًا)' })
+  @Get('wholesale/settings')
+  wholesaleSettings() {
+    return this.wholesale.settings();
+  }
+
+  @ApiOperation({ summary: 'تشغيل سعر الجملة أو إطفاؤه، والهامش والحد الأدنى (مع سجل تدقيق)' })
+  @Put('wholesale/settings')
+  setWholesaleSettings(@Body() dto: WholesaleSettingsDto, @CurrentUser('id') actorId: string) {
+    return this.wholesale.setSettings(dto, actorId);
+  }
 
   @ApiOperation({ summary: 'Agents with referral counts and statement totals' })
   @Get()
@@ -81,5 +95,23 @@ export class AgentSelfController {
   @Get('commissions')
   commissions(@CurrentUser('id') userId: string) {
     return this.self.commissions(userId);
+  }
+}
+
+/**
+ * أسعار الجملة لمندوب: سعر خاص بالحساب، فلا يمرّ أبدًا بقوائم الكتالوج العامة المخزّنة مؤقتًا، ولا يُخزَّن
+ * في أي ذاكرة وسيطة، ولا يحمل التكلفة.
+ */
+@ApiBearerAuth()
+@ApiTags('agent')
+@Controller('agent')
+@RequirePermissions('agents.self')
+export class AgentPricesController {
+  constructor(private wholesale: WholesaleService) {}
+
+  @ApiOperation({ summary: 'سعر الجملة وسعر البيع المقترح والربح لمنتجات صفحة (60 على الأكثر)' })
+  @Post('prices') @HttpCode(200) @Header('Cache-Control', 'private, no-store')
+  prices(@Body() dto: AgentPricesDto, @CurrentUser('id') userId: string) {
+    return this.wholesale.pricesFor(userId, dto.productIds, dto.currency);
   }
 }

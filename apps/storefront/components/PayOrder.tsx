@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { shop, ApiError } from '@/lib/api';
 import { money } from '@/lib/format';
 import { gatewayLabel, useUsableMethods, PAYMENT_WINDOW_MIN } from '@/lib/payments';
@@ -45,7 +46,9 @@ function friendly(err: unknown, fallback: string) {
  */
 export function PayOrder({ order, initial, onChange }: { order: Order; initial?: string; onChange: () => void }) {
   const t = useT();
-  const methods = useUsableMethods(Number(order.total), order.currency);
+  // طلب بسعر الجملة (مندوب): المحفظة وحدها
+  const wholesale = order.priceTier === 'WHOLESALE';
+  const methods = useUsableMethods(Number(order.total), order.currency, wholesale);
   const [gateway, setGateway] = useState('');
   const [manual, setManual] = useState<Manual | null>(null);
   const [editing, setEditing] = useState(false);
@@ -173,9 +176,17 @@ export function PayOrder({ order, initial, onChange }: { order: Order; initial?:
       )}
 
       {methods === null && <p className="mt-4 text-sm text-muted">{t('جارٍ التحميل…')}</p>}
-      {methods?.length === 0 && (
-        <p className="mt-4 text-sm text-muted">{t('لا توجد وسيلة دفع متاحة حاليًا. تواصل مع المتجر.')}</p>
-      )}
+      {methods?.length === 0 &&
+        (wholesale ? (
+          <div className="mt-4 text-sm">
+            <p className="font-bold">{t('طلبات سعر الجملة تُدفع من المحفظة فقط، ورصيدك لا يكفي لهذا الطلب.')}</p>
+            <Link href="/wallet" className="mt-3 inline-block rounded-xl bg-teal px-5 py-2.5 text-sm font-bold text-white">
+              {t('اشحن محفظتك')}
+            </Link>
+          </div>
+        ) : (
+          <p className="mt-4 text-sm text-muted">{t('لا توجد وسيلة دفع متاحة حاليًا. تواصل مع المتجر.')}</p>
+        ))}
 
       {manual ? (
         <TransferForm

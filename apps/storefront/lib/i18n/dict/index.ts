@@ -18,10 +18,11 @@ import ui2 from './ui2';
 import markets from './markets';
 import airtime from './airtime';
 import wallet from './wallet';
+import wholesale from './wholesale';
 
 export type Dict = { fr: Record<string, string>; en: Record<string, string> };
 
-const parts: Dict[] = [common, catalog, checkout, account, pages, discovery, myaccount, feedback, auth2, usdt, referral, ui2, markets, airtime, wallet];
+const parts: Dict[] = [common, catalog, checkout, account, pages, discovery, myaccount, feedback, auth2, usdt, referral, ui2, markets, airtime, wallet, wholesale];
 
 export const FR: Record<string, string> = Object.assign({}, ...parts.map((p) => p.fr));
 export const EN: Record<string, string> = Object.assign({}, ...parts.map((p) => p.en));

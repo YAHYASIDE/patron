@@ -106,6 +106,15 @@ describe('PaymentsService', () => {
       expect(gateway.initiate).not.toHaveBeenCalled();
     });
 
+    it.each(['MANUAL', 'STRIPE'])('refuses %s on a wholesale order: wallet only', async (gw) => {
+      prisma.order.findUnique.mockResolvedValue({ ...order, priceTier: 'WHOLESALE' });
+      await expect(service.initiate('ord1', 'usr1', gw as any)).rejects.toMatchObject({
+        response: { error: 'WHOLESALE_WALLET_ONLY' },
+      });
+      expect(prisma.payment.create).not.toHaveBeenCalled();
+      expect(gateway.initiate).not.toHaveBeenCalled();
+    });
+
     it('throws NotFound when the order does not exist', async () => {
       prisma.order.findUnique.mockResolvedValue(null);
       await expect(service.initiate('ord1', 'usr1', 'STRIPE' as any)).rejects.toBeInstanceOf(NotFoundException);
@@ -228,6 +237,12 @@ describe('PaymentsService', () => {
             orderId: 'ord1', userId: 'usr1', gateway: 'WALLET', currency: 'USD',
             amountBase: new Prisma.Decimal('50'), order: { status: 'PENDING_PAYMENT', orderNumber: 'ORD-1000' },
           });
+      });
+
+      it('a wholesale order is paid from the wallet as usual', async () => {
+        prisma.order.findUnique.mockResolvedValue({ ...order, priceTier: 'WHOLESALE' });
+        const res = await service.initiate('ord1', 'usr1', 'WALLET' as any);
+        expect(res).toEqual({ paymentId: 'pay1', status: 'CAPTURED', gatewayRef: 'wallet_pay1' });
       });
 
       it('checks the order, debits and captures in one transaction, under the wallet then the order lock', async () => {

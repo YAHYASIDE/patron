@@ -73,6 +73,13 @@ export class PaymentsService {
     const served = await servedMarkets(this.prisma);
     if (served && !served.currencies.has(order.currency)) throw currencyNotOffered(order.currency, served);
 
+    // طلب بسعر الجملة (مندوب) يُدفع من المحفظة فقط: لا تحويل يدوي ولا بطاقة
+    if (order.priceTier === 'WHOLESALE' && gatewayCode !== 'WALLET') {
+      throw new BadRequestException({
+        message: 'طلبات سعر الجملة تُدفع من المحفظة فقط؛ اشحن محفظتك ثم ادفع منها',
+        error: 'WHOLESALE_WALLET_ONLY',
+      });
+    }
     if (gatewayCode === 'WALLET') return this.payFromWallet(orderId, userId);
 
     // Reuse an in-flight attempt rather than creating a second charge.

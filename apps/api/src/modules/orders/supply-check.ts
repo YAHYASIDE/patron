@@ -18,6 +18,9 @@ export interface SupplyLine {
 export interface SupplyContext {
   /** وحدات عملة العرض لكل دولار. */
   fxRate: Prisma.Decimal;
+  /** عرض بسعر الجملة: هامش الصرف والحد الأدنى للهامش، لحدّ الشراء نفسه الذي يطبّقه المحرّك (purchaseCap). */
+  fxMarkup?: Prisma.Decimal | null;
+  wholesaleMinMarginPercent?: Prisma.Decimal | null;
 }
 
 export interface SupplyCheck {
