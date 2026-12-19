@@ -559,10 +559,24 @@ export const setPriceLock = (id: string, locked: boolean) =>
 /** هامش ربح المنتج (null = الافتراضي 10% أو قاعدة المورّد المعتادة). Contract: ProductsService.setMargin. */
 export type MarginResult = {
   id: string; marginPercent: number | null; defaultMarginPercent: number; repriced: boolean; sellPrice: number;
+  /** الأوقية كما يراها الزبون (السعر الثابت أو المحسوب)، إن عُرف سعر الصرف. */
+  mru: number | null;
+  lowered: boolean;
+  /** أساس التكلفة؛ costStale = سعر الشراء المحفوظ أقدم وأقل من حدود الروابط اليوم، فاستُعمل حدّ الرابط. */
+  costBase: number | null; costStale: boolean;
   reason?: 'locked' | 'no_cost' | 'default';
 };
 export const setProductMargin = (id: string, marginPercent: number | null) =>
   api.patch<MarginResult>(`/admin/catalog/products/${id}/margin`, { marginPercent });
+
+/** معاينة الهامش دون حفظ. Contract: ProductsService.previewMargin. */
+export type MarginPreview = {
+  marginPercent: number | null; currentMarginPercent: number | null; defaultMarginPercent: number;
+  currentSellPrice: number; sellPrice: number; mru: number | null; lowers: boolean; costBase: number | null; costStale: boolean;
+  reason?: 'locked' | 'no_cost' | 'default';
+};
+export const previewProductMargin = (id: string, marginPercent: number) =>
+  api.get<MarginPreview>(`/admin/catalog/products/${id}/margin?marginPercent=${encodeURIComponent(String(marginPercent))}`);
 
 /** الهامش الذي حدّده المالك لهذا المنتج (metadata.marginPercent)، أو null. */
 export const marginOf = (metadata: unknown): number | null => {

@@ -1,7 +1,7 @@
 'use client';
 
-import { useState } from 'react';
-import { ApiError, isPriceLocked, marginOf, setProductMargin } from '@/lib/api';
+import { useEffect, useState } from 'react';
+import { ApiError, isPriceLocked, marginOf, previewProductMargin, setProductMargin, type MarginPreview } from '@/lib/api';
 
 /**
  * «هامش الربح لهذا المنتج» (طلب المالك، 19 ديسمبر 2026): 10% افتراضيًا للمنتجات المضافة من المورّدين، ويغيّره
@@ -15,8 +15,42 @@ export default function MarginCard({ productId, metadata, onRepriced }: { produc
   const [saved, setSaved] = useState<number | null>(current);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ tone: 'ok' | 'warn' | 'bad'; text: string } | null>(null);
+  const [preview, setPreview] = useState<MarginPreview | null>(null);
+
+  const parsed = Number(value.replace(',', '.'));
+  const valid = value.trim() !== '' && Number.isFinite(parsed) && parsed >= 1 && parsed <= 500;
+  const wanted = valid ? Math.round(parsed * 100) / 100 : null;
+
+  // معاينة السعر الجديد قبل الحفظ (لا كتابة): يرى المالك السعر بالدولار والأوقية، وهل سينخفض
+  useEffect(() => {
+    if (wanted === null) {
+      setPreview(null);
+      return;
+    }
+    let live = true;
+    const t = setTimeout(() => {
+      previewProductMargin(productId, wanted)
+        .then((p) => live && setPreview(p))
+        .catch(() => live && setPreview(null));
+    }, 350);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [productId, wanted]);
 
   async function save(next: number | null) {
+    // هامش أقل يخفض سعر البيع الآن: تأكيد صريح بالسعرين (المعاينة تُقرأ الآن إن لم تكن لهذا الهامش)
+    if (next !== null) {
+      const p = preview && preview.marginPercent === next ? preview : await previewProductMargin(productId, next).catch(() => null);
+      if (p?.lowers) {
+        const ok = window.confirm(
+          `هذا الهامش يخفض سعر البيع الآن من ${p.currentSellPrice.toFixed(2)}$ إلى ${p.sellPrice.toFixed(2)}$` +
+            (p.mru !== null ? ` (نحو ${p.mru} أوقية)` : '') + '. هل تريد المتابعة؟',
+        );
+        if (!ok) return;
+      }
+    }
     setBusy(true);
     setNote(null);
     try {
@@ -24,7 +58,11 @@ export default function MarginCard({ productId, metadata, onRepriced }: { produc
       setSaved(res.marginPercent);
       setValue(res.marginPercent !== null ? String(res.marginPercent) : '');
       if (res.repriced) {
-        setNote({ tone: 'ok', text: `حُفظ الهامش وأُعيد تسعير المنتج: سعر البيع الآن ${res.sellPrice.toFixed(2)}$ (والأسعار الثابتة بالعملات الأخرى معه).` });
+        setNote({
+          tone: 'ok',
+          text: `حُفظ الهامش وأُعيد تسعير المنتج: سعر البيع الآن ${res.sellPrice.toFixed(2)}$` +
+            (res.mru !== null ? ` (نحو ${res.mru} أوقية)` : '') + (res.lowered ? '، وهو أقل من السابق' : '') + '.',
+        });
         onRepriced?.();
       } else if (res.reason === 'locked') {
         setNote({ tone: 'warn', text: 'حُفظ الهامش، لكن سعر البيع مجمّد فلم يتغيّر. فكّ التجميد ليُطبَّق الهامش.' });
@@ -43,9 +81,6 @@ export default function MarginCard({ productId, metadata, onRepriced }: { produc
     }
   }
 
-  const parsed = Number(value.replace(',', '.'));
-  const valid = value.trim() !== '' && Number.isFinite(parsed) && parsed >= 1 && parsed <= 500;
-
   return (
     <section className="surface flex flex-col gap-3 p-4">
       <div className="min-w-0">
@@ -57,7 +92,7 @@ export default function MarginCard({ productId, metadata, onRepriced }: { produc
         </h2>
         <p className="text-sm text-muted">
           المنتجات المضافة من المورّدين تُسعَّر بتكلفة الشراء + 10%. اكتب هامشًا آخر لهذا المنتج وحده: يُعاد تسعيره الآن، ويرفع الفحص اليومي سعره
-          إلى هذا الهامش حين يرتفع سعر المورّد. لا ينزل السعر أبدًا تحت التكلفة.
+          إلى هذا الهامش حين يرتفع سعر المورّد. هامش أقل من الحالي يخفض سعر البيع الآن. لا ينزل السعر أبدًا تحت التكلفة.
           {locked && ' سعر هذا المنتج مجمّد: يُحفظ الهامش ولا يتغيّر السعر حتى تفكّ التجميد.'}
         </p>
       </div>
@@ -98,6 +133,19 @@ export default function MarginCard({ productId, metadata, onRepriced }: { produc
         )}
       </form>
       {value.trim() !== '' && !valid && <p className="text-sm text-bad">اكتب رقمًا بين 1 و500.</p>}
+      {valid && preview && preview.marginPercent === wanted && !preview.reason && (
+        <p role="status" className={`text-sm ${preview.lowers ? 'font-semibold text-warn' : 'text-muted'}`}>
+          {preview.lowers ? 'سينخفض سعر البيع الآن: ' : 'سعر البيع بعد الحفظ: '}
+          {`${preview.currentSellPrice.toFixed(2)}$ ← ${preview.sellPrice.toFixed(2)}$`}
+          {preview.mru !== null && ` (نحو ${preview.mru} أوقية)`}
+          {preview.costBase !== null && `، على تكلفة ${preview.costBase}$`}.
+        </p>
+      )}
+      {valid && preview?.costStale && (
+        <p className="text-sm text-warn">
+          سعر الشراء المحفوظ أقدم وأقل من سعر المورّد اليوم، فحُسب السعر على حدّ الشراء الحالي للمورّد.
+        </p>
+      )}
       {note && (
         <p role="status" className={`text-sm ${note.tone === 'bad' ? 'text-bad' : note.tone === 'warn' ? 'text-warn' : 'text-ok'}`}>
           {note.text}
