@@ -363,7 +363,9 @@ export class ProviderEngine {
         await this.alertNoResend(item.id, open.providerId, 'supplier_inactive', open.id);
         return waiting;
       }
-      outcome = (await this.submit(item, link, supplier, this.decryptInputs(item.inputs), key)).outcome;
+      // العرض الذي أُرسل به الطلب أول مرة، لا ربط المنتج الحالي: المفتاح نفسه بعرض آخر قد يكون طلبًا ثانيًا
+      const sent = open.sku && open.sku !== link.providerSku ? { ...link, providerSku: open.sku } : link;
+      outcome = (await this.submit(item, sent, supplier, this.decryptInputs(item.inputs), key)).outcome;
       // رفضُ إعادة الإرسال ليس رفضًا للطلب الأول (ربما نُفِّذ، والمورّد يرفض المفتاح المكرر): لا إغلاق ولا
       // مفتاح جديد، يبقى مفتوحًا وينبَّه الموظف مرة واحدة ليحسمه مع المورّد
       if (outcome.status === 'FAILED') {
@@ -581,8 +583,10 @@ export class ProviderEngine {
       await this.deliver(row.orderItemId, row.providerId, outcome, undefined, undefined, reason);
       return row.orderItemId;
     }
+    // الطلب المغلق نفسه ما زال «قيد التنفيذ» بمرجعه نفسه (مثل «سلّم يدويًا وأغلق» لطلب نفّذه المورّد بأكواد
+    // ناقصة، أو تعذّر السؤال): ليس طلبًا ثانيًا ولا دفعًا مزدوجًا. يُنبَّه فقط إن سلّم (أعلاه) أو ظهر طلب بمرجع آخر
     const appeared = outcome.status === 'PENDING' && !outcome.providerRef.startsWith(UNCONFIRMED_REF_PREFIX)
-      && !(key && outcome.providerRef.endsWith(key));
+      && !(key && outcome.providerRef.endsWith(key)) && outcome.providerRef !== realRef;
     // مرة واحدة لكل مرجع: تنبيه حسمه المالك لا يُعاد فتحه كل ساعة
     if (appeared) await this.alertDuplicate(row.orderItemId, row.providerId, outcome.providerRef, reason, outcome.raw, { once: 'pending' });
     return null;

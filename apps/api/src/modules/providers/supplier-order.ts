@@ -46,6 +46,12 @@ export interface OpenSupplierOrder {
   key: string | null;
   /** مرجع المورّد كما سُجّل (order_id / txn_id)، أو null إن لم يصل ردّ بعد (نية لم يُعرف ما بعدها). */
   ref: string | null;
+  /**
+   * عرض المورّد الذي أُرسل به الطلب (requestBody.sku). إعادة الإرسال تحمله هو لا ربط المنتج الحالي: إن غيّر
+   * المالك أو «ربط العروض الأرخص» عرض المنتج عند المورّد نفسه أثناء الانتظار، فالمفتاح نفسه بعرض آخر قد
+   * يُنشئ عند المورّد طلبًا ثانيًا. null لسطر قديم بلا هذا الحقل.
+   */
+  sku: string | null;
   createdAt: Date;
   checks: number;
   notFoundCount: number;
@@ -82,7 +88,8 @@ function toOpen(row: {
   id: string; providerId: string; idempotencyKey: string | null; requestBody: Prisma.JsonValue; responseBody: Prisma.JsonValue;
   createdAt: Date; checks: number; notFoundCount: number;
 }, legacy: boolean): OpenSupplierOrder {
-  const sent = (row.requestBody as { idempotencyKey?: unknown } | null)?.idempotencyKey;
+  const body = row.requestBody as { idempotencyKey?: unknown; sku?: unknown } | null;
+  const sent = body?.idempotencyKey;
   let key = row.idempotencyKey ?? (typeof sent === 'string' ? sent : null);
   const ref = refOf(row.responseBody);
   // طلب «غير مؤكد»: يُعاد بالمرجع المحفوظ كما كتبه المحوّل (قد يحمل وقت الإرسال الأول `~t<ms>`)، فلا
@@ -96,6 +103,7 @@ function toOpen(row: {
     providerId: row.providerId,
     key,
     ref,
+    sku: typeof body?.sku === 'string' && body.sku ? body.sku : null,
     createdAt: row.createdAt,
     checks: row.checks,
     notFoundCount: row.notFoundCount,
