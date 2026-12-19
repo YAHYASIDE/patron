@@ -26,6 +26,12 @@ import { PriceWatchButton, StockWatchList } from './WatchButtons';
 import { RatingLine, ReviewList, useReviews } from './BrandReviews';
 import { SavedInputChips, savable, useSavedInputs } from './SavedInputs';
 
+/** حقل بيانات دخول (كلمة سر، بريد الحساب): حساس مهما قال المخطط. */
+function isSensitiveInput(f: GameInput): boolean {
+  return !!f.sensitive || f.type === 'password' || (f.type === 'email' && schemaHasLogin([f]));
+}
+const schemaHasLogin = (schema: GameInput[]) => schema.some((f) => f.sensitive || f.type === 'password' || f.type === 'consent');
+
 function Section({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
   return (
     <section className="surface rounded-2xl p-4 shadow-card sm:p-5">
@@ -202,7 +208,10 @@ export default function BrandView({
       gameId: product.gameId,
       delivery: product.delivery,
       maxPerOrder: product.maxPerOrder,
-      inputs: schema.map((f) => ({ key: f.key, value: (inputs[f.key] ?? '').trim() })).filter((i) => i.value),
+      // بيانات الدخول (حساسة) تبقى في ذاكرة الصفحة فقط ولا تُحفظ في السلّة (lib/cart.ts)
+      inputs: schema
+        .map((f) => ({ key: f.key, value: (inputs[f.key] ?? '').trim(), ...(isSensitiveInput(f) && { sensitive: true }) }))
+        .filter((i) => i.value),
     });
     if (canSave && remember) saved.save(savable(schema, inputs));
     play('success'); // أُضيف إلى السلّة
@@ -370,8 +379,15 @@ export default function BrandView({
                     ) : (
                       <input
                         type={
-                          f.sensitive ? 'password' : f.type === 'tel' || f.type === 'email' ? f.type : 'text'
+                          isSensitiveInput(f) && f.type !== 'email'
+                            ? 'password'
+                            : f.type === 'tel' || f.type === 'email'
+                              ? f.type
+                              : 'text'
                         }
+                        // بيانات حساب الزبون في اللعبة لا متصفّحه: لا يملؤها المتصفح بكلمة سر المتجر، ولا يحفظها
+                        name={isSensitiveInput(f) ? `game-${f.key}-${f.type === 'email' ? 'mail' : 'secret'}` : undefined}
+                        autoComplete={isSensitiveInput(f) ? (f.type === 'email' ? 'off' : 'new-password') : undefined}
                         inputMode={f.type === 'tel' ? 'tel' : undefined}
                         dir={f.type === 'tel' || f.type === 'email' || f.type === 'address' ? 'ltr' : undefined}
                         ref={(el) => {
@@ -408,9 +424,12 @@ export default function BrandView({
                   {t('احفظ هذه البيانات لطلباتي القادمة')}
                 </label>
               )}
-              <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs text-muted">
-                <ShieldIcon size={14} className="text-teal" /> {t('لا نطلب كلمة المرور أبدًا.')}
-              </p>
+              {/* شحن يطلب بيانات الدخول: التحذير في خانة الموافقة، فلا تُقال هنا «لا نطلب كلمة المرور» */}
+              {!schemaHasLogin(schema) && (
+                <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs text-muted">
+                  <ShieldIcon size={14} className="text-teal" /> {t('لا نطلب كلمة المرور أبدًا.')}
+                </p>
+              )}
             </Section>
           )}
 

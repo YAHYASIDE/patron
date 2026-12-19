@@ -2,6 +2,9 @@ import type { Dict } from '.';
 
 const dict: Dict = {
   fr: {
+    'لحماية حسابك لا نحفظ بيانات الدخول. احذف {name} من السلّة وأضفه من جديد مع البيانات.':
+      'Pour protéger votre compte, nous n’enregistrons pas vos identifiants. Retirez {name} du panier et ajoutez-le à nouveau avec les informations.',
+    محجوب: 'Masqué',
     '{name}: هذا المنتج غير متوفر الآن بهذا السعر، جرّب لاحقًا. أزلناه من سلّتك.':
       '{name} : ce produit n’est pas disponible à ce prix pour le moment, réessayez plus tard. Nous l’avons retiré de votre panier.',
     '«{name}» لم يعد متوفرًا، فأزلناه من سلّتك.':
@@ -155,6 +158,9 @@ const dict: Dict = {
     'أعدنا لك قيمة هذا الطلب.': 'Nous vous avons remboursé le montant de cette commande.',
   },
   en: {
+    'لحماية حسابك لا نحفظ بيانات الدخول. احذف {name} من السلّة وأضفه من جديد مع البيانات.':
+      'To protect your account we never keep your login details. Remove {name} from the cart and add it again with the details.',
+    محجوب: 'Hidden',
     '{name}: هذا المنتج غير متوفر الآن بهذا السعر، جرّب لاحقًا. أزلناه من سلّتك.':
       '{name}: this product is not available at this price right now, try again later. We removed it from your cart.',
     '«{name}» لم يعد متوفرًا، فأزلناه من سلّتك.':

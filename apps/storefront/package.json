@@ -10,6 +10,7 @@
     "lint": "next lint --fix",
     "lint:check": "next lint --max-warnings=0",
     "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs",
     "clean": "rimraf .next"
   },
   "dependencies": {
