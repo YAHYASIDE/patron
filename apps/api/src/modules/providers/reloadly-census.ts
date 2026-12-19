@@ -274,8 +274,9 @@ function skuCountry(sku: string): string | null {
 }
 
 /**
- * صف المقارنة لمنتج مربوط بـ GamesDrop، أو null إن لم تُعرف علامته أو قيمته. التكلفة: سعر المورّد
- * الفعلي (costPrice) بالدولار، وإلا الحدّ الأعلى للشراء (providerCost، أعلى بنحو 3%).
+ * صف المقارنة لمنتج مربوط بـ GamesDrop، أو null إن لم تُعرف علامته أو قيمته. التكلفة: آخر سعر معروف
+ * (costPrice) بالدولار، وإلا حدّ شراء رابط GamesDrop (providerCost، أعلى بنحو 3%). للمنتج ذي أكثر من
+ * مورّد يمرّر المستدعي costPrice فارغًا: costPrice هناك سعر أرخص الروابط لا سعر GamesDrop.
  */
 export function shopRow(p: ShopProductInput): ShopRow | null {
   if (p.currency !== 'USD') return null;

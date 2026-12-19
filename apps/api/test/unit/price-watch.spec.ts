@@ -256,6 +256,7 @@ describe('PriceWatchService: منتج له أكثر من مورّد يتبع أ�
     };
     const registry = { credentialsFor: jest.fn().mockResolvedValue({ adapter, creds: {}, code: 'gamesdrop' }) };
     const service = new PriceWatchService(prisma, registry as any, setup as any, staff, liveQuotes);
+    (service as any).otherQuoteGapMs = 0;
     return service.run('schedule');
   };
 
@@ -307,10 +308,10 @@ describe('PriceWatchService: منتج له أكثر من مورّد يتبع أ�
     });
   });
 
-  it('no usable other link (none, unknown price, or above its own limit): the old behaviour, following GamesDrop', async () => {
+  it('no usable other link (none, gone, or above its own limit): the old behaviour, following GamesDrop', async () => {
     for (const [providers, quotes] of [
       [[], {}],
-      [[other('fz', '10')], { fz: { ok: false, reason: 'timeout' } }],
+      [[other('fz', '10')], { fz: { ok: false, reason: 'out_of_stock' } }],
       [[other('fz', '10')], { fz: { ok: true, cost: 11, currency: 'USD' } }], // فوق حدّه: المحرّك لن يشتري منه
     ] as Array<[object[], Record<string, unknown>]>) {
       prisma.product.update.mockClear();
@@ -318,6 +319,82 @@ describe('PriceWatchService: منتج له أكثر من مورّد يتبع أ�
       await run(12, quotes);
       expect(prisma.product.update).toHaveBeenCalledWith({ where: { id: 'p-m' }, data: { costPrice: 12, sellPrice: 13.2 } });
     }
+  });
+
+  it('another link did not answer (timeout, error): no raise and no stop, the product is left for the next run', async () => {
+    for (const q of [{ ok: false, reason: 'timeout' }, { ok: false, reason: 'error' }, { ok: false, reason: 'unsupported' }]) {
+      prisma.product.update.mockClear();
+      for (const [meta, gd] of [[{}, 12], [{}, 40], [locked, 11]] as Array<[object, number]>) {
+        rows = [row(meta, [other('fz', '10')])];
+        const res = await run(gd, { fz: q });
+        expect(res).toMatchObject({ uncertain: 1, raised: 0, stopped: 0, jumped: 0 });
+      }
+      expect(prisma.product.update).not.toHaveBeenCalled();
+      expect(prisma.productProvider.update).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a 429 (thrown) from the other supplier: skipped, nothing written', async () => {
+    rows = [row({}, [other('fz', '10')])];
+    liveQuotes = null;
+    const res = await (async () => {
+      const setup = {
+        usdRates: jest.fn().mockResolvedValue(new Map([['USD', 1]])),
+        quoteWithRetry: jest.fn().mockResolvedValue({ offer: { ok: true, price: 12, currency: 'USD' }, detail: null }),
+      };
+      const registry = { credentialsFor: jest.fn().mockResolvedValue({ adapter, creds: {}, code: 'gamesdrop' }) };
+      const quotes = { quote: jest.fn().mockRejectedValue(Object.assign(new Error('rate_limited'), { status: 429 })) };
+      const service = new PriceWatchService(prisma, registry as any, setup as any, staff, quotes as any);
+      (service as any).otherQuoteGapMs = 0;
+      return service.run('schedule');
+    })();
+    expect(res).toMatchObject({ uncertain: 1, raised: 0 });
+    expect(prisma.product.update).not.toHaveBeenCalled();
+    expect(staff.notify).not.toHaveBeenCalled();
+  });
+
+  it('sequence: the cheaper link becomes the stored cost, then it times out: GamesDrop is not taken as a rise', async () => {
+    rows = [row({}, [other('fz', '10')])];
+    // التشغيل يحفظ ما يكتبه في الصف كما تفعل القاعدة
+    prisma.product.update.mockImplementation(({ data }: any) => {
+      Object.assign(rows[0].product, data.costPrice !== undefined ? { costPrice: new Prisma.Decimal(data.costPrice) } : {});
+    });
+    await run(11, { fz: { ok: true, cost: 9.5, currency: 'USD' } });
+    expect(rows[0].product.costPrice.toNumber()).toBe(9.5);
+    prisma.product.update.mockClear();
+    const res = await run(11, { fz: { ok: false, reason: 'timeout' } });
+    expect(res).toMatchObject({ uncertain: 1, raised: 0, stopped: 0 });
+    expect(prisma.product.update).not.toHaveBeenCalled();
+    // ثم أجاب: لا رفع ما دام أرخص
+    const again = await run(11, { fz: { ok: true, cost: 9.5, currency: 'USD' } });
+    expect(again).toMatchObject({ uncertain: 0, raised: 0 });
+  });
+
+  it('other link quotes go one at a time per supplier, spaced apart', async () => {
+    rows = [row({}, [other('fz', '10')]), { ...row({}, [other('fz2', '10')]), id: 'link-gd2', providerSku: 'gd2' }];
+    rows[1].product = { ...rows[1].product, id: 'p-m2', sku: 'SKU-M2' };
+    const times: number[] = [];
+    let open = 0;
+    let maxOpen = 0;
+    const quotes = {
+      quote: jest.fn(async () => {
+        open++; maxOpen = Math.max(maxOpen, open); times.push(Date.now());
+        await new Promise((r) => setTimeout(r, 5));
+        open--;
+        return { ok: true, cost: 10, currency: 'USD' };
+      }),
+    };
+    const setup = {
+      usdRates: jest.fn().mockResolvedValue(new Map([['USD', 1]])),
+      quoteWithRetry: jest.fn().mockResolvedValue({ offer: { ok: true, price: 10, currency: 'USD' }, detail: null }),
+    };
+    const registry = { credentialsFor: jest.fn().mockResolvedValue({ adapter, creds: {}, code: 'gamesdrop' }) };
+    const service = new PriceWatchService(prisma, registry as any, setup as any, staff, quotes as any);
+    (service as any).otherQuoteGapMs = 60;
+    await service.run('schedule');
+    expect(quotes.quote).toHaveBeenCalledTimes(2);
+    expect(maxOpen).toBe(1);
+    expect(times[1] - times[0]).toBeGreaterThanOrEqual(60);
   });
 
   it('locked: GamesDrop reached the selling price but another link is cheaper, so the product does not stop', async () => {
