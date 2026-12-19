@@ -372,6 +372,35 @@ second purchase. Test offer 999 proves the token without real stock.
   «Bulk Epin» reads every product's offers paced at 700 ms (≤ 1500 products per kind). Nothing is linked or
   created automatically; Bulk Epin also documents optional webhooks (`/webhook`, HMAC `X-BulkEpin-Signature`)
   that we do not use (polling only).
+- **All supplier top-ups** «كل منتجات الشحن من المورّدين» (owner, 19 Dec 2026; phase 1A+1B, direct top-ups only):
+  `SupplierTopupsService` (+ pure `supplier-topups.ts`, raw field parsing `adapters/topup-fields.ts`), `GET|POST
+  /admin/providers/supplier-topups` (read: providers.read; start: providers.write + catalog.write, 202, audited
+  `providers.supplier_topups.start`), card `components/suppliers/SupplierTopups.tsx` on `/suppliers`. Job
+  `supplier-topups` 06:23 in the supplier queue, but only after the owner's first button press (summary
+  `supplier.topups_import`), 20 h gap, never while the price export runs (and the export refuses while
+  `supplier.topups_import.lock` is fresh).
+  - Crawl Bulk Epin topups (700 ms pace, 429 waits) then FazerCards `tu` (600 ms), upsert into table
+    `supplier_offers` (unique providerId+providerSku, `crawlId`, `goneAt`, `excludeReason`; not backed up).
+    Group `bf:tu:<category>:<offer>` (URI-encoded parts) joins both suppliers.
+  - Excluded (`EXCLUDE_REASONS`): Mauritania, `EXCLUDED` words, manual, free range, email/password, required
+    fields outside player_id/user_id/uid/server/server_id/zone_id/role_id/character_id/riot_id + Bulk Epin
+    aliases (USER_ID_KEYS/SERVER_KEYS), `server`/select without options, out of stock, ≤ $0.10, > $200.
+  - Plan per group (`planGroup`): offer already linked → that product (add the missing supplier link);
+    SKU `BF-TU-<sha1 10>` exists → that product (deleted = never recreated); one GamesDrop top-up matching with
+    `tokensMatch` + same field roles → links added, price untouched (audit `providers.supplier_topups.merge`);
+    else create: sell = cheapest × 1.10 up to the cent, costPrice = cheapest, each link providerCost =
+    `maxCost` (no link if it would sell at a loss), maxPerOrder 1, AUTO_PROVIDER, metadata `supplierTopup`.
+    Game: `sup-<brand>` for a known brand's main category, else `bf-<category>`; different field roles →
+    `<slug>-<hash6>`; inputSchema from required fields (options → select). Chunks of 50 per transaction.
+  - Gone (`goneDecisions`) only after a complete crawl ≥ 80% of the last complete one: link off +
+    `metadata.supplierLinkGone[providerId]`; no active link → hidden `supplierGone` (in TRIAL/UNAVAILABLE flags,
+    AUTO_STOP_KEYS, board STOP_FLAGS). Back → only our flagged links re-enabled; product shown unless
+    ownerHidden, priceLocked (stays hidden, `supplierGone.returnedAt`) or another stop flag.
+  - Prices of BF products follow `followDecision` from the snapshot (cheapest active link, no live quotes);
+    merged GamesDrop products only get link caps raised. PriceWatchService never sees BF products (it walks
+    GamesDrop links only).
+  - Migrations `20261219100000_supplier_offers`, `20261219100001_products_name_trgm_concurrently` (GIN
+    trigram on products nameAr+nameEn).
 - Brand check 17 Dec 2026: Google Play 640, Netflix 135, Amazon 543,
   Twitch 151 offers, all for other countries; Xbox ~5.9k; Call of Duty 165;
   Shahid, Snapchat and Microsoft Office are not at GamesDrop (need another

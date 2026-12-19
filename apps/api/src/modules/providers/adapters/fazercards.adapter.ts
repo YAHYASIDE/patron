@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { BaseHttpAdapter, ProviderHttpError } from './base-http.adapter';
+import { rawFreeRange, rawManual, topupField } from './topup-fields';
 import {
   CatalogOffer, DeliveredResult, FulfilOutcome, FulfilRequest, ProviderAdapter, ProviderAdapterCatalog,
   ProviderCredentials, SupplierQuote, UNCONFIRMED_REF_PREFIX,
@@ -52,6 +53,10 @@ export interface FazerOffer {
   stock?: number;
   min?: number;
   max?: number;
+  /** يُسلَّم يدويًا عند المورّد (من الرد الخام، إن قاله). */
+  manual?: boolean;
+  /** مبلغ يختاره المشتري لا قيمة ثابتة. */
+  freeRange?: boolean;
 }
 
 export interface FazerCategory {
@@ -66,6 +71,9 @@ export interface FazerField {
   key: string;
   label?: string;
   type?: string;
+  /** المورّد لا يذكره غالبًا: كل حقل يُرسل (fieldValues). */
+  required?: boolean;
+  options?: Array<{ value: string; label?: string }>;
 }
 
 export interface FazerOffers {
@@ -151,7 +159,15 @@ export class FazerCardsAdapter extends BaseHttpAdapter implements ProviderAdapte
       const fields = Array.isArray(r?.fields)
         ? (r.fields as Array<Record<string, unknown>>)
           .filter((f) => typeof f?.key === 'string' && f.key)
-          .map((f) => ({ key: String(f.key), label: str(f.label), type: str(f.type) }))
+          .map((f) => {
+            // الخيارات والإلزام إن أعطاها المورّد (قائمة الخوادم مثلًا)، لاستيراد الشحن
+            const extra = topupField(f, true);
+            return {
+              key: String(f.key), label: str(f.label), type: str(f.type),
+              ...(typeof f.required === 'boolean' && { required: f.required }),
+              ...(extra?.options && { options: extra.options }),
+            };
+          })
         : [];
       return { name: str(r?.name), offers: offersOf(r?.offers, 'offer_id'), fields };
     }
@@ -495,6 +511,8 @@ function offersOf(list: unknown, idKey: string): FazerOffer[] {
       ...(stock !== undefined && { stock }),
       ...(min !== undefined && { min }),
       ...(max !== undefined && { max }),
+      ...(rawManual(o) && { manual: true }),
+      ...(rawFreeRange(o) && { freeRange: true }),
     });
   }
   return out;

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { BaseHttpAdapter, ProviderHttpError } from './base-http.adapter';
+import { rawFreeRange, rawManual, topupField, type TopupField } from './topup-fields';
 import {
   CatalogOffer, DeliveredResult, FulfilOutcome, FulfilRequest, ProviderAdapter, ProviderAdapterCatalog,
   ProviderCredentials, SupplierQuote, UNCONFIRMED_REF_PREFIX,
@@ -22,8 +23,20 @@ const LOOKUP_PAGES = 5;
 const TITLE_PREFIX = 'Patron';
 
 /** مفاتيح حقول الزبون التي تحمل حساب اللاعب، ثم الخادم (كما في GamesDrop). */
-const USER_ID_KEYS = ['player_id', 'account_id', 'user_id', 'uid', 'game_user_id', 'gameUserId', 'id', 'bigo_id', 'username'];
-const SERVER_KEYS = ['server', 'zone_id', 'server_id', 'zone', 'gameServerId'];
+export const USER_ID_KEYS = ['player_id', 'account_id', 'user_id', 'uid', 'game_user_id', 'gameUserId', 'id', 'bigo_id', 'username'];
+export const SERVER_KEYS = ['server', 'zone_id', 'server_id', 'zone', 'gameServerId'];
+
+/** عرض شحن مباشر كما يقرؤه استيراد الشحن (supplier-topups): بحقوله وعلاماته الخام. */
+export interface BulkEpinTopupOffer {
+  offerId: string;
+  name: string;
+  /** NaN = لا سعر صالح. */
+  price: number;
+  inStock: boolean;
+  manual: boolean;
+  freeRange: boolean;
+  fields: TopupField[];
+}
 
 /** رموز الأخطاء الموثّقة التي تعني «رُفض الطلب ولم يُشترَ شيء». */
 const REFUSALS: Record<number, string> = {
@@ -478,6 +491,45 @@ export class BulkEpinAdapter extends BaseHttpAdapter implements ProviderAdapter,
         ...((text(product.platform) ?? text(o.platform)) && { platform: text(product.platform) ?? text(o.platform) }),
       }];
     });
+  }
+
+  /**
+   * عروض فئة شحن واحدة بتفاصيلها لاستيراد الشحن (قراءة فقط): حقول المستلم بخياراتها إن وُجدت، وعلامتا التسليم
+   * اليدوي والمبلغ الحر. يرمي عند الفشل (المستدعي يعيد المحاولة).
+   */
+  async topupCategory(creds: ProviderCredentials, product: Obj): Promise<{ categoryId: string; categoryName: string; region?: string; offers: BulkEpinTopupOffer[] } | null> {
+    const categoryId = productIdOf('topups', product);
+    if (!categoryId) return null;
+    const categoryName = text(product.name) ?? text(product.title) ?? categoryId;
+    const res = await this.offers(creds, 'topups', categoryId);
+    const rows = Array.isArray(res?.offers) ? res.offers : [];
+    const shared = [res?.ui?.fields, res?.fields];
+    const offers: BulkEpinTopupOffer[] = [];
+    for (const o of rows) {
+      const offerId = offerIdOf('topups', o);
+      if (!offerId) continue;
+      // حقول العرض أولًا ثم حقول الرد، كما في الشراء (recipientFields)
+      const fields = new Map<string, TopupField>();
+      for (const list of [(o.ui as { fields?: unknown[] } | undefined)?.fields, ...shared]) {
+        if (!Array.isArray(list)) continue;
+        for (const f of list) {
+          const field = topupField(f, false);
+          if (field && !fields.has(field.key)) fields.set(field.key, field);
+        }
+      }
+      const price = Number(o.price_usd);
+      offers.push({
+        offerId,
+        name: text(o.name) ?? text(o.title) ?? text(o.label) ?? offerId,
+        price: Number.isFinite(price) && price > 0 ? price : NaN,
+        inStock: Number.isFinite(price) && price > 0 && available(o),
+        manual: rawManual(o),
+        freeRange: rawFreeRange(o),
+        fields: [...fields.values()],
+      });
+    }
+    const region = text(product.region);
+    return { categoryId, categoryName, ...(region && { region }), offers };
   }
 
   /** لا طلب تجريبي ولا وضع تجربة موثّق: نتحقق من المفتاح (GET /ping) فقط، ولا يُشترى شيء. */

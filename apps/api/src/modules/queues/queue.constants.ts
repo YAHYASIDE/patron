@@ -39,6 +39,8 @@ export const JOBS = {
   INTL_AIRTIME_GATE: 'intl-airtime-gate',
   // بطاقات Reloadly كمورّد ثانٍ: ربط ما يطابق منتجات GamesDrop وتحديث حدّ الشراء، يوميًا
   RELOADLY_GIFTCARDS: 'reloadly-giftcards',
+  // كل منتجات الشحن من Bulk Epin وFazerCards: إضافة وروابط واختفاء وأسعار، ليلًا (أول تشغيل بزر المالك فقط)
+  SUPPLIER_TOPUPS: 'supplier-topups',
 } as const;
 
 /**

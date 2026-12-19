@@ -26,11 +26,13 @@ import { PriceExportController } from './price-export.controller';
 import { PriceExportService } from './price-export.service';
 import { SupplierMatchController } from './supplier-match.controller';
 import { SupplierMatchService } from './supplier-match.service';
+import { SupplierTopupsController } from './supplier-topups.controller';
+import { SupplierTopupsService } from './supplier-topups.service';
 
 @Module({
   imports: [OrdersModule], // إعادة احتساب حالة الطلب بعد «إعادة المحاولة» اليدوية
-  controllers: [PriceExportController, ProvidersController, SupplierBoardController, SupplierMatchController],
-  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, ReloadlyGiftcardsService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, PriceExportService, SupplierMatchService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter, BulkEpinAdapter],
-  exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, BulkCatalogService, IntlAirtimeService, ReloadlyGiftcardsService, LiveQuoteService, SupplyFeasibilityService],
+  controllers: [PriceExportController, SupplierTopupsController, ProvidersController, SupplierBoardController, SupplierMatchController],
+  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, ReloadlyGiftcardsService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, PriceExportService, SupplierMatchService, SupplierTopupsService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter, BulkEpinAdapter],
+  exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, SupplierTopupsService, BulkCatalogService, IntlAirtimeService, ReloadlyGiftcardsService, LiveQuoteService, SupplyFeasibilityService],
 })
 export class ProvidersModule {}

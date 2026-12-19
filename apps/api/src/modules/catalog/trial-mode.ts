@@ -24,10 +24,11 @@ export const TRIAL_KEY = 'store.trial_show_all';
  * - priceJumpStop: قفز سعر المورّد أكثر من 3 أضعاف
  * - gamesdropDraft: مسودة استيراد لم يفعّلها المالك بعد
  * - trialOnly: منتج أضافه وضع التجربة نفسه (لا يظهر إلا معه)
+ * - supplierGone: منتج شحن لم يعد عند أي مورّد (كل منتجات الشحن من Bulk Epin وFazerCards)
  */
 export const TRIAL_FLAGS = [
   'airtimeHeld', 'airtimeStopped', 'airtimeGone', 'keyPaused', 'keyPruned', 'autoFrozen', 'lockedStop', 'priceJumpStop',
-  'gamesdropDraft', 'trialOnly',
+  'gamesdropDraft', 'trialOnly', 'supplierGone',
 ] as const;
 
 /**
@@ -36,7 +37,7 @@ export const TRIAL_FLAGS = [
  * ولا يُقبل في السلة، فلا يدفع زبون ثمن ما لا يُسلَّم أو ما يُباع بخسارة.
  */
 export const UNAVAILABLE_FLAGS = [
-  'keyPaused', 'airtimeStopped', 'airtimeGone', 'lockedStop', 'priceJumpStop', 'autoFrozen', 'keyPruned', 'giftGone',
+  'keyPaused', 'airtimeStopped', 'airtimeGone', 'lockedStop', 'priceJumpStop', 'autoFrozen', 'keyPruned', 'giftGone', 'supplierGone',
 ] as const;
 
 /** رمز PIN لم يُسلَّم منه رمز حقيقي بعد: يظهر ولا يُشترى بمال حقيقي آليًا. */

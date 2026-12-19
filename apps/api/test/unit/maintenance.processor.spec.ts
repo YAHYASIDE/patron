@@ -140,6 +140,7 @@ describe('SupplierCatalogProcessor (طابور مهام المورّد الطو�
   let bulk: any;
   let airtime: any;
   let giftcards: any;
+  let topups: any;
   let processor: SupplierCatalogProcessor;
 
   beforeEach(() => {
@@ -147,7 +148,13 @@ describe('SupplierCatalogProcessor (طابور مهام المورّد الطو�
     bulk = { run: jest.fn().mockResolvedValue({ created: 3 }) };
     airtime = { run: jest.fn().mockResolvedValue({ created: 7 }), gate: jest.fn().mockResolvedValue({ changed: 0 }) };
     giftcards = { run: jest.fn().mockResolvedValue({ created: 2 }) };
-    processor = new SupplierCatalogProcessor(priceWatch, bulk, airtime, giftcards);
+    topups = { run: jest.fn().mockResolvedValue({ created: 4 }) };
+    processor = new SupplierCatalogProcessor(priceWatch, bulk, airtime, giftcards, topups);
+  });
+
+  it('runs the nightly supplier top-ups import as a scheduled run', async () => {
+    expect(await processor.process(job(JOBS.SUPPLIER_TOPUPS))).toEqual({ created: 4 });
+    expect(topups.run).toHaveBeenCalledWith('schedule');
   });
 
   it('runs the daily Reloadly gift card linking as a scheduled run', async () => {
