@@ -27,8 +27,8 @@ import { RatingLine, ReviewList, useReviews } from './BrandReviews';
 import { SavedInputChips, savable, useSavedInputs } from './SavedInputs';
 
 /** حقل بيانات دخول (كلمة سر، بريد الحساب): حساس مهما قال المخطط. */
-function isSensitiveInput(f: GameInput): boolean {
-  return !!f.sensitive || f.type === 'password' || (f.type === 'email' && schemaHasLogin([f]));
+function isSensitiveInput(f: GameInput, schema: GameInput[]): boolean {
+  return !!f.sensitive || f.type === 'password' || (f.type === 'email' && schemaHasLogin(schema));
 }
 const schemaHasLogin = (schema: GameInput[]) => schema.some((f) => f.sensitive || f.type === 'password' || f.type === 'consent');
 
@@ -210,7 +210,7 @@ export default function BrandView({
       maxPerOrder: product.maxPerOrder,
       // بيانات الدخول (حساسة) تبقى في ذاكرة الصفحة فقط ولا تُحفظ في السلّة (lib/cart.ts)
       inputs: schema
-        .map((f) => ({ key: f.key, value: (inputs[f.key] ?? '').trim(), ...(isSensitiveInput(f) && { sensitive: true }) }))
+        .map((f) => ({ key: f.key, value: (inputs[f.key] ?? '').trim(), ...(isSensitiveInput(f, schema) && { sensitive: true }) }))
         .filter((i) => i.value),
     });
     if (canSave && remember) saved.save(savable(schema, inputs));
@@ -379,15 +379,15 @@ export default function BrandView({
                     ) : (
                       <input
                         type={
-                          isSensitiveInput(f) && f.type !== 'email'
+                          isSensitiveInput(f, schema) && f.type !== 'email'
                             ? 'password'
                             : f.type === 'tel' || f.type === 'email'
                               ? f.type
                               : 'text'
                         }
                         // بيانات حساب الزبون في اللعبة لا متصفّحه: لا يملؤها المتصفح بكلمة سر المتجر، ولا يحفظها
-                        name={isSensitiveInput(f) ? `game-${f.key}-${f.type === 'email' ? 'mail' : 'secret'}` : undefined}
-                        autoComplete={isSensitiveInput(f) ? (f.type === 'email' ? 'off' : 'new-password') : undefined}
+                        name={isSensitiveInput(f, schema) ? `game-${f.key}-${f.type === 'email' ? 'mail' : 'secret'}` : undefined}
+                        autoComplete={isSensitiveInput(f, schema) ? (f.type === 'email' ? 'off' : 'new-password') : undefined}
                         inputMode={f.type === 'tel' ? 'tel' : undefined}
                         dir={f.type === 'tel' || f.type === 'email' || f.type === 'address' ? 'ltr' : undefined}
                         ref={(el) => {
