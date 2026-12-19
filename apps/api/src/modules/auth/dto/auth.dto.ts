@@ -8,6 +8,8 @@ const PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{10,}$/;
 const PASSWORD_MSG = 'Password needs 10+ chars with upper, lower and a digit';
 const CODE_RULE = /^\d{6}$/;
 const CODE_MSG = 'The code is 6 digits';
+/** أطول رمز تجديد مقبول (ما نصدره 64 حرفًا base64url). */
+export const REFRESH_TOKEN_MAX = 256;
 
 export class RegisterDto {
   @ApiProperty({ example: 'customer@example.com' })
@@ -92,8 +94,9 @@ export class LoginDto {
 }
 
 export class RefreshDto {
-  @ApiProperty({ description: 'The opaque refresh token returned at login' })
-  @IsString() refreshToken!: string;
+  // الرمز الذي نصدره 64 حرفًا؛ حد أعلى يمنع إرسال نص ضخم يُحسب له SHA-256 ويُبحث عنه
+  @ApiProperty({ description: 'The opaque refresh token returned at login', maxLength: REFRESH_TOKEN_MAX })
+  @IsString() @Length(1, REFRESH_TOKEN_MAX) refreshToken!: string;
 }
 
 export class ChangePasswordDto {

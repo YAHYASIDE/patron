@@ -26,6 +26,7 @@ const TIMING_NORMALISER_HASH =
 @Injectable()
 export class CryptoService {
   private readonly key: Buffer;
+  private readonly hmacKeys = new Map<string, Buffer>();
 
   constructor(config: ConfigService) {
     this.key = Buffer.from(config.getOrThrow<string>('crypto.encryptionKey'), 'hex');
@@ -92,6 +93,20 @@ export class CryptoService {
   /** Refresh tokens and OTPs are stored as SHA-256 digests, never raw. */
   sha256(value: string) {
     return crypto.createHash('sha256').update(value).digest('hex');
+  }
+
+  /**
+   * HMAC-SHA256 بمفتاح فرعي مشتق (HKDF) من مفتاح الخادم ENCRYPTION_KEY: لا سر جديد يلزم
+   * الإنتاج، ولا يُستعمل مفتاح التشفير نفسه لغرضين. `label` يفصل الاستعمالات، فبصمة
+   * لغرض لا تصلح لغرض آخر. من يسرق القاعدة وحدها لا يستطيع تجربة المليون رمز على البصمة.
+   */
+  hmac(value: string, label: string): string {
+    let key = this.hmacKeys.get(label);
+    if (!key) {
+      key = Buffer.from(crypto.hkdfSync('sha256', this.key, Buffer.alloc(0), `patron:hmac:${label}`, 32));
+      this.hmacKeys.set(label, key);
+    }
+    return crypto.createHmac('sha256', key).update(value).digest('hex');
   }
 
   /**

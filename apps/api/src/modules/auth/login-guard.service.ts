@@ -17,6 +17,10 @@ import { PrismaService } from '../../common/prisma/prisma.service';
  * - IP lock: `maxIpFailures` failures from one IP, whatever the identifier,
  *   lock that IP (a stranger spraying many accounts);
  * - and the route throttler still caps raw request rates per IP.
+ *
+ * مهاجم بعناوين IP كثيرة يتجاوز هذه الحدود، فلرموز التحقق سقف آخر لكل حساب
+ * (code-budget.ts في CodesService): يوقف إصدار رموز جديدة فقط، ولا يقفل الدخول
+ * بكلمة المرور أو البصمة، فلا يُستعمل ضد صاحب الحساب.
  */
 @Injectable()
 export class LoginGuardService {

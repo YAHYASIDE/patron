@@ -56,14 +56,15 @@ describe('Accounts & sign-in (integration)', () => {
     crypto = new CryptoService(config);
     jwt = new JwtService({});
     tokens = new TokenService(jwt, config, prisma, crypto, { tokenReuseDetected: { inc: () => undefined } } as never);
-    codes = new CodesService(prisma, crypto, config, new CaptureSmsSender(), new CaptureEmailSender());
+    const staff = new StaffNotificationsService(prisma);
+    codes = new CodesService(prisma, crypto, config, new CaptureSmsSender(), new CaptureEmailSender(), staff);
     const guard = new LoginGuardService(prisma, config);
     auth = new AuthService(prisma, crypto, tokens, config, codes, guard);
-    recovery = new RecoveryService(prisma, crypto, codes, guard, tokens, new StaffNotificationsService(prisma));
+    recovery = new RecoveryService(prisma, crypto, codes, guard, tokens, staff);
     strategy = new JwtStrategy(config, prisma);
     // الإعداد الافتراضي في الإنتاج: المالك يرسل الرموز بنفسه من صفحة «رموز التحقق»
     relayAuth = new AuthService(
-      prisma, crypto, tokens, config, new CodesService(prisma, crypto, config, new OwnerRelaySmsSender(), new CaptureEmailSender()), guard,
+      prisma, crypto, tokens, config, new CodesService(prisma, crypto, config, new OwnerRelaySmsSender(), new CaptureEmailSender(), staff), guard,
     );
     passkeys = new PasskeysService(prisma, tokens, config);
   });
@@ -420,7 +421,9 @@ describe('Accounts & sign-in (integration)', () => {
         data: { email, fullName: 'Owner', passwordHash: await crypto.hashPassword(password), roles: { create: { roleId: ownerRole.id } } },
       });
       // المتجر بلا خدمة بريد: الرمز يُطبع في الطرفية وحدها
-      const offline = new CodesService(prisma, crypto, { get: () => undefined } as never, new OwnerRelaySmsSender(), new DisabledEmailSender());
+      const offline = new CodesService(
+        prisma, crypto, { get: () => undefined } as never, new OwnerRelaySmsSender(), new DisabledEmailSender(), new StaffNotificationsService(prisma),
+      );
       const res = await issueOwnerResetCode(prisma, offline, crypto);
       if (res.channel !== 'shell') throw new Error('expected a shell code');
       expect(await auth.listRelayPending({ roles: ['super_admin'] })).toEqual([]);

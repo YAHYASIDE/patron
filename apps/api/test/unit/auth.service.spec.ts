@@ -9,7 +9,7 @@ import { DisabledEmailSender } from '../../src/modules/auth/senders/email-sender
 const build = (prisma: any, crypto: any, tokens: any, config: any) =>
   new AuthService(
     prisma, crypto, tokens, config,
-    new CodesService(prisma, crypto, config, new OwnerRelaySmsSender(), new DisabledEmailSender()),
+    new CodesService(prisma, crypto, config, new OwnerRelaySmsSender(), new DisabledEmailSender(), { notifyOnce: jest.fn() } as any),
     new LoginGuardService(prisma, config),
   );
 
@@ -188,15 +188,18 @@ describe('AuthService · WhatsApp number sign-in', () => {
         create: jest.fn().mockResolvedValue({}),
         update: jest.fn().mockResolvedValue({}),
       },
+      $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn(),
     };
     txUserCreate = jest.fn().mockResolvedValue({ id: 'new-user' });
+    // معاملة إنشاء الحساب ومعاملة إصدار الرمز: النسخة نفسها، مع إنشاء الحساب
     prisma.$transaction.mockImplementation((fn: (tx: any) => unknown) =>
-      fn({ user: { create: txUserCreate }, auditLog: { create: jest.fn() } }),
+      fn({ ...prisma, user: { ...prisma.user, create: txUserCreate }, auditLog: { create: jest.fn() } }),
     );
     crypto = {
       fakeVerify: jest.fn(),
       sha256: (v: string) => `sha:${v}`,
+      hmac: (v: string, label: string) => `mac(${label}):${v}`,
       timingSafeEquals: (a: string, b: string) => a === b,
       randomNumericCode: () => '482913',
       encrypt: (v: string) => `enc:${v}`,
@@ -267,7 +270,7 @@ describe('AuthService · WhatsApp number sign-in', () => {
       expect(await service.phoneStart({ phone: PHONE, fullName: 'Someone Else' }, META)).toEqual({ status: 'CODE_REQUIRED' });
       expect(tokens.issue).not.toHaveBeenCalled();
       const data = prisma.verificationToken.create.mock.calls[0][0].data;
-      expect(data).toMatchObject({ purpose: 'PHONE_LOGIN', codeHash: 'sha:482913', codeEnc: 'enc:482913' });
+      expect(data).toMatchObject({ purpose: 'PHONE_LOGIN', codeHash: 'h1:mac(otp-code):u1:PHONE_LOGIN:482913', codeEnc: 'enc:482913' });
       expect(data.expiresAt.getTime() - Date.now()).toBeGreaterThan(29 * 60_000); // owner has time to send it
     });
 
@@ -329,7 +332,11 @@ describe('AuthService · WhatsApp number sign-in', () => {
       });
 
       await expect(service.phoneLogin({ phone: PHONE, code: '000000' }, META)).rejects.toThrow('Invalid or expired code');
-      expect(prisma.loginAttempt.create.mock.calls[0][0].data).toMatchObject({ identifier: PHONE, success: false });
+      // على الجهاز (المعرّف + IP) وعلى الحساب نفسه (سقف لا يعتمد على IP)
+      expect(prisma.loginAttempt.create.mock.calls.map((c: any[]) => c[0].data)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ identifier: PHONE, ipAddress: META.ip, success: false }),
+        expect.objectContaining({ identifier: 'otp:access:u1', ipAddress: 'account', success: false }),
+      ]));
       expect(tokens.issue).not.toHaveBeenCalled();
     });
   });

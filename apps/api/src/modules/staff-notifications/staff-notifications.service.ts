@@ -39,11 +39,8 @@ export class StaffNotificationsService {
     return n.dedupeKey ?? (n.entityId ? `${n.type}:${n.entityId}` : `${n.type}:${Date.now()}`);
   }
 
-  /** Never throws: a notice must not break the money path that raised it. */
-  async notify(n: StaffNotice, tx?: Prisma.TransactionClient) {
-    const db = tx ?? this.prisma;
-    const dedupeKey = StaffNotificationsService.key(n);
-    const fields = {
+  private static fields(n: StaffNotice) {
+    return {
       type: n.type,
       priority: n.priority ?? 'NORMAL',
       title: n.title,
@@ -53,6 +50,13 @@ export class StaffNotificationsService {
       entityType: n.entityType ?? null,
       entityId: n.entityId ?? null,
     };
+  }
+
+  /** Never throws: a notice must not break the money path that raised it. */
+  async notify(n: StaffNotice, tx?: Prisma.TransactionClient) {
+    const db = tx ?? this.prisma;
+    const dedupeKey = StaffNotificationsService.key(n);
+    const fields = StaffNotificationsService.fields(n);
     try {
       // A resolved subject that comes back (an order failing again after a
       // retry) is a new problem: it starts fresh, with its own reminders.
@@ -68,6 +72,25 @@ export class StaffNotificationsService {
     } catch (e) {
       this.log.warn(`staff notice ${dedupeKey} not stored: ${e instanceof Error ? e.message : e}`);
       return null;
+    }
+  }
+
+  /**
+   * تنبيه لا يتكرر: إن وُجد تنبيه بالمفتاح نفسه (مفتوحًا أو مقروءًا أو مغلقًا) لا يُحدَّث
+   * ولا يُعاد فتحه، فمهاجم يكرر الطلب لا يملأ صندوق المالك. يعيد true إن أُنشئ الآن.
+   * لا يرمي أبدًا.
+   */
+  async notifyOnce(n: StaffNotice): Promise<boolean> {
+    const dedupeKey = StaffNotificationsService.key(n);
+    try {
+      const { count } = await this.prisma.staffNotification.createMany({
+        data: [{ ...StaffNotificationsService.fields(n), dedupeKey }],
+        skipDuplicates: true,
+      });
+      return count === 1;
+    } catch (e) {
+      this.log.warn(`staff notice ${dedupeKey} not stored: ${e instanceof Error ? e.message : e}`);
+      return false;
     }
   }
 

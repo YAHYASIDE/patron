@@ -13,9 +13,10 @@ describe('CodesService', () => {
   let prisma: any;
   let crypto: any;
   let config: any;
+  let staff: any;
 
   const make = (sms: SmsSender = new CaptureSmsSender(), email: EmailSender = new CaptureEmailSender()) =>
-    new CodesService(prisma, crypto, config, sms, email);
+    new CodesService(prisma, crypto, config, sms, email, staff);
 
   const providerSms = (approve: (code: string) => boolean | Promise<boolean>): SmsSender => ({
     name: 'twilio_verify', relayedByStaff: false, providerChecksCode: true,
@@ -28,13 +29,26 @@ describe('CodesService', () => {
     prisma = {
       verificationToken: {
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 't1', ...data })),
         update: jest.fn().mockResolvedValue({ attempts: 1 }),
       },
+      loginAttempt: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({}),
+        count: jest.fn().mockResolvedValue(0),
+      },
+      user: { findUnique: jest.fn().mockResolvedValue({ fullName: 'Sidi', phone: PHONE.to, email: null, roles: [] }) },
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      $transaction: jest.fn().mockImplementation((fn: (tx: unknown) => unknown) => fn(prisma)),
     };
+    staff = { notifyOnce: jest.fn().mockResolvedValue(true) };
     crypto = {
       sha256: sha,
+      // بصمة لا تحوي الرمز، كما في الخادم (المفتاح يمثّله التصنيف هنا)
+      hmac: (v: string, label: string) => sha(`${label}|${v}`),
       timingSafeEquals: (a: string, b: string) => a === b,
       randomNumericCode: () => '482913',
       randomToken: () => 'opaque',
@@ -51,7 +65,9 @@ describe('CodesService', () => {
     it('stores only the digest and sends the code (SMS provider)', async () => {
       expect(await make().issue(USER, 'PHONE_VERIFY', PHONE)).toBe('SENT');
       const data = prisma.verificationToken.create.mock.calls[0][0].data;
-      expect(data.codeHash).toBe(sha('482913'));
+      // HMAC بمفتاح الخادم مربوط بالحساب والغرض، لا SHA-256 مجرد
+      expect(data.codeHash).toBe(`h1:${sha('otp-code|u1:PHONE_VERIFY:482913')}`);
+      expect(data.codeHash).not.toBe(sha('482913'));
       expect(data.codeEnc).toBeUndefined();
       expect(JSON.stringify(data)).not.toContain('482913');
       expect(captureOutbox.lastCode(PHONE.to)).toBe('482913');
@@ -112,6 +128,124 @@ describe('CodesService', () => {
         response: { error: 'EMAIL_SEND_FAILED' },
       });
       expect(prisma.verificationToken.update).toHaveBeenCalledWith({ where: { id: 't1' }, data: { consumedAt: expect.any(Date) } });
+    });
+  });
+
+  describe('per-account cap (independent of IP)', () => {
+    const wrongGuesses = (n: number) => Array.from({ length: n }, (_, i) => ({ createdAt: new Date(Date.now() - (i + 1) * 60_000) }));
+
+    it('serialises issuing per account with a transaction lock', async () => {
+      await make().issue(USER, 'PHONE_LOGIN', PHONE);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$executeRaw.mock.calls[0].join(' ')).toContain('pg_advisory_xact_lock');
+    });
+
+    it('past the wrong-guess cap: nothing is issued, a quiet LIMITED or 429 CODE_LIMIT_REACHED with retryAfter', async () => {
+      prisma.loginAttempt.findMany.mockResolvedValue(wrongGuesses(20));
+      expect(await make(new OwnerRelaySmsSender()).issue(USER, 'PASSWORD_RESET', PHONE, { onCooldown: 'skip' })).toBe('LIMITED');
+      const err = await make().issue(USER, 'PHONE_LOGIN', PHONE).catch((e) => e);
+      expect(err.status).toBe(429);
+      expect(err.response).toMatchObject({ error: 'CODE_LIMIT_REACHED', retryAfter: expect.any(Number) });
+      expect(err.response.retryAfter).toBeGreaterThan(23 * 3600);
+      expect(prisma.verificationToken.create).not.toHaveBeenCalled();
+      expect(prisma.verificationToken.updateMany).not.toHaveBeenCalled(); // the live code (if any) is not burnt by a refused request
+      // counted per account and per group, never per IP
+      expect(prisma.loginAttempt.findMany.mock.calls[0][0].where).toMatchObject({ identifier: 'otp:access:u1', success: false });
+      expect(prisma.verificationToken.findMany.mock.calls[0][0].where).toMatchObject({
+        userId: 'u1', purpose: { in: ['PHONE_LOGIN', 'PASSWORD_RESET', 'ACCOUNT_RECOVERY'] },
+      });
+    });
+
+    it('tells the owner once, without the code or the full number', async () => {
+      prisma.loginAttempt.findMany.mockResolvedValue(wrongGuesses(20));
+      await make(new OwnerRelaySmsSender()).issue(USER, 'PHONE_LOGIN', PHONE, { onCooldown: 'skip' });
+      expect(staff.notifyOnce).toHaveBeenCalledTimes(1);
+      const notice = staff.notifyOnce.mock.calls[0][0];
+      expect(notice).toMatchObject({
+        type: 'auth.code_limit', priority: 'HIGH', entityType: 'User', entityId: 'u1', link: '/customers/u1',
+        dedupeKey: expect.stringMatching(/^auth\.code_limit:access:u1:\d{4}-\d{2}-\d{2}$/),
+      });
+      const text = JSON.stringify(notice);
+      expect(text).toContain('+222******56');
+      expect(text).not.toContain(PHONE.to);
+      expect(text).not.toContain('482913');
+    });
+
+    it('a staff account under attack is URGENT', async () => {
+      prisma.loginAttempt.findMany.mockResolvedValue(wrongGuesses(20));
+      prisma.user.findUnique.mockResolvedValue({ fullName: 'Owner', phone: PHONE.to, email: null, roles: [{ role: { name: 'super_admin' } }] });
+      await make(new OwnerRelaySmsSender()).issue(USER, 'PHONE_LOGIN', PHONE, { onCooldown: 'skip' });
+      expect(staff.notifyOnce.mock.calls[0][0].priority).toBe('URGENT');
+    });
+
+    it('relay mode now waits between codes too (escalating), quietly or with RESEND_COOLDOWN', async () => {
+      prisma.verificationToken.findMany.mockResolvedValue([
+        { createdAt: new Date(Date.now() - 90_000), purpose: 'PHONE_LOGIN' },
+        { createdAt: new Date(Date.now() - 600_000), purpose: 'PHONE_LOGIN' },
+      ]);
+      // رمزان بلا استعمال ناجح: دقيقتان من آخرهما، مرّ منها 90 ثانية
+      expect(await make(new OwnerRelaySmsSender()).issue(USER, 'PHONE_LOGIN', PHONE, { onCooldown: 'skip' })).toBe('COOLDOWN');
+      await expect(make(new OwnerRelaySmsSender()).issue(USER, 'PHONE_LOGIN', PHONE)).rejects.toMatchObject({
+        status: 429, response: { error: 'RESEND_COOLDOWN', retryAfter: 30 },
+      });
+      expect(prisma.verificationToken.create).not.toHaveBeenCalled();
+      expect(staff.notifyOnce).not.toHaveBeenCalled();
+      // نجاح بعد آخر رمز: لا مهلة
+      prisma.loginAttempt.findFirst.mockResolvedValue({ createdAt: new Date(Date.now() - 10_000) });
+      expect(await make(new OwnerRelaySmsSender()).issue(USER, 'PHONE_LOGIN', PHONE)).toBe('SENT');
+    });
+
+    it('a code a staff member or the owner issues by hand is not stopped by the cap', async () => {
+      prisma.loginAttempt.findMany.mockResolvedValue(wrongGuesses(20));
+      expect(await make().issue(USER, 'ACCOUNT_RECOVERY', PHONE, { private: true, staffIssued: true })).toBe('SENT');
+      expect(prisma.loginAttempt.findMany).not.toHaveBeenCalled();
+    });
+
+    it('records each compared guess on the account, and alerts when the wrong ones reach the cap', async () => {
+      prisma.verificationToken.findFirst.mockResolvedValue(live({ codeHash: `h1:${sha('otp-code|u1:PHONE_LOGIN:482913')}` }));
+      await expect(make().consume('u1', 'PHONE_LOGIN', '000000')).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
+      expect(prisma.loginAttempt.create.mock.calls[0][0].data).toMatchObject({
+        identifier: 'otp:access:u1', ipAddress: 'account', success: false, reason: 'wrong_code:PHONE_LOGIN',
+      });
+      expect(staff.notifyOnce).not.toHaveBeenCalled();
+
+      prisma.loginAttempt.count.mockResolvedValue(20);
+      await expect(make().consume('u1', 'PHONE_LOGIN', '111111')).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
+      expect(staff.notifyOnce).toHaveBeenCalledTimes(1);
+
+      await make().consume('u1', 'PHONE_LOGIN', '482913');
+      expect(prisma.loginAttempt.create.mock.calls[2][0].data).toMatchObject({ identifier: 'otp:access:u1', success: true });
+    });
+
+    it('a guess past the attempt limit is not compared, so it is not recorded as a guess', async () => {
+      prisma.verificationToken.findFirst.mockResolvedValue(live({ attempts: 5 }));
+      prisma.verificationToken.update.mockResolvedValue({ attempts: 6 });
+      await expect(make().consume('u1', 'PHONE_LOGIN', '000000')).rejects.toMatchObject({ response: { error: 'CODE_ATTEMPTS_EXCEEDED' } });
+      expect(prisma.loginAttempt.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('stored digest (HMAC, with old SHA-256 codes still accepted)', () => {
+    it('accepts a new HMAC code, bound to its account and purpose', async () => {
+      const hmacRow = live({ codeHash: `h1:${sha('otp-code|u1:PHONE_VERIFY:482913')}` });
+      prisma.verificationToken.findFirst.mockResolvedValue(hmacRow);
+      await make().consume('u1', 'PHONE_VERIFY', '482913');
+      // the same digest does not prove the code for another purpose
+      prisma.verificationToken.findFirst.mockResolvedValue(hmacRow);
+      await expect(make().consume('u1', 'PHONE_LOGIN', '482913')).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
+    });
+
+    it('still accepts a live code stored with plain SHA-256 before this release, until it expires', async () => {
+      prisma.verificationToken.findFirst.mockResolvedValue(live({ codeHash: sha('482913') }));
+      await make().consume('u1', 'PHONE_VERIFY', '482913');
+      prisma.verificationToken.findFirst.mockResolvedValue(live({ codeHash: sha('482913'), expiresAt: new Date(Date.now() - 1) }));
+      await expect(make().consume('u1', 'PHONE_VERIFY', '482913')).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
+    });
+
+    it('a legacy digest cannot be matched by sending the digest itself', async () => {
+      prisma.verificationToken.findFirst.mockResolvedValue(live({ codeHash: sha('482913') }));
+      await expect(make().consume('u1', 'PHONE_VERIFY', sha('482913'))).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
     });
   });
 

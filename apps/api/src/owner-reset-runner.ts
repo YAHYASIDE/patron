@@ -11,6 +11,7 @@ import configuration from './config/configuration';
 import { PrismaService } from './common/prisma/prisma.service';
 import { CryptoService } from './common/crypto/crypto.service';
 import { CodesService } from './modules/auth/codes.service';
+import { StaffNotificationsService } from './modules/staff-notifications/staff-notifications.service';
 import { emailSenderFrom, smsSenderFrom } from './modules/auth/senders/senders.providers';
 import { issueOwnerResetCode } from './bootstrap/owner-reset';
 
@@ -20,7 +21,7 @@ async function main() {
   await prisma.$connect();
   try {
     const crypto = new CryptoService(config);
-    const codes = new CodesService(prisma, crypto, config, smsSenderFrom(config), emailSenderFrom(config));
+    const codes = new CodesService(prisma, crypto, config, smsSenderFrom(config), emailSenderFrom(config), new StaffNotificationsService(prisma));
     const res = await issueOwnerResetCode(prisma, codes, crypto, process.argv[2]);
     if (res.channel === 'shell') {
       console.error(`رمز إعادة التعيين لـ ${res.identifier} (صالح لدقائق، مرة واحدة):`);

@@ -24,7 +24,7 @@ describe('RecoveryService', () => {
   let config: any;
 
   const make = (sms: SmsSender = new CaptureSmsSender(), email: EmailSender = new CaptureEmailSender()) =>
-    new RecoveryService(prisma, crypto, new CodesService(prisma, crypto, config, sms, email), new LoginGuardService(prisma, config), tokens, staff);
+    new RecoveryService(prisma, crypto, new CodesService(prisma, crypto, config, sms, email, staff), new LoginGuardService(prisma, config), tokens, staff);
 
   const request = (over: Record<string, unknown> = {}) => ({
     id: 'rq1', userId: 'u1', contact: OLD, fullName: 'Sidi', proof: 'Last order 500 MRU', newContact: NEW,
@@ -54,6 +54,7 @@ describe('RecoveryService', () => {
       },
       verificationToken: {
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 't1', ...data })),
         update: jest.fn().mockResolvedValue({ attempts: 1 }),
@@ -65,14 +66,16 @@ describe('RecoveryService', () => {
         create: jest.fn(),
       },
       auditLog: { create: jest.fn() },
-      $transaction: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      // معاملة الإكمال (مصفوفة) تعيد []؛ معاملة إصدار الرمز (دالة) تعمل على النسخة نفسها
+      $transaction: jest.fn().mockImplementation((arg: unknown) => (typeof arg === 'function' ? arg(prisma) : Promise.resolve([]))),
     };
     crypto = {
-      sha256: sha, timingSafeEquals: (a: string, b: string) => a === b, randomNumericCode: () => '246810',
+      sha256: sha, hmac: (v: string, label: string) => `mac(${label}):${v}`, timingSafeEquals: (a: string, b: string) => a === b, randomNumericCode: () => '246810',
       randomToken: () => 'x', encrypt: (v: string) => `enc:${v}`, hashPassword: jest.fn().mockResolvedValue('$argon2id$new'),
     };
     tokens = { revokeAllForUser: jest.fn() };
-    staff = { notify: jest.fn(), resolve: jest.fn() };
+    staff = { notify: jest.fn(), notifyOnce: jest.fn(), resolve: jest.fn() };
     config = { get: () => undefined };
   });
 
@@ -114,7 +117,9 @@ describe('RecoveryService', () => {
       expect(JSON.stringify(res)).not.toContain('246810');
       expect(captureOutbox.lastCode(NEW)).toBe('246810');
       const token = prisma.verificationToken.create.mock.calls[0][0].data;
-      expect(token).toMatchObject({ purpose: 'ACCOUNT_RECOVERY', codeHash: sha('246810') });
+      // بصمة HMAC بمفتاح الخادم، لا SHA-256 مجرد
+      expect(token).toMatchObject({ purpose: 'ACCOUNT_RECOVERY', codeHash: 'h1:mac(otp-code):u1:ACCOUNT_RECOVERY:246810' });
+      expect(token.codeHash).not.toBe(sha('246810'));
       expect(token.codeEnc).toBeUndefined(); // nothing readable for the relay page
 
       const audit = prisma.auditLog.create.mock.calls[0][0].data;
@@ -278,7 +283,11 @@ describe('RecoveryService', () => {
       prisma.verificationToken.findFirst.mockResolvedValue(live);
       await expect(make().complete({ contact: NEW, code: '000000', newPassword: NEW_PASSWORD }, META)).rejects.toMatchObject({ response: { error: 'INVALID_CODE' } });
       expect(prisma.$transaction).not.toHaveBeenCalled();
-      expect(prisma.loginAttempt.create.mock.calls[0][0].data).toMatchObject({ identifier: NEW, success: false });
+      // على الجهاز (المعرّف + IP) وعلى الحساب نفسه (سقف لا يعتمد على IP)
+      expect(prisma.loginAttempt.create.mock.calls.map((c: any[]) => c[0].data)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ identifier: NEW, ipAddress: META.ip, success: false }),
+        expect.objectContaining({ identifier: 'otp:access:u1', ipAddress: 'account', success: false }),
+      ]));
     });
 
     it('no verified request for that contact looks exactly like a wrong code', async () => {

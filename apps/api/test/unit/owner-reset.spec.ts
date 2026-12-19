@@ -14,7 +14,7 @@ describe('owner break-glass reset code', () => {
   const owner = { id: 'own', email: 'owner@shop.mr', phone: null as string | null, locale: 'ar' };
 
   const codes = (sms: SmsSender = new OwnerRelaySmsSender(), email: EmailSender = new DisabledEmailSender()) =>
-    new CodesService(prisma, crypto, { get: () => undefined } as any, sms, email);
+    new CodesService(prisma, crypto, { get: () => undefined } as any, sms, email, { notifyOnce: jest.fn() } as any);
 
   beforeEach(() => {
     captureOutbox.clear();
@@ -22,14 +22,18 @@ describe('owner break-glass reset code', () => {
       user: { findMany: jest.fn().mockResolvedValue([owner]) },
       verificationToken: {
         findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 't1', ...data })),
         update: jest.fn(),
       },
       auditLog: { create: jest.fn() },
+      loginAttempt: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      $transaction: jest.fn().mockImplementation((fn: (tx: unknown) => unknown) => fn(prisma)),
     };
     crypto = {
-      sha256: sha, randomNumericCode: () => '864201', randomToken: () => 'x',
+      sha256: sha, hmac: (v: string, label: string) => `mac(${label}):${v}`, randomNumericCode: () => '864201', randomToken: () => 'x',
       encrypt: (v: string) => `enc:${v}`, decrypt: (v: string) => v.replace(/^enc:/, ''),
     };
   });
@@ -45,7 +49,8 @@ describe('owner break-glass reset code', () => {
     const res = await issueOwnerResetCode(prisma, codes(), crypto);
     expect(res).toEqual({ channel: 'shell', code: '864201', identifier: 'owner@shop.mr' });
     const data = prisma.verificationToken.create.mock.calls[0][0].data;
-    expect(data).toMatchObject({ userId: 'own', purpose: 'PASSWORD_RESET', codeHash: sha('864201') });
+    expect(data).toMatchObject({ userId: 'own', purpose: 'PASSWORD_RESET', codeHash: 'h1:mac(otp-code):own:PASSWORD_RESET:864201' });
+    expect(data.codeHash).not.toBe(sha('864201'));
     expect(data.codeEnc).toBeUndefined();
     expect(prisma.verificationToken.updateMany).toHaveBeenCalled(); // رمز واحد حيّ
     const audit = prisma.auditLog.create.mock.calls[0][0].data;
