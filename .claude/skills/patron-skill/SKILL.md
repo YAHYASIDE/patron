@@ -394,6 +394,16 @@ second purchase. Test offer 999 proves the token without real stock.
     `ProviderEngine.decryptInputs` (purged values skipped), every supplier reply scrubbed (`scrubSecrets`) before
     provider_calls/logs/notices, purged to `[purged]` right after delivery and by job `purge-sensitive-inputs` every
     5 min (item delivered/refunded/cancelled, order failed/refunded/cancelled, quote not ACTIVE, or 7 days).
+  - Security review (19 Dec 2026): the store cart (`lib/cart.ts`) never persists sensitive values: they live in an
+    in-memory vault keyed by `secretRef`, line keys exclude them, the cart/checkout show «محجوب», and after a reload
+    the checkout asks the customer to re-add the line (`cart.needsSecrets`); proven by `apps/storefront/test/
+    cart-secrets.test.mjs` (`npm test`, node --test, in CI). Login inputs use `autoComplete` off/new-password with
+    non-standard names; «لا نطلب كلمة المرور أبدًا.» is hidden when the schema has login fields. Engine
+    `secretsFor(item)` scrubs every supplier outcome on all paths (submit, poll checkStatus, replay lookup/resend)
+    and `purgeItem` runs after delivery via poll too. `validateInputs` forces encryption of `type: password` (and
+    `email` when the schema has password/consent). Secret keys: pass/pwd/secret/security_code/pin/2fa/otp/backup_code…;
+    a login offer with an unknown non-id field → `unrepresentable_field`; signature includes `sensitive`; supplier
+    labels capped (80 / options 60). Values under 3 characters are not scrubbed from texts (documented limit).
   - Field filling (payment review): `adapters/topup-fields.ts` `aliasValue` — same key, else a true synonym only
     (`ACCOUNT_SYNONYMS` player_id/user_id/uid/id/account_id/game_user_id, `ZONE_SYNONYMS` zone_id/server_id/server/zone);
     role_id/username/bigo_id… never take the player id. Bulk Epin `fillFields` and FazerCards `fieldValues` (which now

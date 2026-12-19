@@ -153,6 +153,25 @@ describe('supplier top-ups: game inputs', () => {
     expect(new RegExp(custom.regex!).test('King Arthur')).toBe(true);
   });
 
+  it('detects every secret-looking key, keeps sensitive selects sensitive, and caps supplier labels', () => {
+    for (const key of ['pwd', 'passcode', 'pass_code', 'secret', 'security_code', 'pin_code', '2fa_code', 'backup_code', 'otp']) {
+      expect(inputSchemaOf([{ key, required: true }])[0]).toMatchObject({ key, sensitive: true });
+    }
+    const [pin] = inputSchemaOf([{ key: 'pin_code', required: true, options: [{ value: '1234' }] }]);
+    expect(pin).toMatchObject({ type: 'select', sensitive: true });
+    const [long] = inputSchemaOf([{ key: 'lord_name', label: 'x'.repeat(300), required: true, options: [{ value: 'v', label: 'y'.repeat(300) }] }]);
+    expect(long.labelAr.length).toBeLessThanOrEqual(80);
+    expect(long.options![0].labelAr.length).toBeLessThanOrEqual(60);
+    expect(long.options![0].value).toBe('v');
+  });
+
+  it('a login offer with an unknown non-id field is not imported; a reused game cannot drop sensitivity', () => {
+    expect(fieldsProblem([{ key: 'email', required: true }, { key: 'password', required: true }, { key: 'recovery_hint', required: true }]))
+      .toBe('unrepresentable_field');
+    expect(fieldsProblem([{ key: 'email', required: true }, { key: 'password', required: true }, { key: 'role_id', required: true }])).toBeNull();
+    expect(schemaSignature([{ key: 'password', sensitive: true }])).not.toBe(schemaSignature([{ key: 'password', sensitive: false }]));
+  });
+
   it('login fields are sensitive (password input, encrypted) and add a mandatory consent with the warning', () => {
     const schema = inputSchemaOf([{ key: 'email', required: true }, { key: 'password', required: true }, { key: 'server', required: true, options: [{ value: 'eu' }] }]);
     expect(schema.find((f) => f.key === 'email')).toMatchObject({ type: 'email', sensitive: true });

@@ -74,7 +74,7 @@ export function topupSku(category: string, offer: string, variant?: string): str
 // ─── الحقول ───
 
 /** بيانات دخول الحساب: تُقبل (قرار المالك) لكنها حساسة ومشفّرة وتحتاج موافقة الزبون. */
-const PASSWORD = /pass(word|wd)?\b|password|\bpin\b|otp/i;
+const PASSWORD = /pass|pwd|secret|security_?code|pin|2fa|two_?factor|otp|backup_?code|auth_?code|verification_?code|cvv|token/i;
 const EMAIL = /e-?mail/i;
 const LOGIN = /login|credential/i;
 const SELECT_TYPES = /select|dropdown|list|choice|radio|enum/i;
@@ -87,7 +87,10 @@ export const needsLogin = (fields: TopupField[]) => fields.some((f) => isPasswor
 
 /** سبب استبعاد الحقول، أو null إن أمكن عرضها كلها للزبون (أي حقل يذكره المورّد يُقبل). */
 export function fieldsProblem(fields: TopupField[]): ExcludeReason | null {
+  const login = needsLogin(requiredFields(fields));
   for (const f of requiredFields(fields)) {
+    // مع بيانات الدخول لا يُقبل إلا ما نعرفه: حقل حساس، أو معرّف (…_id)، أو مفتاح معروف؛ غيره قد يكون سرًا بلا اسم
+    if (login && !isPasswordField(f) && !isEmailField(f) && !LOGIN.test(f.key) && !LABELS[f.key] && !/_id$/.test(f.key)) return 'unrepresentable_field';
     if (!/^[A-Za-z0-9_.-]{1,60}$/.test(f.key) || f.key === CONSENT_KEY) return 'unrepresentable_field';
     // قائمة اختيار بلا خيارات: لا نعرف ما يُقبل
     if (SELECT_TYPES.test(f.type ?? '') && !f.options?.length) return 'unrepresentable_field';
@@ -193,6 +196,10 @@ export const CONSENT_FIELD: GameInput = {
 };
 
 const isZoneKey = (k: string) => /server|zone/i.test(k);
+/** أطوال قصوى لما يكتبه المورّد ويظهر للزبون. */
+const LABEL_MAX = 80;
+const OPTION_LABEL_MAX = 60;
+const cap = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
 
 /**
  * حقول لعبة المتجر من حقول المورّد الإلزامية، بمفاتيحه نفسها (أي حقل يذكره): خياراته ← اختيار، البريد وكلمة
@@ -201,11 +208,17 @@ const isZoneKey = (k: string) => /server|zone/i.test(k);
  */
 export function inputSchemaOf(fields: TopupField[]): GameInput[] {
   const out: GameInput[] = requiredFields(fields).map((f) => {
-    const [labelAr, labelEn] = LABELS[f.key] ?? [f.label ?? f.key, f.label ?? f.key];
+    const own = cap(f.label ?? f.key, LABEL_MAX);
+    const [labelAr, labelEn] = LABELS[f.key] ?? [own, own];
+    const secret = isPasswordField(f) || isEmailField(f) || LOGIN.test(f.key);
     if (f.options?.length) {
+      // قائمة خيارات لحقل حساس تبقى حساسة (تُشفّر ولا تُعرض)
       return {
-        key: f.key, labelAr, labelEn, type: 'select', required: true, sensitive: false,
-        options: f.options.map((o) => ({ value: o.value, labelAr: o.label ?? o.value, labelEn: o.label ?? o.value })),
+        key: f.key, labelAr, labelEn, type: 'select', required: true, sensitive: secret,
+        options: f.options.map((o) => {
+          const label = cap(o.label ?? o.value, OPTION_LABEL_MAX);
+          return { value: o.value, labelAr: label, labelEn: label };
+        }),
       };
     }
     if (isPasswordField(f)) {
@@ -222,7 +235,7 @@ export function inputSchemaOf(fields: TopupField[]): GameInput[] {
   return out;
 }
 
-type SchemaLike = Array<{ key?: unknown; required?: unknown; options?: unknown }>;
+type SchemaLike = Array<{ key?: unknown; required?: unknown; options?: unknown; sensitive?: unknown }>;
 
 /**
  * توقيع حقول اللعبة: مفاتيح الحقول الإلزامية بأعيانها مع خياراتها (لا دمج أدوار: مراجعة المال). لعبة تُستعمل
@@ -235,7 +248,8 @@ export function schemaSignature(schema: unknown): string {
     const opts = Array.isArray(f.options)
       ? (f.options as Array<{ value?: unknown }>).map((o) => String(o?.value ?? '')).sort().join('|')
       : '';
-    return [`${f.key}${opts ? `[${opts}]` : ''}`];
+    // الحساسية جزء من التوقيع: لعبة موجودة بالحقل نفسه غير حساس لا تُستعمل لعرض يطلب بيانات دخول
+    return [`${f.key}${f.sensitive === true ? '!' : ''}${opts ? `[${opts}]` : ''}`];
   });
   return parts.sort().join(',');
 }

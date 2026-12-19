@@ -18,7 +18,11 @@ export const SENSITIVE_TTL_DAYS = 7;
 /** قيمة ممحوة؟ */
 export const isPurged = (value: string) => value === PURGED_VALUE;
 
-/** القيم التي لا تُكتب أبدًا خارج طلب المورّد: ما طوله 3 فأكثر (الأقصر يطابق نصوصًا عادية بلا معنى). */
+/**
+ * القيم التي تُمحى من ردود المورّد: ما طوله 3 أحرف فأكثر. حدّ معروف ومقصود: قيمة من حرفين أو حرف (كلمة سر
+ * قصيرة جدًا) لا تُمحى من النصوص، لأن محوها كان سيشوّه كل رد تقريبًا (كل «ok» و«id»)؛ مثل هذه القيمة تبقى مع ذلك
+ * مشفّرة في قاعدة البيانات ولا تُعاد في أي رد، وتُمحى نهائيًا مع البند.
+ */
 export function secretsOf(inputs: Array<{ value: string; isSensitive: boolean }>, decrypt: (v: string) => string): string[] {
   return inputs.filter((i) => i.isSensitive && !isPurged(i.value)).map((i) => decrypt(i.value)).filter((v) => v.length >= 3);
 }

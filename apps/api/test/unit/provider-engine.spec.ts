@@ -546,6 +546,49 @@ describe('ProviderEngine', () => {
       prisma.productProvider.findFirst.mockResolvedValue({ providerId: 'prov-1', providerSku: 'SKU_A', providerCost: '8' });
     });
 
+    describe('login secrets never reach provider_calls, lastError or notices on any path', () => {
+      const SECRET = 'S3cret!pw';
+      const withLogin = (ref: string) => ({
+        ...pending(ref),
+        inputs: [{ fieldKey: 'password', value: `enc(${SECRET})`, isSensitive: true }, { fieldKey: 'email', value: 'enc(me@example.com)', isSensitive: true }],
+      });
+      const leaky = { status: 'FAILED' as const, errorCode: 'supplier_failed', errorMessage: `wrong password ${SECRET} for me@example.com`, retryable: false, raw: { error: SECRET } };
+      const stored = () => JSON.stringify([prisma.providerCall.create.mock.calls, prisma.orderItem.updateMany.mock.calls, prisma.orderItem.update.mock.calls]);
+
+      beforeEach(() => {
+        crypto.decrypt = (v: string) => v.replace(/^enc\((.*)\)$/, '$1');
+      });
+
+      it('poll (checkStatus) scrubs the supplier text and purges on delivery', async () => {
+        const sensitive = { purgeItem: jest.fn().mockResolvedValue(2) };
+        engine = new ProviderEngine(prisma, registry, crypto, metrics, tracing, undefined, undefined, undefined, sensitive as any);
+        prisma.orderItem.findUniqueOrThrow.mockResolvedValue(withLogin('ord-1'));
+        primary.checkStatus.mockResolvedValue(leaky);
+        await engine.pollItem('item-1');
+        expect(stored()).not.toContain(SECRET);
+        expect(stored()).not.toContain('me@example.com');
+        primary.checkStatus.mockResolvedValue(delivered('ord-1'));
+        await engine.pollItem('item-1');
+        expect(sensitive.purgeItem).toHaveBeenCalledWith('item-1');
+      });
+
+      it('replay by key (lookupByKey) scrubs the supplier text', async () => {
+        primary.lookupByKey = jest.fn().mockResolvedValue(leaky);
+        prisma.orderItem.findUniqueOrThrow.mockResolvedValue(withLogin('unconfirmed:K1'));
+        await engine.pollItem('item-1');
+        expect(prisma.providerCall.create).toHaveBeenCalled();
+        expect(stored()).not.toContain(SECRET);
+      });
+
+      it('replay by re-sending (submit) scrubs the supplier text', async () => {
+        primary.fulfil.mockResolvedValue(leaky);
+        prisma.orderItem.findUniqueOrThrow.mockResolvedValue(withLogin('unconfirmed:K1'));
+        await engine.pollItem('item-1');
+        expect(primary.fulfil.mock.calls[0][0].inputs.password).toBe(SECRET);
+        expect(stored()).not.toContain(SECRET);
+      });
+    });
+
     it('re-sends an unconfirmed order to the same supplier with the same key, never another', async () => {
       prisma.orderItem.findUniqueOrThrow.mockResolvedValue(pending('unconfirmed:K1'));
       primary.fulfil.mockResolvedValue(delivered('ext-9'));

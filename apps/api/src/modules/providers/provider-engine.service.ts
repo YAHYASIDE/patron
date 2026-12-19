@@ -15,7 +15,7 @@ import { TrialModeService } from '../catalog/trial-mode.service';
 import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
 import { SensitiveInputsService } from './sensitive-inputs.service';
-import { isPurged, scrubSecrets } from './sensitive-inputs';
+import { isPurged, scrubSecrets, secretsOf } from './sensitive-inputs';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 
 /** طلب دُفع فعلًا وما زال ينتظر التسليم: وحده يجيز الشراء من المورّد. */
@@ -247,10 +247,12 @@ export class ProviderEngine {
       return this.replay(item, providerId, supplier, String(ref).slice(UNCONFIRMED_REF_PREFIX.length));
     }
 
-    const outcome = await supplier.adapter.checkStatus(String(ref), supplier.creds);
+    // رد المتابعة يُمحى منه ما يطابق بيانات دخول الزبون قبل أي حفظ أو تنبيه، كرد الشراء
+    const outcome = scrubSecrets(await supplier.adapter.checkStatus(String(ref), supplier.creds), this.secretsFor(item));
 
     if (outcome.status === 'DELIVERED') {
       await this.deliver(item.id, providerId, outcome);
+      await this.sensitive?.purgeItem(item.id);
       return { status: 'DELIVERED', providerId };
     }
     if (outcome.status === 'FAILED') {
@@ -275,6 +277,8 @@ export class ProviderEngine {
     let outcome = byKey
       ? await this.lookup(supplier, idempotencyKey)
       : await this.submit(item, link, supplier, this.decryptInputs(item.inputs), idempotencyKey, false);
+    // البحث بالمفتاح يعيد نص المورّد أيضًا: يُمحى منه ما يطابق بيانات الدخول قبل السجل والحسم والتنبيه
+    outcome = scrubSecrets(outcome, this.secretsFor(item));
     // فشل قابل لإعادة المحاولة (خطأ نقل، 5xx، نفاد مؤقت، سعر تغيّر…) لا يثبت أن الطلب الأول لم يُنفَّذ:
     // يبقى «غير مؤكد» حتى يحسمه المورّد أو الموظف، ولا يُعامل رفضًا
     if (outcome.status === 'FAILED' && (outcome.retryable || outcome.errorCode === 'transport_error' || /^http_\d+$/.test(outcome.errorCode))) {
@@ -401,8 +405,7 @@ export class ProviderEngine {
       outcome = unconfirmed(idempotencyKey, `adapter_exception: ${(err as Error).message}`);
     }
     // ما يعيده المورّد (رسالة خطأ، رد) لا يحمل بيانات دخول الزبون إلى provider_calls أو السجل أو التنبيهات
-    const secrets = item.inputs.filter((i) => i.isSensitive).map((i) => inputs[i.fieldKey] ?? '').filter((v) => v.length >= 3);
-    outcome = scrubSecrets(outcome, secrets);
+    outcome = scrubSecrets(outcome, this.secretsFor(item));
 
     stopTimer();
     this.metrics.providerCalls.inc({ provider: code, operation: 'fulfil', result: outcome.status.toLowerCase() });
@@ -545,6 +548,20 @@ export class ProviderEngine {
       where: { id: orderItemId },
       // ظهور المنتج: ما فتحه وضع التجربة يُفحص رصيد مورّده قبل الشراء
       include: { inputs: true, order: { select: CAP_ORDER_SELECT }, product: { select: { isActive: true, metadata: true } } },
+    });
+  }
+
+  /**
+   * القيم الحساسة لهذا البند (مفكوكة، في الذاكرة فقط) لمحوها من كل نص يعيده المورّد في كل مسار: الشراء والمتابعة
+   * والبحث بالمفتاح وإعادة الإرسال. قيمة تعذّر فكّها لا تُحسب (لا تُرسل أصلًا).
+   */
+  private secretsFor(item: { inputs: Array<{ value: string; isSensitive: boolean }> }): string[] {
+    return secretsOf(item.inputs, (v) => {
+      try {
+        return this.crypto.decrypt(v);
+      } catch {
+        return '';
+      }
     });
   }
 
