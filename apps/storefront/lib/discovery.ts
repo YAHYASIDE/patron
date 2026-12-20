@@ -78,3 +78,15 @@ export function phoneShortcuts(search: string) {
   out.push({ title: '', href: '/airtime' + (one || all || !tunisianNetworks(search).length ? '?q=' + encodeURIComponent(search.slice(0,60)) : '') });
   return out;
 }
+
+/** أسماء الدول المتداخلة مثل Mali وSomalia لا تطابق بعضها في الدليل المحلي. */
+export function airtimeCountryKey(input: string) {
+  const name = simpleName(input);
+  if (/^(?:مالي|مالى|mali|ml)$/.test(name)) return 'ml';
+  if (/^(?:تونس|tunisia|tunisie|tunis|tn|\+216)$/.test(name)) return 'tn';
+  if (/^(?:موريتانيا|موريتانيه|مورتانيا|mauritania|mauritanie|mr)$/.test(name)) return 'mr';
+  if (/^(?:السنغال|سنغال|senegal|sn)$/.test(name)) return 'sn';
+  if (/^(?:الجزائر|جزائر|algeria|algerie|dz)$/.test(name)) return 'dz';
+  if (/^(?:الصومال|صومال|somalia|somalie|so)$/.test(name)) return 'so';
+  return '';
+}

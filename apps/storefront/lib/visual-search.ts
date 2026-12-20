@@ -27,12 +27,15 @@ export function imageDimensions(v: DataView, type: string): [number, number] | n
 
 export async function drawPhoto(file: File, canvas: HTMLCanvasElement, signal: AbortSignal) {
   if (file.size === 0 || file.size > 8 * 1024 * 1024) throw new Error('size');
-  const dims = imageDimensions(new DataView(await file.slice(0, 524288).arrayBuffer()), file.type);
+  let dims = imageDimensions(new DataView(await file.slice(0, 524288).arrayBuffer()), file.type);
+  if (!dims && file.type === 'image/jpeg' && file.size > 524288 && !signal.aborted) {
+    dims = imageDimensions(new DataView(await file.arrayBuffer()), file.type);
+  }
   if (!dims || !dims[0] || !dims[1] || Math.max(...dims) > 8192 || dims[0] * dims[1] > 24_000_000) throw new Error('size');
-  signal.throwIfAborted();
+  if (signal.aborted) throw new Error('abort');
   const bitmap = await createImageBitmap(file);
   try {
-    signal.throwIfAborted();
+    if (signal.aborted) throw new Error('abort');
     const scale = Math.min(2, 1440 / Math.max(bitmap.width, bitmap.height));
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
@@ -47,7 +50,7 @@ export async function drawPhoto(file: File, canvas: HTMLCanvasElement, signal: A
 }
 
 const brands: [string, RegExp][] = [
-  ['Ooredoo', /o+r(?:e|i|ee)?do+|00red00|اوريدو|اريدو|اوريدوو/],
+  ['Ooredoo', /o{1,2}r(?:ee?|i)do{1,2}|00red00|اوريدو|اريدو|اوريدوو/],
   ['Tunisie Telecom', /tunis(?:ie|ia)telecom|اتصالاتتونس|تونسيتيليكوم|تونيزيتيليكوم/],
   ['Orange Tunisie', /orangetunis|اورانجتونس/],
   ['Orange', /orange|اورانج|اورنج/],
@@ -83,8 +86,13 @@ const brands: [string, RegExp][] = [
 ];
 
 export function photoSearchTerm(text: string): string {
-  const compact = text.slice(0, 3000).normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  const brand = brands.find(([, pattern]) => pattern.test(compact));
+  const words = text.slice(0, 3000).normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f\u064b-\u065f]/g, '');
+  const compact = words.replace(/[^\p{L}\p{N}]/gu, '');
+  const brand = brands.find(([label, pattern]) => {
+    if (label === 'GTA' && !/grandtheftauto|جراندثفت/.test(compact)) return /\bg\s*t\s*a(?:v|5|iv|vi|6)?\b/.test(words);
+    if (label === 'Ooredoo' && !/اوريدو|اريدو|00red00/.test(compact)) return /\bo\s*o?\s*r\s*(?:e\s*e?|i)\s*d\s*o(?:\s*o)?\b/.test(words);
+    return pattern.test(compact);
+  });
   if (brand) return brand[0];
   // إخفاء إشارات الأسرار حتى عندما يكون المفتاح في السطر الذي يلي عنوانه.
   // الأسماء المعروفة أعلاه تعيد اسمًا ثابتًا فقط، ولا تعيد نص الصورة الخام.
@@ -192,7 +200,7 @@ export async function readPhoto(canvas: HTMLCanvasElement, signal: AbortSignal) 
   if (cover) return cover;
   const base = location.origin + '/ocr-v7';
   const api = await loadOCR(base);
-  signal.throwIfAborted();
+  if (signal.aborted) throw new Error('abort');
   let worker: Reader | undefined;
   const release = () => { void worker?.terminate(); worker = undefined; };
   signal.addEventListener('abort', release, { once: true });
@@ -203,9 +211,9 @@ export async function readPhoto(canvas: HTMLCanvasElement, signal: AbortSignal) 
         langPath: base, cachePath: 'patron-ocr-v7', errorHandler: reject,
       }).then(resolve, reject);
     });
-    signal.throwIfAborted();
+    if (signal.aborted) throw new Error('abort');
     await worker.setParameters({ tessedit_pageseg_mode: '11' });
-    signal.throwIfAborted();
+    if (signal.aborted) throw new Error('abort');
     const result = await worker.recognize(canvas);
     return photoSearchTerm(result.data.text);
   } finally {

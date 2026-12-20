@@ -44,11 +44,15 @@ export function coverFor({ title, subtitle, kind, brandKey }: ArtItem) {
   const name = clean(subtitle || title);
   const words = clean([title, subtitle, key].join(' '));
   const sim = kind === 'airtime' || kind === 'intl-airtime' || kind === 'mobile-topup' || MOBILE.test(words);
+  // مصادر صور الشبكات المحفوظة محليًا بصيغة WebP
+  // https://upload.wikimedia.org/wikipedia/commons/a/a8/Ooredoo_logo.svg
+  // https://upload.wikimedia.org/wikipedia/commons/c/c8/Orange_logo.svg
+  // https://images.seeklogo.com/logo-png/67/1/tunisie-telecom-logo-png_seeklogo-676115.png
   if (sim) {
     let logo: string | null = null;
-    if (/\b(?:orido|ooredoo|oredoo|ooredo)\b|اوريدو|اريدو/.test(words)) logo = 'https://upload.wikimedia.org/wikipedia/commons/a/a8/Ooredoo_logo.svg';
-    else if (/\borange\b|اورانج|اورنج/.test(words)) logo = 'https://upload.wikimedia.org/wikipedia/commons/c/c8/Orange_logo.svg';
-    else if (/\btunisi(?:e|a) telecom\b|اتصالات تونس/.test(words)) logo = 'https://images.seeklogo.com/logo-png/67/1/tunisie-telecom-logo-png_seeklogo-676115.png';
+    if (/\b(?:orido|ooredoo|oredoo|ooredo)\b|اوريدو|اريدو/.test(words)) logo = '/images/ooredoo.webp';
+    else if (/\borange\b|اورانج|اورنج/.test(words)) logo = '/images/orange.webp';
+    else if (/\btunisi(?:e|a) telecom\b|اتصالات تونس/.test(words)) logo = '/images/tunisie-telecom.webp';
     return { art: 1, logo };
   }
   if (/starlink|star net|ستارلينك|ستار لينك|ستار نت/.test(words)) return { art: 7, logo: null };
