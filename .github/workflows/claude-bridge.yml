@@ -1,0 +1,58 @@
+# جسر المهام: يكتب المالك (أو ChatGPT بحسابه) مهمةً في Issue أو تعليقًا فيه @claude،
+# فينفّذها Claude Code ويردّ بالتقرير في التعليق نفسه.
+#
+# الضوابط:
+# - يعمل فقط لحساب المالك YAHYASIDE (أي حساب آخر يُتجاهل حتى لو كانت له صلاحية كتابة).
+# - لا جدولة ولا مراجعات دورية: يعمل عند الطلب فقط.
+# - وضع القراءة فقط: لا تعديل ملفات ولا إيداع ولا دفع ولا دمج ولا نشر.
+#   تفعيل التعديل لاحقًا قرار المالك (حذف سطر --disallowedTools ومنح contents: write).
+# - السر الوحيد المتاح للمهمة هو CLAUDE_CODE_OAUTH_TOKEN (اشتراك Max)؛ لا أسرار إنتاج.
+name: Claude bridge
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: claude-bridge-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  claude:
+    if: >-
+      github.actor == 'YAHYASIDE' &&
+      (
+        (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude') && github.event.comment.user.login == 'YAHYASIDE') ||
+        (github.event_name == 'issues' && github.event.issue.user.login == 'YAHYASIDE' &&
+          (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      id-token: write
+      actions: read
+    steps:
+      - name: Checkout (فرع النشر الحالي، للقراءة)
+        uses: actions/checkout@v6
+        with:
+          ref: claude/patron-monorepo-setup-1o2gl7
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Run Claude Code
+        # v1.0.290 مثبّت بالإيداع
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          base_branch: claude/patron-monorepo-setup-1o2gl7
+          use_sticky_comment: true
+          claude_args: |
+            --max-turns 40
+            --allowedTools "Read,Grep,Glob,Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(ls:*),Bash(wc:*)"
+            --disallowedTools "Edit,Write,MultiEdit,NotebookEdit,WebFetch,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files,Bash(git push:*),Bash(git commit:*),Bash(gh:*),Bash(curl:*),Bash(npm:*),Bash(npx:*)"
+            --append-system-prompt "وضع القراءة فقط: لا تعدّل ملفات ولا تودِع ولا تدفع ولا تدمج ولا تنشر. لا تطبع أسرارًا ولا محتوى ملفات .env. اكتب الرد بالعربية وباختصار: ما فُحص، النتيجة، ما يحتاج قرار المالك."
