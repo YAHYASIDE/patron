@@ -358,6 +358,14 @@ describe('SupplyFeasibilityService (قبل قبول الطلب)', () => {
     expect(live.quoteMany).not.toHaveBeenCalled();
   });
 
+  it('يفحص حد نصف الرصيد قبل الدفع في وضع التجربة', async () => {
+    registry.candidatesFor.mockResolvedValue([{ providerId: 'prov-gd', providerSku: '101',
+      providerCost: '8.69', provider: { code: 'gamesdrop', balance: 12.1, balanceCurrency: 'USD', balanceAt: new Date() } }]);
+    const error = await service.assertFeasible([line({ trialBalance: true })], ctx()).catch(e => e);
+    expect(error.getResponse()).toMatchObject({ error: 'PRODUCT_UNAVAILABLE', reason: 'supplier_balance' });
+    expect(live.quoteMany).not.toHaveBeenCalled();
+  });
+
   it('فحص الرصيد يسبق مهلة الأسعار: سطر غير مموّل يُرفض ولو علق سؤال سعر سطر آخر', async () => {
     const now = new Date();
     registry.candidatesFor.mockImplementation((id: string) => Promise.resolve(id === 'poor'
