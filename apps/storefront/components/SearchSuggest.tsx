@@ -1,5 +1,9 @@
 'use client';
 
+import CatalogArt from './CatalogArt';
+import { VisualSearch } from './VisualSearch';
+import { catalogQuery, phoneShortcuts, productTarget, phoneIntent } from '@/lib/discovery';
+
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { catalog } from '@/lib/api';
@@ -18,39 +22,41 @@ const MAX = 6;
 /** A search that matches no brand for this long (typing has stopped) is reported to the owner. */
 const MISS_AFTER_MS = 1500;
 /** من كل قسم كبير (مفاتيح الألعاب، بطاقات الدول الأخرى) تُقترح هذه النتائج من الخادم. */
-const BULK_MAX = 3;
+const BULK_MAX = 8;
 /** البحث في الخادم بعد توقّف الكتابة. */
 const BULK_DEBOUNCE_MS = 350;
 
-type Item = { kind: 'brand'; brand: Brand } | { kind: 'bulk'; product: Product; section: BulkSection };
-type BulkHits = { query: string; items: Array<{ product: Product; section: BulkSection }> };
+type Item = { kind: 'network'; title: string; href: string } | { kind: 'brand'; brand: Brand } | { kind: 'bulk'; product: Product; section: BulkSection };
+export type BulkHits = { query: string; currency: string; failed: boolean; items: Array<{ product: Product; section: BulkSection }> };
 
 /**
  * المنتجات الكبيرة (آلاف المفاتيح والبطاقات) ليست في الكتالوج المحمَّل في الذاكرة: يُبحث عنها في
  * الخادم وتُقترح تحت العلامات، حتى لا يقول البحث «لا يوجد» لما هو موجود في /keys أو /cards.
  */
-function useBulkHits(query: string): BulkHits {
+export function useBulkHits(value: string): BulkHits {
+  const query = value.trim().replace(/\s+/g, ' ').slice(0, 100);
   const currency = useCurrency();
-  const [hits, setHits] = useState<BulkHits>({ query: '', items: [] });
+  const [hits, setHits] = useState<BulkHits>({ query: '', currency, failed: false, items: [] });
   useEffect(() => {
     if (query.length < 2) return;
     let alive = true;
     const timer = setTimeout(() => {
+      let failed = false;
       void Promise.all(
-        BULK_SECTIONS.map((section) =>
+        BULK_SECTIONS.filter(section => !phoneIntent(query) || section.id === 'airtime').map((section) =>
           catalog
-            .products({ category: section.category, search: query, currency, page: 1, limit: BULK_MAX })
+            .products({ category: section.category, search: catalogQuery(query), currency, page: 1, limit: BULK_MAX })
             .then((r) => r.data.map((product) => ({ product, section })))
-            .catch(() => []),
+            .catch(() => { failed = true; return []; }),
         ),
-      ).then((groups) => alive && setHits({ query, items: groups.flat() }));
+      ).then((groups) => alive && setHits({ query, currency, failed, items: groups.flat() }));
     }, BULK_DEBOUNCE_MS);
     return () => {
       alive = false;
       clearTimeout(timer);
     };
   }, [query, currency]);
-  return hits;
+  return hits.query === query && currency === hits.currency ? hits : { query: '', currency, failed: false, items: [] };
 }
 
 /**
@@ -64,6 +70,7 @@ function useBulkHits(query: string): BulkHits {
  */
 export default function SearchSuggest({
   brands,
+  results,
   value,
   onChange,
   onSubmit,
@@ -74,6 +81,7 @@ export default function SearchSuggest({
   missNote = false,
 }: {
   brands: Brand[];
+  results?: BulkHits;
   value: string;
   onChange: (v: string) => void;
   onSubmit?: (v: string) => void;
@@ -96,29 +104,31 @@ export default function SearchSuggest({
     () => (typing ? filterBrands(brands, null, value).slice(0, MAX) : popular.slice(0, MAX)),
     [brands, value, typing, popular],
   );
-  const bulk = useBulkHits(typing ? typed : '');
+  const fallback = useBulkHits(!results && typing ? typed : '');
+  const bulk = results ?? fallback;
   // نتائج الخادم لما كُتب الآن فقط (لا تبقى نتائج بحث سابق)
   const bulkFresh = typing && bulk.query === typed;
   const list: Item[] = useMemo(
     () => [
+      ...phoneShortcuts(typed).map((s): Item => ({ kind: 'network', ...s })),
       ...brandList.map((brand): Item => ({ kind: 'brand', brand })),
-      ...(bulkFresh ? bulk.items : []).map(({ product, section }): Item => ({ kind: 'bulk', product, section })),
+      ...(bulkFresh ? bulk.items : []).filter(({ section }, i, rows) => rows.slice(0, i).filter(r => r.section.id === section.id).length < 3).map(({ product, section }): Item => ({ kind: 'bulk', product, section })),
     ],
-    [brandList, bulkFresh, bulk.items],
+    [brandList, bulkFresh, bulk.items, typed],
   );
   const shown = open && list.length > 0;
 
   // nothing in the whole catalog for what the visitor typed: tell the owner (once the catalog and the server search are in)
-  const miss = brands.length > 0 && typed.length >= 2 && typing && list.length === 0 && bulk.query === typed;
+  const miss = brands.length > 0 && typed.length >= 2 && typing && list.length === 0 && !bulk.failed && bulk.query === typed;
   useEffect(() => {
-    if (!miss) return;
+    if (!miss || /@|[0-9٠-٩]{6,}|(?:[A-Z0-9]{3,}-){2,}/.test(typed)) return;
     const timer = setTimeout(() => report('search_miss', typed), MISS_AFTER_MS);
     return () => clearTimeout(timer);
   }, [miss, typed]);
 
   function go(item: Item) {
     setOpen(false);
-    router.push(item.kind === 'brand' ? `/brands/${item.brand.key}` : `/products/${encodeURIComponent(item.product.sku)}`);
+    router.push(item.kind === 'network' ? item.href : item.kind === 'brand' ? '/brands/' + encodeURIComponent(item.brand.key) : productTarget(item.product));
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -133,7 +143,7 @@ export default function SearchSuggest({
     } else if (e.key === 'Escape') {
       setOpen(false);
       setActive(-1);
-    } else if (e.key === 'Enter' && shown && active >= 0) {
+    } else if (e.key === 'Enter' && shown && active >= 0 && list[active]) {
       e.preventDefault();
       go(list[active]);
     }
@@ -148,7 +158,7 @@ export default function SearchSuggest({
         onSubmit?.(value.trim());
         input.current?.blur();
       }}
-      className={`relative ${className}`}
+      className={`patron-search relative ${className}`}
     >
       <SearchIcon size={18} className="flex-none text-muted" />
       <input
@@ -168,9 +178,10 @@ export default function SearchSuggest({
         aria-expanded={shown}
         aria-controls={`${id}-list`}
         aria-autocomplete="list"
-        aria-activedescendant={shown && active >= 0 ? `${id}-${active}` : undefined}
+        aria-activedescendant={shown && active >= 0 && list[active] ? `${id}-${active}` : undefined}
         enterKeyHint="search"
         autoComplete="off"
+        maxLength={100}
         className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
       />
       {value && (
@@ -189,6 +200,12 @@ export default function SearchSuggest({
           <CloseIcon size={18} />
         </button>
       )}
+      <VisualSearch onSearch={term => {
+        setOpen(false);
+        setActive(-1);
+        onChange(term);
+        onSubmit?.(term);
+      }} />
       {button}
       {shown && (
         <ul
@@ -207,13 +224,24 @@ export default function SearchSuggest({
             const row = `flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl px-2 py-1.5 ${
               i === active ? 'bg-[rgb(var(--surface-2))]' : ''
             }`;
+            if (item.kind === 'network') {
+              const title = item.title || t('رصيد الهاتف للدول');
+              return (
+                <li key={item.href} id={`${id}-${i}`} role="option" aria-selected={i === active}
+                    onMouseDown={e => e.preventDefault()} onClick={() => go(item)} onMouseEnter={() => setActive(i)} className={row}>
+                  <span className="block size-10 shrink-0 overflow-hidden rounded-xl"><CatalogArt title={title} kind="airtime" /></span>
+                  <bdi className="min-w-0 flex-1 text-sm font-bold">{title}</bdi>
+                  <span aria-hidden className="text-teal">↗</span>
+                </li>
+              );
+            }
             if (item.kind === 'bulk') {
               const p = item.product;
               const out = p.inStock === false;
               return [
                 firstBulk && (
                   <li key="bulk-head" role="presentation" className="px-2 pb-1 pt-2 text-xs font-bold text-muted">
-                    {t('من مفاتيح الألعاب وبطاقات الدول الأخرى')}
+                    {t('المنتجات')}
                   </li>
                 ),
                 <li
@@ -227,12 +255,8 @@ export default function SearchSuggest({
                   className={row}
                 >
                   <span className="h-10 w-10 flex-none overflow-hidden rounded-xl bg-[rgb(var(--surface-2))]">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={p.imageUrl || item.section.fallbackImage}
-                      alt=""
-                      className={`h-full w-full ${p.imageUrl && item.section.imageFit === 'contain' ? 'object-contain p-1' : 'object-cover'} ${out ? 'opacity-45 grayscale' : ''}`}
-                    />
+                    <CatalogArt title={p.nameAr || p.nameEn} subtitle={p.nameEn} src={p.imageUrl}
+                      kind={item.section.id} fit={item.section.imageFit} className={out ? 'opacity-45 grayscale' : ''} />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-bold">
@@ -265,10 +289,7 @@ export default function SearchSuggest({
                 className={row}
               >
                 <span className="h-10 w-10 flex-none overflow-hidden rounded-xl bg-[rgb(var(--surface-2))]">
-                  {b.image && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={b.image} alt="" className={`h-full w-full object-cover ${allOut ? 'opacity-45 grayscale' : ''}`} />
-                  )}
+                  <CatalogArt title={b.title} src={b.image} brandKey={b.key} kind={b.categorySlug} className={allOut ? 'opacity-45 grayscale' : ''} />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-bold">{b.title}</span>

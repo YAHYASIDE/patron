@@ -6,6 +6,8 @@ import { BASE, catalog } from '@/lib/api';
 import type { Brand } from '@/lib/brands';
 import { useLang, useT } from '@/lib/i18n';
 import { fallbackBanners, type Banner } from '@/lib/home-promos';
+import CatalogArt from './CatalogArt';
+import { catalogSource } from '@/lib/catalog-art';
 import Countdown from './Countdown';
 
 const TONE: Record<Banner['tone'], string> = {
@@ -19,7 +21,7 @@ const TONE: Record<Banner['tone'], string> = {
 function href(b: Banner): string | null {
   if (b.linkType === 'offers') return '/products?offers=1';
   if (b.linkType === 'product' && b.linkValue) return '/products/' + encodeURIComponent(b.linkValue);
-  if (b.linkType === 'url' && b.linkValue && (/^https?:\/\//.test(b.linkValue) || /^\/(?!\/)/.test(b.linkValue))) return b.linkValue;
+  if (b.linkType === 'url' && b.linkValue) return catalogSource(b.linkValue);
   return null;
 }
 
@@ -30,13 +32,15 @@ function Card({ b, onEnd }: { b: Banner; onEnd: (id: string) => void }) {
   const ended = useCallback(() => onEnd(b.id), [b.id, onEnd]);
   const localized = (ar: string, fr: string, en: string) => lang === 'ar' ? ar : lang === 'fr' ? fr : en;
   const to = href(b);
+  const [badImage, setBadImage] = useState<string | null>(null);
+  const cover = b.imageUrl && badImage !== b.imageUrl ? catalogSource(b.imageUrl) : null;
   const title = lang !== 'ar' && b.titleEn ? b.titleEn : b.titleAr;
   const body = (
-    <div className={'group relative isolate flex h-[216px] flex-col justify-center overflow-hidden rounded-2xl p-5 shadow-card sm:h-[260px] sm:p-8 ' + (b.imageUrl ? 'bg-ink-900 text-white' : TONE[b.tone] ?? TONE.teal)}>
-      {b.imageUrl ? (
+    <div className={'group relative isolate flex h-[216px] flex-col justify-center overflow-hidden rounded-2xl p-5 shadow-card sm:h-[260px] sm:p-8 ' + (cover ? 'bg-ink-900 text-white' : TONE[b.tone] ?? TONE.teal)}>
+      {cover ? (
         <>
           {/* eslint-disable-next-line @next/next/no-img-element -- owner-supplied image */}
-          <img src={imageSrc(b.imageUrl)} alt="" className="absolute inset-0 -z-10 h-full w-full object-cover" />
+          <img src={imageSrc(cover)} onError={() => setBadImage(cover)} referrerPolicy="no-referrer" alt="" className="absolute inset-0 -z-10 h-full w-full object-cover" />
           <span aria-hidden className="absolute inset-0 -z-10 bg-black/50" />
         </>
       ) : (
@@ -44,15 +48,12 @@ function Card({ b, onEnd }: { b: Banner; onEnd: (id: string) => void }) {
           <div className="absolute h-[85%] w-[90%] rounded-full bg-white/15 blur-3xl" />
           <div className="absolute h-[60%] w-[62%] rounded-2xl border border-white/25 bg-white/10 shadow-2xl [transform:rotateX(16deg)_rotateY(-24deg)_rotateZ(14deg)_translate(12px,8px)]" />
           <div className="relative h-[64%] w-[66%] max-w-[240px] overflow-hidden rounded-2xl border border-white/40 bg-gradient-to-br from-white/30 to-white/5 shadow-2xl [transform:rotateX(9deg)_rotateY(-16deg)_rotateZ(-9deg)] motion-safe:transition-transform motion-safe:duration-500 motion-safe:group-hover:[transform:rotateX(0deg)_rotateY(0deg)_rotateZ(-3deg)_scale(1.04)]">
-            {b.artwork && (
-              /* eslint-disable-next-line @next/next/no-img-element -- existing public product artwork */
-              <img src={imageSrc(b.artwork)} alt="" className="h-full w-full object-contain p-2" decoding="async" />
-            )}
+            <CatalogArt title={title} src={b.artwork} fit="contain" />
             <span className="absolute inset-x-3 top-3 h-px bg-white/60" />
           </div>
         </div>
       )}
-      <div className={'relative min-w-0 ' + (b.imageUrl ? 'max-w-[85%]' : 'w-[61%]')}>
+      <div className={'relative min-w-0 ' + (cover ? 'max-w-[85%]' : 'w-[61%]')}>
         {b.endsAt && <Countdown endsAt={b.endsAt} onEnd={ended} className="mb-2" />}
         {b.kind && <div className="mb-2 text-sm font-bold text-white/90">{b.kind === 'offer' ? localized('خصم', 'Remise', 'Discount') + ' ' + b.discount + '%' : localized('وصل حديثًا', 'Nouveauté', 'New arrival')}</div>}
         <div className="line-clamp-3 break-words text-xl font-extrabold leading-tight sm:text-3xl">{title}</div>

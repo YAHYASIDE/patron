@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import CatalogArt from './CatalogArt';
 import type { Brand } from '@/lib/brands';
 import { useIsNew } from '@/lib/fresh';
 import { money } from '@/lib/format';
@@ -34,21 +35,8 @@ export default function BrandTile({ brand, size = 'md' }: { brand: Brand; size?:
         <div
           className={`relative aspect-square overflow-hidden ${s.radius} bg-[rgb(var(--surface-2))] shadow-card transition duration-200 group-hover:-translate-y-0.5 group-hover:shadow-float group-active:scale-[0.97]`}
         >
-          {brand.image ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={brand.image}
-              alt={brand.title}
-              loading="lazy"
-              className={`h-full w-full object-cover ${allOut ? 'opacity-45 grayscale' : ''}`}
-            />
-          ) : (
-            <div
-              className={`grid h-full w-full place-items-center text-3xl font-extrabold text-teal/40 ${allOut ? 'opacity-45' : ''}`}
-            >
-              {brand.title.slice(0, 1)}
-            </div>
-          )}
+          <CatalogArt title={brand.title} src={brand.image} kind={brand.categorySlug} brandKey={brand.key}
+            subtitle={from?.game?.nameEn || from?.nameEn} className={allOut ? 'opacity-45 grayscale' : ''} />
           {brand.maxDiscount > 0 && (
             // dir=ltr keeps the minus in front ("-5%") inside right-to-left text
             <span

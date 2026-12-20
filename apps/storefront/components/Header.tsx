@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { ShopGuide } from './ShopGuide';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCart } from '@/lib/hooks';
 import { isAuthed } from '@/lib/api';
@@ -151,10 +152,10 @@ export default function Header() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-[rgb(var(--line))] bg-[rgb(var(--surface))]/90 backdrop-blur">
-      <div className="mx-auto flex h-16 max-w-page items-center gap-2 px-4 min-[360px]:gap-3">
+      <div className="patron-header mx-auto flex h-16 max-w-page items-center gap-2 px-4 min-[360px]:gap-3">
         <Link href="/" className="flex flex-none items-center gap-2 min-[360px]:gap-2.5">
           <BrandMark id="hdr" className="h-8 w-8 min-[360px]:h-9 min-[360px]:w-9" />
-          <span dir="ltr" className="text-lg font-extrabold">
+          <span dir="ltr" className="text-lg font-extrabold max-[465px]:sr-only">
             patron
             <span className="text-gold">.</span>
           </span>
@@ -179,6 +180,7 @@ export default function Header() {
         </nav>
 
         <div className="ms-auto flex min-w-0 items-center gap-0.5 min-[360px]:gap-1">
+          <ShopGuide />
           <CurrencySwitch />
           {/* phones: the theme toggle and the account pages live in the menu, so the bar fits 320px */}
           <div className="hidden sm:block">
