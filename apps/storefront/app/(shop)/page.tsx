@@ -14,6 +14,7 @@ import { useRecent } from '@/lib/recent';
 import BrandTile, { BrandTileSkeleton } from '@/components/BrandTile';
 import BrandRow, { brandsByKeys, useBestSellers } from '@/components/BrandRow';
 import SearchSuggest from '@/components/SearchSuggest';
+import CatalogArt from '@/components/CatalogArt';
 import StoreStats from '@/components/StoreStats';
 import { HistoryIcon, TrendIcon } from '@/components/discovery-icons';
 import Banners from '@/components/Banners';
@@ -74,7 +75,8 @@ function PurchasedAgain() {
         <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-3">
           {rows.map((p) => (
             <Link key={p.productId} href={`/products/${encodeURIComponent(p.productId)}`} className="surface-2 hairline flex min-h-16 items-center justify-between gap-2 rounded-xl border p-3 text-sm font-bold hover:border-teal">
-              <span className="min-w-0 break-words">{lang === 'ar' ? p.productNameAr || p.productNameEn : p.productNameEn || p.productNameAr}</span>
+              <span className="block size-11 shrink-0 overflow-hidden rounded-xl"><CatalogArt title={p.productNameAr || p.productNameEn || ''} subtitle={p.productNameEn} /></span>
+              <span className="min-w-0 flex-1 break-words">{lang === 'ar' ? p.productNameAr || p.productNameEn : p.productNameEn || p.productNameAr}</span>
               <span aria-hidden className="text-teal">↗</span>
             </Link>
           ))}
@@ -89,6 +91,16 @@ const PER_SECTION = 8;
 
 export default function HomePage() {
   const router = useRouter();
+  const lang = useLang();
+  const label = (ar: string, fr: string, en: string) => lang === 'ar' ? ar : lang === 'fr' ? fr : en;
+  const links = [
+    ['/airtime', label('رصيد الهاتف', 'Recharge', 'Airtime'), 1],
+    ['/products?s=games', label('شحن الألعاب', 'Jeux', 'Games'), 0],
+    ['/cards', label('بطاقات الهدايا', 'Cadeaux', 'Gift cards'), 2],
+    ['/products?s=entertainment', label('الاشتراكات', 'Abonnements', 'Subscriptions'), 4],
+    ['/payment-cards', label('بطاقات الدفع', 'Paiement', 'Payment cards'), 3],
+    ['/keys', label('مفاتيح الألعاب', 'Clés de jeux', 'Game keys'), 5],
+  ] as const;
   const t = useT();
   const currency = useCurrency();
   const { products, error, loading, reload } = useCatalog(currency);
@@ -104,40 +116,44 @@ export default function HomePage() {
 
   return (
     <div className="pb-16">
-      {/* hero: what this is, and the fastest way in (search) */}
-      <section className="border-b border-[rgb(var(--line))] bg-[rgb(var(--surface))]">
-        <div className="mx-auto max-w-page px-4 py-6 md:py-10">
-          <h1 className="text-balance text-2xl font-extrabold leading-[1.3] md:text-4xl">
-            {t('اشتراكاتك وشحن ألعابك')} <span className="text-teal">{t('في مكان واحد')}</span>
-          </h1>
-          <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted md:text-[15px]">
-            {t('ادفع بالتحويل (بنكيلي، مصرفي، سداد) واستلم طلبك في صفحة طلباتك.')}
-          </p>
-          <SearchSuggest
-            brands={brands}
-            value={q}
-            onChange={setQ}
-            onSubmit={(v) => router.push(v ? `/products?q=${encodeURIComponent(v)}` : '/products')}
-            placeholder={t('عن ماذا تبحث؟')}
-            popular={top}
-            missNote
-            className="surface-2 mt-5 flex min-h-[52px] max-w-xl items-center gap-2 rounded-2xl border border-transparent p-1.5 ps-4 transition focus-within:border-teal/60"
-            button={
-              <button type="submit" className="btn-brand flex-none rounded-xl px-4 py-2.5 text-sm font-bold min-[360px]:px-5">
-                {t('بحث')}
-              </button>
-            }
-          />
-          <StoreStats />
-        </div>
-      </section>
+      <div className="mx-auto max-w-page px-4 pt-4 md:pt-6">
+        <section className="patron-hero">
+          <div className="patron-hero-visual" aria-hidden />
+          <h1>{t('اشتراكاتك وشحن ألعابك')} <span>{t('في مكان واحد')}</span></h1>
+          <div className="patron-hero-tools">
+            <SearchSuggest
+              brands={brands}
+              value={q}
+              onChange={setQ}
+              onSubmit={v => router.push(v ? '/products?q=' + encodeURIComponent(v) : '/products')}
+              placeholder={label('ابحث عن لعبة، بطاقة أو شبكة', 'Jeu, carte ou opérateur', 'Game, card or operator')}
+              popular={top}
+              missNote
+              className="flex min-h-14 items-center gap-1 rounded-2xl p-1.5 ps-3 shadow-float sm:gap-2 sm:ps-4"
+              button={<button type="submit" className="btn-brand min-h-11 shrink-0 rounded-xl px-3 text-sm font-bold sm:px-6">{t('بحث')}</button>}
+            />
+            <StoreStats />
+          </div>
+        </section>
+        <nav className="patron-paths" aria-label={t('الأقسام')}>
+          {links.map(([href, title, index]) => (
+            <Link key={href} href={href} className="group">
+              {index === 5 ? (
+                <span aria-hidden className="patron-key-tile" />
+              ) : (
+                <span aria-hidden className="patron-path-art" style={{ backgroundPosition: ((index % 4) * 100 / 3) + '% ' + (index > 3 ? '100%' : '0%') }} />
+              )}
+              <span>{title}</span>
+            </Link>
+          ))}
+        </nav>
+      </div>
 
       <Banners brands={brands} />
       <PurchasedAgain />
-      <PaymentCardsEntry />
-
       {/* بطاقات الدول الأخرى في الواجهة (طلب المالك): الأشهر أولًا، وزر الأقسام */}
       <CardsFront />
+      <PaymentCardsEntry />
 
       {error && (
         <div className="mx-auto mt-6 max-w-page px-4">

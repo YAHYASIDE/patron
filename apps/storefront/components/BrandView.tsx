@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import CatalogArt from './CatalogArt';
 import { useRouter } from 'next/navigation';
 import { arabicName } from '@/lib/api';
 import { cart } from '@/lib/cart';
@@ -100,8 +101,6 @@ export default function BrandView({
   const [fieldErr, setFieldErr] = useState<{ key: string; msg: string } | null>(null);
   const fieldRefs = useRef<Record<string, HTMLInputElement | HTMLSelectElement | null>>({});
   const isNew = useIsNew(brand);
-  // صورة العلامة إن لم تُحمَّل (ملف غير موجود، انقطاع) يحلّ محلها الحرف الأول
-  const [imageBroken, setImageBroken] = useState(false);
   const reviews = useReviews(useMemo(() => brand.products.map((p) => p.id), [brand.products]));
   // account details used before for this game, and whether to keep these ones
   const saved = useSavedInputs(product.gameId);
@@ -266,19 +265,8 @@ export default function BrandView({
         {/* brand card */}
         <aside className="surface flex gap-4 rounded-2xl p-4 shadow-card lg:sticky lg:top-20 lg:flex-col lg:p-5">
           <div className="aspect-square w-24 flex-none overflow-hidden rounded-xl bg-[rgb(var(--surface-2))] lg:w-full">
-            {brand.image && !imageBroken ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={brand.image}
-                alt={brand.title}
-                onError={() => setImageBroken(true)}
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <div className="grid h-full place-items-center text-3xl font-extrabold text-teal/40">
-                {brand.title.slice(0, 1)}
-              </div>
-            )}
+            <CatalogArt title={brand.title} src={brand.image} kind={brand.categorySlug} brandKey={brand.key}
+              subtitle={product.game?.nameEn || product.nameEn} fit={bulk?.imageFit} />
           </div>
           <div className="min-w-0 flex-1">
             <h1 className="break-words text-xl font-extrabold leading-snug lg:text-2xl">

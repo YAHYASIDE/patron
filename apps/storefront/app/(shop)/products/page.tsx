@@ -1,5 +1,9 @@
 'use client';
 
+import CatalogArt from '@/components/CatalogArt';
+import { catalogQuery, phoneShortcuts, productTarget } from '@/lib/discovery';
+import { money } from '@/lib/format';
+
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -9,7 +13,7 @@ import { useLang, useT, type Lang } from '@/lib/i18n';
 import { SECTIONS, topBrands } from '@/lib/sections';
 import { noteCatalog } from '@/lib/fresh';
 import BrandGrid, { SectionTabs, filterBrands } from '@/components/BrandGrid';
-import SearchSuggest from '@/components/SearchSuggest';
+import SearchSuggest, { useBulkHits } from '@/components/SearchSuggest';
 import SuggestButton from '@/components/SuggestProduct';
 import BrandTile from '@/components/BrandTile';
 import { SearchIcon } from '@/components/icons';
@@ -58,7 +62,10 @@ function ProductsInner() {
   // قسم غير معروف في الرابط (?s=…) يُعامل كأن لا قسم: كل المنتجات
   const requested = params.get('s');
   const sectionId = SECTIONS.some((x) => x.id === requested) ? requested : null;
-  const [search, setSearch] = useState(params.get('q') ?? '');
+  const routeQuery = (params.get('q') ?? '').slice(0, 100);
+  const [search, setSearch] = useState(routeQuery);
+  // التنقّل من المساعد أو من نتائج أخرى قد يغيّر العنوان مع بقاء الصفحة نفسها مركّبة.
+  useEffect(() => { setSearch(routeQuery); }, [routeQuery]);
   const currency = useCurrency();
   const [sort, setSort] = useState<SortId>('best');
   const [offers, setOffers] = useState(params.get('offers') === '1');
@@ -66,6 +73,22 @@ function ProductsInner() {
   const { products, error, loading, reload } = useCatalog(currency);
   const brands = useMemo(() => (products ? groupBrands(products) : []), [products]);
   const shown = arrange(filterBrands(brands, sectionId, search), sort, offers, lang);
+  const remote = useBulkHits(search);
+  const query = search.trim().replace(/\s+/g, ' ').slice(0, 100);
+  const pending = query.length > 1 && remote.query !== query;
+  const shortcuts = !offers && (!sectionId || sectionId === 'mobile') ? phoneShortcuts(query) : [];
+  const relevant = new Set(bulkFor(sectionId));
+  const hits = remote.items.filter(({ product, section }) => relevant.has(section.id) && (!offers || (product.discountPercent ?? 0) > 0));
+  const seen = new Set<string>();
+  const rows = hits.filter(({product}) => {
+    const href = productTarget(product);
+    if (seen.has(href)) return false;
+    seen.add(href);
+    return true;
+  });
+  if (sort === 'cheap' || sort === 'dear') rows.sort((a,b) => (Number(a.product.sellPrice)-Number(b.product.sellPrice)) * (sort === 'cheap' ? 1 : -1));
+  if (sort === 'name') rows.sort((a,b) => a.product.nameAr.localeCompare(b.product.nameAr,lang));
+  const empty = !loading && !error && !pending && !remote.failed && !shortcuts.length && !shown.length && !rows.length;
   const hasOffers = brands.some((b) => b.maxDiscount > 0);
   const active = SECTIONS.find((x) => x.id === sectionId);
 
@@ -75,14 +98,15 @@ function ProductsInner() {
   useEffect(() => {
     const timer = setTimeout(() => {
       const url = new URL(window.location.href);
+      if ((url.searchParams.get('q') ?? '').slice(0, 100) !== routeQuery) return;
       const q = search.trim();
       if ((url.searchParams.get('q') ?? '') === q) return;
       if (q) url.searchParams.set('q', q);
       else url.searchParams.delete('q');
-      window.history.replaceState(window.history.state, '', url);
+      window.history.replaceState(null, '', url);
     }, 350);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, routeQuery]);
 
   return (
     <div className="mx-auto max-w-page px-4 py-8">
@@ -91,6 +115,7 @@ function ProductsInner() {
       {/* the grid filters as you type; the suggestions jump straight to a brand */}
       <SearchSuggest
         brands={brands}
+        results={remote}
         value={search}
         onChange={setSearch}
         placeholder={t('ابحث: ببجي، آيتونز، نتفلكس، ماتل…')}
@@ -157,10 +182,39 @@ function ProductsInner() {
         </div>
       )}
 
+      {!!shortcuts.length && <div className="mt-5 grid grid-cols-2 gap-2 md:grid-cols-4">
+        {shortcuts.map(s => <Link key={s.href} href={s.href} className="surface flex min-w-0 items-center gap-2 rounded-2xl p-2 text-sm font-bold hover:border-teal">
+          <span className="block size-12 shrink-0 overflow-hidden rounded-xl"><CatalogArt kind="airtime" title={s.title || t('رصيد الهاتف للدول')} /></span>
+          <bdi>{s.title || t('رصيد الهاتف للدول')}</bdi>
+        </Link>)}
+      </div>}
+      {pending && <p role="status" className="mt-4 text-sm text-muted">{t('جارٍ التحميل…')}</p>}
+      {remote.failed && <div role="status" className="mt-4 text-sm text-muted">
+        {t('تعذّر تحميل البطاقات. حاول مرة أخرى.')}
+        <BulkLinks ids={bulkFor(sectionId)} className="mt-2" />
+      </div>}
+      {!!rows.length && <section className="mt-6">
+        <div className="mb-3 flex flex-wrap gap-2">
+          {BULK_SECTIONS.filter(s => rows.some(row => row.section.id === s.id)).map(s =>
+            <Link key={s.id} className="chip" href={s.path + '?q=' + encodeURIComponent(catalogQuery(query))}>{t(s.searchIn)} ↗</Link>)}
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
+          {rows.map(({product:p,section}) => (
+            <Link key={p.id} href={productTarget(p)} className="surface group min-w-0 rounded-2xl p-2 shadow-card">
+              <span className="relative block aspect-[4/3] overflow-hidden rounded-xl">
+                <CatalogArt title={p.nameAr || p.nameEn} src={p.imageUrl} subtitle={p.nameEn} kind={section.id} fit={section.imageFit} />
+              </span>
+              <bdi className="mt-2 line-clamp-2 break-words text-sm font-bold">{p.nameAr || p.nameEn}</bdi>
+              <span className="mt-1 block text-xs font-bold text-teal">{p.inStock === false ? t('غير متوفّر') : money(p.sellPrice,p.currency)}</span>
+            </Link>
+          ))}
+        </div>
+      </section>}
+
       {/* how many brands match, so a narrowed list is never mistaken for the whole shop */}
       <p className="mt-4 min-h-5 text-xs font-semibold text-muted" aria-live="polite">
-        {!loading && !error && shown.length > 0 && (search.trim() || sectionId || offers)
-          ? t('النتائج: {n}', { n: shown.length })
+        {!loading && !error && (shown.length + rows.length) > 0 && (search.trim() || sectionId || offers)
+          ? t('النتائج: {n}', { n: shown.length + rows.length })
           : null}
       </p>
 
@@ -171,7 +225,7 @@ function ProductsInner() {
         <BrandGrid brands={shown} loading={loading} />
       </div>
 
-      {!loading && !error && shown.length === 0 && (
+      {empty && (
         <div className="surface mt-2 rounded-2xl p-6 text-center shadow-card sm:p-10">
           <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-teal/10 text-teal">
             <SearchIcon size={26} />
@@ -230,7 +284,7 @@ function ProductsInner() {
       )}
 
       {/* a dead end still leads somewhere: the brands people buy most */}
-      {!loading && !error && shown.length === 0 && brands.length > 0 && (
+      {empty && brands.length > 0 && (
         <section className="mt-8">
           <h2 className="text-lg font-extrabold">{t('الأكثر طلبًا')}</h2>
           <div className="mt-4 grid grid-cols-4 gap-x-2.5 gap-y-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8">

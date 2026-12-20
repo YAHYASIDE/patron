@@ -2,9 +2,9 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import CatalogArt from './CatalogArt';
 import { useSearchParams } from 'next/navigation';
 import { catalog, type Area, type BrandAreas, type CardBrand } from '@/lib/api';
-import { cardArtwork, gameArtwork } from '@/lib/brand-artwork';
 import { bulkSection, countText, type BulkSection } from '@/lib/bulk';
 import { cardUseOf, cardsHref, inCardUse, loadCardBrands, type CardUse } from '@/lib/card-uses';
 import { useCurrency } from '@/lib/currency';
@@ -89,21 +89,11 @@ function ItemCard({ p, section }: { p: Product; section: BulkSection }) {
   const name = p.nameAr || p.nameEn;
   // صورة المورّد تُعرض كاملة في قسم البطاقات؛ الصورة البديلة تملأ البطاقة
   const brandKey = (p.metadata as { cardBrand?: { key?: string } } | null | undefined)?.cardBrand?.key ?? '';
-  const artwork = cardArtwork(brandKey, p.imageUrl) ?? gameArtwork(p.game?.nameEn) ?? gameArtwork(p.nameEn);
-  const fit = artwork && section.imageFit === 'contain' ? 'object-contain p-2' : 'object-cover';
   return (
     <Link href={`/products/${encodeURIComponent(p.sku)}`} className="group flex min-w-0 flex-col gap-2">
       <div className="relative aspect-[4/3] overflow-hidden rounded-xl bg-[rgb(var(--surface-2))] shadow-card transition duration-200 group-hover:-translate-y-0.5 group-hover:shadow-float group-active:scale-[0.97]">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={artwork || section.fallbackImage}
-          decoding="async"
-          referrerPolicy="no-referrer"
-          onError={(e) => { if (e.currentTarget.getAttribute('src') !== section.fallbackImage) e.currentTarget.src = section.fallbackImage; }}
-          alt=""
-          loading="lazy"
-          className={`h-full w-full ${fit} ${out ? 'opacity-45 grayscale' : ''}`}
-        />
+        <CatalogArt title={name} subtitle={p.game?.nameEn || p.nameEn} src={p.imageUrl} kind={section.id}
+          brandKey={brandKey} fit={section.imageFit} className={out ? 'opacity-45 grayscale' : ''} />
         {discount > 0 && (
           // dir=ltr keeps the minus in front ("-5%") inside right-to-left text
           <span

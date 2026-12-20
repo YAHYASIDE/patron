@@ -1,5 +1,7 @@
 'use client';
 
+import { catalogQuery, searchText } from '@/lib/discovery';
+
 import type { Brand } from '@/lib/brands';
 import { useT } from '@/lib/i18n';
 import { SECTIONS, sectionOf } from '@/lib/sections';
@@ -27,11 +29,11 @@ export const norm = (s: string) =>
  * "ببجي 60", "60 pubg" and "شدة ببجى" all find PUBG 60 UC.
  */
 export function filterBrands(brands: Brand[], sectionId: string | null, search: string): Brand[] {
-  const words = norm(search).split(' ').filter(Boolean);
+  const words = searchText(catalogQuery(search.slice(0, 100))).split(' ').filter(Boolean);
   return brands.filter((b) => {
     if (sectionId && sectionOf(b).id !== sectionId) return false;
     if (!words.length) return true;
-    const text = norm([b.title, ...b.products.flatMap((p) => [p.nameAr, p.nameEn, p.sku])].join(' '));
+    const text = searchText([b.title, b.categoryName, b.categorySlug === 'mobile-topup' ? 'رصيد هاتف الهاتف شحن موبايل airtime' : '', ...b.products.flatMap(p => [p.nameAr, p.nameEn, p.sourceNameAr, p.sku])].join(' '));
     return words.every((w) => text.includes(w));
   });
 }

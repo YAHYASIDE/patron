@@ -1,5 +1,7 @@
 'use client';
 
+import CatalogArt from '@/components/CatalogArt';
+
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { catalog, isAuthed } from '@/lib/api';
@@ -130,12 +132,7 @@ export default function CartPage() {
                   className="grid h-20 w-20 flex-none place-items-center overflow-hidden rounded-xl text-xl font-extrabold text-teal/40"
                   style={{ backgroundColor: '#2dd4bf14' }}
                 >
-                  {it.imageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={it.imageUrl} alt={lineName(it, lang)} className="h-full w-full object-cover" />
-                  ) : (
-                    lineName(it, lang).slice(0, 1)
-                  )}
+                  <CatalogArt title={lineName(it, lang)} src={it.imageUrl} />
                 </div>
                 <div className="flex min-w-0 flex-1 flex-col">
                   <div className="flex items-start justify-between gap-2">

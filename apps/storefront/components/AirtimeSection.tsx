@@ -11,6 +11,9 @@ import { money } from '@/lib/format';
 import { play } from '@/lib/sounds';
 import { tNow, useLang, useT } from '@/lib/i18n';
 import type { GameInput, Product } from '@/lib/types';
+import { airtimeCountryKey, simpleName, TN_NETWORKS, tunisianNetworks } from '@/lib/discovery';
+import { VisualSearch } from '@/components/VisualSearch';
+import CatalogArt from '@/components/CatalogArt';
 import { CartIcon, CloseIcon, SearchIcon } from './icons';
 
 /**
@@ -40,21 +43,102 @@ function phoneField(p: Product | undefined): GameInput | null {
   return p?.game?.inputSchema?.find((f) => f.key === 'phone') ?? null;
 }
 
-/** كل دول القسم (صفحات من مئة)، تُحفظ طوال بقاء الصفحة مفتوحة. */
-let countriesCache: CardBrand[] | null = null;
-async function loadCountries(): Promise<CardBrand[]> {
-  if (countriesCache) return countriesCache;
+/** بحث الشبكات يمرّ بالخادم، والنتائج العامة محفوظة لكل لغة. */
+const countriesCache = new Map<string, CardBrand[]>();
+async function loadCountries(lang: string, search = ''): Promise<CardBrand[]> {
+  const cached = countriesCache.get(lang);
+  if (!search && cached) return cached;
   const out: CardBrand[] = [];
   for (let page = 1; page <= 5; page++) {
-    const r = await catalog.cardBrands({ category: CATEGORY, page, limit: PAGE });
-    out.push(...r.data);
+    const r = await catalog.cardBrands({ category: CATEGORY, page, limit: PAGE, search: search || undefined });
+    out.push(...r.data.filter((c) => COUNTRY_RE.test(c.key)));
     if (page >= r.meta.pages) break;
   }
-  countriesCache = out;
+  if (!search) countriesCache.set(lang, out);
   return out;
 }
 
+const copy = {
+  ar: { search: 'ابحث بالدولة أو الشبكة، مثل تونس أو Ooredoo', none: 'لا توجد دولة أو شبكة مطابقة.', back: 'نتائج البحث', tn: 'شبكات تونس', unavailable: 'لا توجد فئات متاحة حاليًا' },
+  fr: { search: 'Pays ou opérateur, ex. Tunisie ou Ooredoo', none: 'Aucun pays ou opérateur trouvé.', back: 'Résultats de recherche', tn: 'Réseaux en Tunisie', unavailable: 'Aucun montant disponible actuellement' },
+  en: { search: 'Country or operator, e.g. Tunisia or Ooredoo', none: 'No matching country or network.', back: 'Search results', tn: 'Networks in Tunisia', unavailable: 'No amounts available right now' },
+};
+
 const areasCache = new Map<string, BrandAreas>();
+
+function OperatorCard({ country, area, suffix }: { country: string; area: BrandAreas['areas'][number]; suffix: string }) {
+  const t = useT();
+  if (!OP_RE.test(area.code)) return null;
+  return (
+    <Link
+      href={'/airtime?c=' + country + '&op=' + area.code + suffix}
+      className="surface flex min-h-[72px] items-center gap-3 rounded-2xl px-3 py-2.5 shadow-card transition hover:shadow-float motion-safe:hover:-translate-y-0.5"
+    >
+      <span className="block size-12 shrink-0 overflow-hidden rounded-xl">
+        <CatalogArt title={area.nameAr} kind="airtime" subtitle={area.nameEn} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-bold"><bdi>{area.nameAr}</bdi></span>
+        <span className="block text-xs text-muted">{t('العروض: {n}', { n: area.count })}</span>
+      </span>
+    </Link>
+  );
+}
+
+/** تظهر الفئة المفقودة كبطاقة تعريف بلا سعر أو زر، وتؤخذ روابط المتاح من الشبكات العامة فقط. */
+function TunisiaTiles({ areas, search, suffix }: { areas: BrandAreas['areas']; search: string; suffix: string }) {
+  const lang = useLang();
+  return (
+    <>
+      {tunisianNetworks(search).map(({ ar, en, pattern }) => {
+        const available = areas.filter((a) => OP_RE.test(a.code) && a.count > 0 && pattern.test(simpleName(a.nameEn + ' ' + a.nameAr)));
+        if (available.length) return available.map((area) =>
+          <OperatorCard key={area.code} country="tn" area={area} suffix={suffix} />);
+        const title = lang === 'ar' ? ar : en;
+        return (
+          <div key={en} className="surface flex min-h-[72px] items-center gap-3 rounded-2xl px-3 py-2.5 shadow-card">
+            <span className="block size-12 shrink-0 overflow-hidden rounded-xl">
+              <CatalogArt title={title} kind="airtime" subtitle={en} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-bold"><bdi>{title}</bdi></span>
+              <span className="block text-xs text-muted">{copy[lang].unavailable}</span>
+            </span>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function TunisiaDirectory({ listed, search, suffix }: { listed: boolean; search: string; suffix: string }) {
+  const lang = useLang();
+  const t = useT();
+  const cacheKey = lang + ':tn';
+  const [data, setData] = useState<BrandAreas | null>(() => areasCache.get(cacheKey) ?? null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!listed || areasCache.has(cacheKey)) return;
+    let alive = true;
+    catalog.brandAreas(CATEGORY, 'tn').then((r) => {
+      areasCache.set(cacheKey, r);
+      if (alive) setData(r);
+    }).catch(() => alive && setFailed(true));
+    return () => { alive = false; };
+  }, [cacheKey, listed]);
+  return (
+    <section className="mt-5">
+      <h2 className="flex items-center gap-2 text-base font-bold">
+        <span aria-hidden>{flagOf('tn')}</span>{copy[lang].tn}
+      </h2>
+      <div className="mt-2 grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-2 md:grid-cols-3">
+        {failed ? <p className="text-sm text-bad">{t(bulkSection('airtime').loadError)}</p> : listed && !data
+          ? <div className="skel h-[72px] rounded-2xl" />
+          : <TunisiaTiles areas={listed ? data?.areas ?? [] : []} search={search} suffix={suffix} />}
+      </div>
+    </section>
+  );
+}
 
 function Back({ href, label }: { href: string; label: string }) {
   return (
@@ -68,30 +152,55 @@ function Countries({ initial }: { initial: string }) {
   const t = useT();
   const lang = useLang();
   const section = bulkSection('airtime');
-  const [all, setAll] = useState<CardBrand[] | null>(countriesCache);
+  const [all, setAll] = useState<CardBrand[] | null>(() => countriesCache.get(lang) ?? null);
   const [failed, setFailed] = useState(false);
-  // «ابحث في رصيد الهاتف للدول» من صفحة المنتجات يصل بـ ?q=
   const [search, setSearch] = useState(initial);
   const [tick, setTick] = useState(0);
+  const [remote, setRemote] = useState<{ query: string; list: CardBrand[]; error: boolean } | null>(null);
+  const q = search.trim();
+  const query = q.length > 1 && !/[0-9٠-٩۰-۹]{6,}/.test(q) ? q : '';
+  const suffix = query ? '&q=' + encodeURIComponent(query) : '';
+
+  useEffect(() => { setSearch(initial); }, [initial]);
 
   useEffect(() => {
     let alive = true;
     setFailed(false);
-    loadCountries()
+    loadCountries(lang)
       .then((r) => alive && setAll(r))
       .catch(() => alive && setFailed(true));
-    return () => {
-      alive = false;
-    };
-  }, [tick]);
+    return () => { alive = false; };
+  }, [lang, tick]);
 
-  // ترتيب أبجدي بلغة الزبون، والبحث بالاسم المعروض أو الرمز أو الاسم الإنجليزي
+  useEffect(() => {
+    if (!query) { setRemote(null); return; }
+    let alive = true;
+    const timer = setTimeout(() => {
+      loadCountries(lang, query)
+        .then((list) => alive && setRemote({ query, list, error: false }))
+        .catch(() => alive && setRemote({ query, list: [], error: true }));
+    }, 320);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [query, lang, tick]);
+
+  // بحث محلي فوري بالأسماء والرمز، ثم نضيف البلدان التي تطابق اسم المشغّل في الكتالوج.
+  const result = query && remote?.query === query ? remote : null;
+  const waiting = !!query && !result;
   const shown = useMemo(() => {
-    const list = (all ?? []).slice().sort((a, b) => a.nameAr.localeCompare(b.nameAr, lang));
-    const q = search.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((c) => c.nameAr.toLowerCase().includes(q) || c.nameEn.toLowerCase().includes(q) || c.key === q);
-  }, [all, search, lang]);
+    const needle = simpleName(q);
+    const exactKey = airtimeCountryKey(q);
+    const map = new Map<string, CardBrand>();
+    for (const c of all ?? []) {
+      if (exactKey ? c.key === exactKey : !needle || c.key === needle || simpleName(c.nameAr).includes(needle) || simpleName(c.nameEn).includes(needle)) {
+        map.set(c.key, c);
+      }
+    }
+    for (const c of result?.list ?? []) if (!exactKey || c.key === exactKey) map.set(c.key, c);
+    return Array.from(map.values()).sort((a, b) => a.nameAr.localeCompare(b.nameAr, lang));
+  }, [all, q, lang, result]);
+  const directory = !!all && !failed && tunisianNetworks(q).length > 0;
+  const listed = !!all?.some((c) => c.key === 'tn');
+  const error = failed || result?.error;
 
   return (
     <>
@@ -103,7 +212,8 @@ function Countries({ initial }: { initial: string }) {
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder={t(section.placeholder)}
+          maxLength={60}
+          placeholder={copy[lang].search}
           aria-label={t(section.searchIn)}
           autoComplete="off"
           className="min-w-0 flex-1 bg-transparent py-2 text-[15px] outline-none placeholder:text-muted [&::-webkit-search-cancel-button]:hidden"
@@ -118,13 +228,17 @@ function Countries({ initial }: { initial: string }) {
             <CloseIcon size={18} />
           </button>
         )}
+        <VisualSearch onSearch={(value) => setSearch(value.slice(0, 60))} />
       </div>
 
+      {directory && (
+        <TunisiaDirectory key={lang} listed={listed} search={q} suffix={suffix} />
+      )}
       <p className="mt-4 min-h-5 text-xs font-semibold text-muted" aria-live="polite">
-        {all && all.length > 0 ? t(section.groupsCount, { n: shown.length }) : null}
+        {waiting ? t('جارٍ التحميل…') : all && shown.length > 0 ? t(section.groupsCount, { n: shown.length }) : null}
       </p>
 
-      {failed && (
+      {error && (
         <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-bad/30 bg-bad/10 px-4 py-3 text-sm text-bad">
           {t(section.loadError)}
           <button onClick={() => setTick((n) => n + 1)} className="flex-none font-bold underline">
@@ -139,7 +253,7 @@ function Countries({ initial }: { initial: string }) {
           : shown.map((c) => (
               <Link
                 key={c.key}
-                href={`/airtime?c=${c.key}`}
+                href={`/airtime?c=${c.key}${suffix}`}
                 className="surface flex min-h-[64px] items-center gap-3 rounded-2xl px-3 py-2.5 shadow-card transition hover:shadow-float"
               >
                 <span aria-hidden className="text-[28px] leading-none">
@@ -155,9 +269,9 @@ function Countries({ initial }: { initial: string }) {
             ))}
       </div>
 
-      {all && !failed && shown.length === 0 && (
+      {all && !error && !waiting && !directory && shown.length === 0 && (
         <div className="surface mt-2 rounded-2xl p-6 text-center shadow-card sm:p-10">
-          <p className="font-extrabold">{search.trim() ? t('لا توجد دولة بهذا الاسم.') : t(section.noneAtAll)}</p>
+          <p className="font-extrabold">{search.trim() ? copy[lang].none : t(section.noneAtAll)}</p>
           <p className="mt-1 text-sm text-muted">{t(section.emptyHint)}</p>
         </div>
       )}
@@ -165,40 +279,42 @@ function Countries({ initial }: { initial: string }) {
   );
 }
 
-function Operators({ country }: { country: string }) {
+function Operators({ country, suffix }: { country: string; suffix: string }) {
+  const lang = useLang();
+  const cacheKey = lang + ':' + country;
   const t = useT();
   const router = useRouter();
   const section = bulkSection('airtime');
-  const [data, setData] = useState<BrandAreas | null>(() => areasCache.get(country) ?? null);
+  const [data, setData] = useState<BrandAreas | null>(() => areasCache.get(cacheKey) ?? null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (areasCache.has(country)) return;
+    if (areasCache.has(cacheKey)) return;
     let alive = true;
     catalog
       .brandAreas(CATEGORY, country)
       .then((r) => {
-        areasCache.set(country, r);
+        areasCache.set(cacheKey, r);
         if (alive) setData(r);
       })
       .catch(() => alive && setFailed(true));
     return () => {
       alive = false;
     };
-  }, [country]);
+  }, [country, cacheKey]);
 
   // شبكة واحدة: مباشرة إلى القيم
-  const only = data?.areas.length === 1 ? data.areas[0].code : null;
+  const only = country !== 'tn' && data?.areas.length === 1 ? data.areas[0].code : null;
   useEffect(() => {
-    if (only) router.replace(`/airtime?c=${country}&op=${only}`, { scroll: false });
-  }, [only, country, router]);
+    if (only && OP_RE.test(only)) router.replace(`/airtime?c=${country}&op=${only}${suffix}`, { scroll: false });
+  }, [only, country, router, suffix]);
 
   return (
     <>
-      <Back href="/airtime" label={t('كل الدول')} />
+      <Back href={suffix ? '/airtime?' + suffix.slice(1) : '/airtime'} label={suffix ? copy[lang].back : t('كل الدول')} />
       <h1 className="flex items-center gap-2 text-2xl font-extrabold">
         <span aria-hidden>{flagOf(country)}</span>
-        {data?.nameAr ? <bdi>{data.nameAr}</bdi> : t(section.title)}
+        {data?.nameAr ? <bdi>{data.nameAr}</bdi> : country === 'tn' ? copy[lang].tn : t(section.title)}
       </h1>
       <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">{t(section.groupIntro)}</p>
       <p className="mt-4 text-sm font-bold">{t('اختر الشبكة')}</p>
@@ -206,30 +322,24 @@ function Operators({ country }: { country: string }) {
       <div className="mt-3 grid grid-cols-1 gap-2.5 min-[420px]:grid-cols-2 md:grid-cols-3">
         {!data && !failed
           ? Array.from({ length: 4 }).map((_, i) => <div key={i} className="skel h-16 rounded-2xl" />)
-          : data?.areas.map((a) => (
-              <Link
-                key={a.code}
-                href={`/airtime?c=${country}&op=${a.code}`}
-                className="surface flex min-h-[64px] items-center gap-3 rounded-2xl px-3 py-2.5 shadow-card transition hover:shadow-float"
-              >
-                <span aria-hidden className="grid h-10 w-10 flex-none place-items-center rounded-xl bg-teal/10 text-lg">
-                  📶
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-bold">
-                    <bdi>{a.nameAr}</bdi>
-                  </span>
-                  <span className="block text-xs text-muted">{t('العروض: {n}', { n: a.count })}</span>
-                </span>
-              </Link>
+          : data && country === 'tn'
+            ? <>
+                <TunisiaTiles areas={data.areas} search="" suffix={suffix} />
+                {data.areas.filter((a) => !TN_NETWORKS.some(({ pattern }) => pattern.test(simpleName(a.nameEn + ' ' + a.nameAr)))).map((a) =>
+                  <OperatorCard key={a.code} area={a} country={country} suffix={suffix} />)}
+              </>
+            : data?.areas.map((a) => (
+              <OperatorCard key={a.code} area={a} country={country} suffix={suffix} />
             ))}
       </div>
-      {data && data.areas.length === 0 && <p className="mt-4 text-sm text-muted">{t(section.noneAtAll)}</p>}
+      {country !== 'tn' && data && data.areas.length === 0 && <p className="mt-4 text-sm text-muted">{t(section.noneAtAll)}</p>}
     </>
   );
 }
 
-function Amounts({ country, op }: { country: string; op: string }) {
+function Amounts({ country, op, suffix }: { country: string; op: string; suffix: string }) {
+  const lang = useLang();
+  const cacheKey = lang + ':' + country;
   const t = useT();
   const router = useRouter();
   const currency = useCurrency();
@@ -240,7 +350,7 @@ function Amounts({ country, op }: { country: string; op: string }) {
   const [phone, setPhone] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [added, setAdded] = useState(false);
-  const [areas, setAreas] = useState<BrandAreas | null>(() => areasCache.get(country) ?? null);
+  const [areas, setAreas] = useState<BrandAreas | null>(() => areasCache.get(cacheKey) ?? null);
 
   useEffect(() => {
     let alive = true;
@@ -260,19 +370,19 @@ function Amounts({ country, op }: { country: string; op: string }) {
   }, [country, op, currency]);
 
   useEffect(() => {
-    if (areasCache.has(country)) return;
+    if (areasCache.has(cacheKey)) return;
     let alive = true;
     catalog
       .brandAreas(CATEGORY, country)
       .then((r) => {
-        areasCache.set(country, r);
+        areasCache.set(cacheKey, r);
         if (alive) setAreas(r);
       })
       .catch(() => undefined);
     return () => {
       alive = false;
     };
-  }, [country]);
+  }, [country, cacheKey]);
 
   const selected = items?.find((p) => p.id === chosen);
   const field = phoneField(selected ?? items?.[0]);
@@ -334,7 +444,7 @@ function Amounts({ country, op }: { country: string; op: string }) {
 
   return (
     <>
-      <Back href={manyOps ? `/airtime?c=${country}` : '/airtime'} label={manyOps ? t('كل الشبكات') : t('كل الدول')} />
+      <Back href={manyOps ? `/airtime?c=${country}${suffix}` : suffix ? '/airtime?' + suffix.slice(1) : '/airtime'} label={manyOps ? t('كل الشبكات') : suffix ? copy[lang].back : t('كل الدول')} />
       <h1 className="flex items-center gap-2 text-2xl font-extrabold">
         <span aria-hidden>{flagOf(country)}</span>
         {opName ? <bdi>{opName}</bdi> : areas?.nameAr ? <bdi>{areas.nameAr}</bdi> : t(section.title)}
@@ -452,17 +562,19 @@ function Amounts({ country, op }: { country: string; op: string }) {
 function AirtimeInner() {
   const params = useSearchParams();
   const rawC = params.get('c');
+  const q = (params.get('q') ?? '').slice(0, 60);
+  const suffix = q ? '&q=' + encodeURIComponent(q) : '';
   const rawOp = params.get('op');
   const country = rawC && COUNTRY_RE.test(rawC) ? rawC : null;
   const op = country && rawOp && OP_RE.test(rawOp) ? rawOp : null;
   return (
     <div className="mx-auto max-w-page px-4 py-8">
       {country && op ? (
-        <Amounts key={`${country}:${op}`} country={country} op={op} />
+        <Amounts key={`${country}:${op}`} country={country} op={op} suffix={suffix} />
       ) : country ? (
-        <Operators key={country} country={country} />
+        <Operators key={country} country={country} suffix={suffix} />
       ) : (
-        <Countries initial={(params.get('q') ?? '').slice(0, 60)} />
+        <Countries initial={q} />
       )}
     </div>
   );
