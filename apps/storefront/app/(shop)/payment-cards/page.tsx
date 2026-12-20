@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { catalog, type PrepaidPreviewCard } from '@/lib/api';
+import { foldText } from '@/lib/discovery';
 import { useT } from '@/lib/i18n';
 import { PAYMENT_NETWORKS, PaymentNetworkCard } from '@/components/PaymentCardsEntry';
 
@@ -30,7 +31,7 @@ export default function PaymentCardsPage() {
 
   const filtered = useMemo(() => (cards ?? []).filter((card) =>
     (network === 'all' || card.network === network) &&
-    `${card.name} ${card.face} ${card.currency}`.toLowerCase().includes(search.trim().toLowerCase())),
+    foldText([card.name, card.network, card.face, card.currency].join(' ')).includes(foldText(search).replace(/ماستر\s*كارد/g, 'mastercard').replace(/فيزا/g, 'visa').replace(/امريكان اكسبريس/g, 'american express'))),
     [cards, network, search]);
   const lastPage = Math.max(0, Math.ceil(filtered.length / PER_PAGE) - 1);
   const activePage = Math.min(page, lastPage);
@@ -77,10 +78,10 @@ export default function PaymentCardsPage() {
           <p className="mt-4 text-sm text-muted" aria-live="polite">{t('العروض: {n}', { n: filtered.length })}</p>
           <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
             {filtered.slice(activePage * PER_PAGE, (activePage + 1) * PER_PAGE).map((card) => (
-              <article key={JSON.stringify(card)} className="surface flex min-w-0 flex-col rounded-2xl p-3 shadow-card sm:p-4">
-                <PaymentNetworkCard network={card.network} />
-                <p dir="auto" className="mt-2 break-words text-sm font-bold">{card.name}</p>
-                <p dir="ltr" className="mt-1 text-base font-extrabold text-teal">{card.face}{card.faceMax !== null ? `–${card.faceMax}` : ''} {card.currency}</p>
+              <article key={JSON.stringify(card)} className="surface patron-offer flex min-w-0 flex-col rounded-2xl p-3 shadow-card sm:p-4">
+                <PaymentNetworkCard network={card.network} value={card.face + (card.faceMax !== null ? '–' + card.faceMax : '') + ' ' + card.currency} />
+                <p dir="auto" className="mt-3 break-words text-sm font-bold">{card.name.replace(/^Rewarble MasterCard GLB - Rewarble MasterCard .*? Gift Card - Other - Global$/i, 'Rewarble Mastercard')}</p>
+                <p dir="ltr" className="sr-only">{card.face}{card.faceMax !== null ? `–${card.faceMax}` : ''} {card.currency}</p>
                 <p className="mt-auto pt-2 text-xs text-muted">{t('قيمة القسيمة — ليست سعر البيع')}</p>
                 {card.productId ? <Link href={`/products/${encodeURIComponent(card.productId)}`} className="mt-2 rounded-lg bg-teal px-2 py-3 text-center text-sm font-bold text-white">{t('شراء القسيمة')}</Link> : <span className="mt-2 rounded-lg bg-[rgb(var(--surface-2))] px-2 py-2 text-center text-xs font-bold text-muted">{t('غير متاحة للشراء بعد')}</span>}
               </article>
