@@ -17,7 +17,8 @@ import { play } from '@/lib/sounds';
 import { etaMinutes, useIsNew } from '@/lib/fresh';
 import { useWholesalePrices } from '@/lib/wholesale';
 import BrandTile from './BrandTile';
-import Guide, { guideOf } from './Guide';
+import Guide from './Guide';
+import { purchaseGuide } from '@/lib/product-guide';
 import { BoltIcon, CheckIcon, ChevronIcon, ShieldIcon } from './icons';
 import { ClockIcon } from './discovery-icons';
 import DeferredNotice, { useDeferredBadge } from './DeferredNotice';
@@ -104,13 +105,14 @@ export default function BrandView({
   const reviews = useReviews(useMemo(() => brand.products.map((p) => p.id), [brand.products]));
   // account details used before for this game, and whether to keep these ones
   const saved = useSavedInputs(product.gameId);
+  const savedForGame = useMemo(() => saved.list.filter((row) => row.gameId === product.gameId), [saved.list, product.gameId]);
   const [remember, setRemember] = useState(true);
   // the last account details used for this game fill the form, until the customer types
   useEffect(() => {
-    const last = saved.list[0]?.values;
-    if (last && Object.values(inputs).every((v) => !v)) setInputs(last);
+    const last = savedForGame[0]?.values;
+    if (last && Object.values(inputs).every((v) => !v)) setInputs(savable(product.game?.inputSchema ?? [], last));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [saved.list]);
+  }, [savedForGame]);
 
   // المنتج المنفرد لا يظهر في «شاهدتها مؤخرًا» (ليس في الكتالوج المحمَّل)، فلا يشغل مكانًا فيها
   useEffect(() => {
@@ -135,8 +137,7 @@ export default function BrandView({
   // «⏱ يُسلَّم خلال ساعة»: لا مورّد رصيده يكفي الآن (التسليم المؤجَّل)
   const deferred = product.deferredDelivery === true;
   const deferredBadge = useDeferredBadge();
-  // the brand's guide lives on its products; the selected one, else the first that has one
-  const guide = guideOf(product.metadata) ?? brand.products.map((p) => guideOf(p.metadata)).find(Boolean) ?? null;
+  const guide = purchaseGuide(product);
   // سعر الجملة لجلسة مندوب فقط (فارغ لغيره): المندوب يدفع سعر الجملة، والمعروض يطابق ما يُحسب في عرض السعر
   const wholesale = useWholesalePrices(
     useMemo(() => brand.products.map((p) => p.id), [brand.products]),
@@ -153,9 +154,13 @@ export default function BrandView({
   const canSave = saved.authed && !!product.gameId && schema.some((f) => !f.sensitive);
 
   function select(p: Product) {
+    if (p.gameId !== product.gameId || JSON.stringify(p.game?.inputSchema ?? []) !== JSON.stringify(schema)) {
+      setInputs({});
+    }
     setSelectedId(p.id);
     setQty(1);
     setErr(null);
+    setFieldErr(null);
   }
 
   function flagField(key: string, msg: string) {
@@ -172,6 +177,10 @@ export default function BrandView({
         flagField(f.key, tNow('اكتب {label} أولًا.', { label: labelOf(f) }));
         return false;
       }
+      if ((f.type === 'consent' && v && v !== 'yes') || (v && f.options?.length && !f.options.some((o) => o.value === v))) {
+        flagField(f.key, tNow('تحقّق من {label}: الصيغة غير صحيحة.', { label: labelOf(f) }));
+        return false;
+      }
       if (f.regex && v) {
         try {
           if (!new RegExp(f.regex).test(v)) {
@@ -185,7 +194,8 @@ export default function BrandView({
             return false;
           }
         } catch {
-          /* ignore a bad regex from the server */
+          flagField(f.key, tNow('تحقّق من {label}: الصيغة غير صحيحة.', { label: labelOf(f) }));
+          return false;
         }
       }
     }
@@ -312,11 +322,11 @@ export default function BrandView({
           {schema.length > 0 && (
             <Section n={1} title={t('بيانات الحساب')}>
               <SavedInputChips
-                list={saved.list}
+                list={savedForGame}
                 schema={schema}
                 current={inputs}
                 onPick={(values) => {
-                  setInputs((v) => ({ ...v, ...values }));
+                  setInputs((v) => ({ ...v, ...savable(schema, values) }));
                   setErr(null);
                 }}
               />
