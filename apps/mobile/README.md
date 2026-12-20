@@ -1,35 +1,30 @@
-# @patron/mobile
+# تطبيق PATRON للعميل — المرحلة الأولى
 
-Flutter mobile application for the Patron platform.
+كتالوج Flutter أصلي للهواتف (Android وiOS) باللغة العربية، مع دعم الوضع الداكن. يقرأ المنتجات الفعلية من واجهة المتجر العامة، ويعرض أسعار MRU وXOF كما يحسبها الخادم، وحالة التوفر والتسليم المؤجل والصور. يدعم البحث، الصفحات، إعادة التحميل، تفاصيل المنتج ونسخ رابط المتجر. لا يرسل طلبات شراء ولا يعدل الرصيد.
 
-This is a scaffold — application code lives in `lib/` and nothing
-business-specific is implemented yet.
+## التشغيل على جهاز تطوير
 
-## Prerequisites
-
-- [Flutter SDK](https://docs.flutter.dev/get-started/install) `>= 3.5`
-
-## Generating platform folders
-
-The `android/`, `ios/`, `web/`, and other platform directories are **not**
-committed. Generate them from this directory the first time you clone:
+يتطلب Flutter SDK >= 3.5. مجلدات المنصات لم تُحفظ في المستودع بعد.
 
 ```bash
 cd apps/mobile
-flutter create .
+flutter create --platforms=android,ios .
+flutter pub get
+flutter analyze
+flutter test
+flutter run
 ```
 
-`flutter create .` reads the existing `pubspec.yaml` and `lib/` and only
-adds the missing platform scaffolding.
+قبل بناء إصدار Android أضف إذن الإنترنت داخل عنصر manifest (خارج application) في android/app/src/main/AndroidManifest.xml:
 
-## Common commands
+```xml
+<uses-permission android:name="android.permission.INTERNET" />
+```
+
+توجد روابط افتراضية عامة في الكود؛ يمكن تغييرها دون تعديل المصدر:
 
 ```bash
-flutter pub get     # install dependencies
-flutter analyze     # static analysis / lints
-flutter test        # run widget tests
-flutter run         # launch on a connected device/emulator
+flutter run --dart-define=PATRON_API_URL=https://p01--patron-api--z68dcsf5my2d.code.run/api/v1 --dart-define=PATRON_STORE_URL=https://p01--patron-store--z68dcsf5my2d.code.run
 ```
 
-> The mobile app is built with the Flutter toolchain and is intentionally
-> outside the Turborepo/npm task graph.
+واجهة الكتالوج للقراءة فقط؛ لا مفاتيح سرية فيها. الاختبارات تستخدم بيانات اصطناعية ولا تتصل بالموردين. لم يُبنَ APK للتوزيع بعد، وتسجيل الدخول والسلة والطلبات والمحفظة والدفع داخل التطبيق مراحل لاحقة. لا يعد دمج هذه المرحلة نشرًا لتطبيق قابل للتثبيت.
