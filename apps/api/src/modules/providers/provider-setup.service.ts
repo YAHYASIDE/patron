@@ -7,6 +7,7 @@ import { CryptoService } from '../../common/crypto/crypto.service';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { ProviderRegistry } from './provider-registry.service';
 import { ProviderEngine } from './provider-engine.service';
+import { isVoucherSku } from './prepaid-voucher-policy';
 import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { BRAND_SEARCH_PAGES, brandKeyOf, brandSearchTerm, draftFingerprint, draftPlan } from './gamesdrop-draft-plan';
 import { activationStatus, afterDiscount, mapLimit, raisedPrices, type OfferNow } from './gamesdrop-activation';
@@ -431,11 +432,11 @@ export class ProviderSetupService {
         linkActive: r.isActive, productActive: p.isActive, autoDelivery,
         maxCost: Number(r.providerCost), lowestSellUsd: Math.min(...sells), productCurrency: p.currency,
       };
-      const checked = r.isActive && autoDelivery && p.isActive ? null : await this.quoteWithRetry(adapter, creds, r.providerSku);
+      const checked = isVoucherSku(r.providerSku) || (r.isActive && autoDelivery && p.isActive) ? null : await this.quoteWithRetry(adapter, creds, r.providerSku);
       const offer = checked?.offer ?? null;
       const computed = activationStatus(input, offer);
       // سعر البيع المجمّد لا يرفعه التفعيل أيضًا: يُترك للمالك (يفكّ التجميد أو يعدّل السعر بنفسه)
-      const status = computed === 'raise' && priceLockOf(p.metadata) ? 'locked' as const : computed;
+      const status = isVoucherSku(r.providerSku) ? 'blocked' as const : computed === 'raise' && priceLockOf(p.metadata) ? 'locked' as const : computed;
       // «زد سعر البيع»: الأسعار التي سيضعها التفعيل، ليراها المالك قبل التأكيد
       const raise = status === 'raise' && offer?.ok
         ? raisedPrices(offer.price, {
@@ -591,8 +592,9 @@ export class ProviderSetupService {
    * its current (manual) delivery until the owner switches automatic delivery on.
    */
   async link(providerId: string, dto: LinkProductDto, actorId: string) {
-    const product = await this.prisma.product.findUnique({ where: { id: dto.productId }, select: { id: true } });
+    const product = await this.prisma.product.findUnique({ where: { id: dto.productId }, select: { id: true, sku: true } });
     if (!product) throw new NotFoundException({ error: 'PRODUCT_NOT_FOUND', message: 'Unknown product' });
+    if (isVoucherSku(product.sku) || isVoucherSku(dto.providerSku)) throw new BadRequestException('استعمل صفحة تفعيل قسائم الدفع المخصصة.');
     try {
       const row = await this.prisma.productProvider.upsert({
         where: { productId_providerId: { productId: dto.productId, providerId } },
@@ -644,6 +646,7 @@ export class ProviderSetupService {
   async setAuto(linkId: string, enabled: boolean, actorId: string) {
     const row = await this.prisma.productProvider.findUnique({ where: { id: linkId }, include: { provider: true } });
     if (!row) throw new NotFoundException({ error: 'LINK_NOT_FOUND', message: 'Unknown link' });
+    if (enabled && isVoucherSku(row.providerSku)) throw new BadRequestException('استعمل صفحة تفعيل قسائم الدفع المخصصة.');
     if (enabled && !row.provider.isActive) {
       throw new BadRequestException({ error: 'PROVIDER_INACTIVE', message: 'Switch the supplier on first' });
     }

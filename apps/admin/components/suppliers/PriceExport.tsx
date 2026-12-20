@@ -126,6 +126,7 @@ export function PriceExport() {
         </div>
       )}
       <PrepaidCardsReview canRefresh={!!last && !running} />
+      <VoucherPreparation />
     </section>
   );
 }
@@ -229,3 +230,31 @@ function PrepaidCardsReview({ canRefresh }: { canRefresh: boolean }) {
   );
 }
 
+
+
+function VoucherPreparation() {
+  const { data, reload } = useFetch<{ running: boolean; result: { created: number; enabled: number; skipped: number; errors: number; approved: boolean } | null }>(`${PATH}/cards/prepare`, { live: 5000 });
+  const [merchantReference, setMerchant] = useState('');
+  const [issuerReference, setIssuer] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function prepare(enable: boolean) {
+    setBusy(true); setError('');
+    try {
+      await api.post(`${PATH}/cards/prepare`, enable ? { approval: { merchantReference, issuerReference } } : {});
+      reload();
+    } catch (e) { setError(errText(e)); }
+    finally { setBusy(false); }
+  }
+  return <section className="flex flex-col gap-3 rounded-xl border border-line p-4">
+    <h3 className="font-extrabold">تحضير قسائم Rewarble Mastercard</h3>
+    <p className="text-sm text-muted">يُعاد التحقق من العرض الحي والرمز والسعر قبل إدراجه؛ لا شراء أثناء التحضير. التفعيل للمالك فقط بعد موافقة التوزيع وتأكيد أهلية العملاء في موريتانيا من المصدر.</p>
+    <button disabled={busy || data?.running} onClick={() => void prepare(false)} className="min-h-11 rounded-xl border border-line px-4 font-bold disabled:opacity-50">تحضير المسودات المؤهلة</button>
+    <label className="text-sm">مرجع الموافقة المكتوبة على إعادة التوزيع<input className="mt-1 block w-full rounded-lg border border-line bg-transparent p-2" value={merchantReference} maxLength={250} onChange={e => setMerchant(e.target.value)} /></label>
+    <label className="text-sm">مرجع تأكيد المصدر لأهلية موريتانيا<input className="mt-1 block w-full rounded-lg border border-line bg-transparent p-2" value={issuerReference} maxLength={250} onChange={e => setIssuer(e.target.value)} /></label>
+    <button disabled={busy || data?.running || merchantReference.trim().length < 8 || issuerReference.trim().length < 8} onClick={() => void prepare(true)} className="min-h-11 rounded-xl bg-teal px-4 font-bold text-white disabled:opacity-50">تفعيل القسائم المؤكدة والممولة</button>
+    {error && <Notice text={error} />}
+    {data?.running && <p className="text-sm">التحقق جارٍ…</p>}
+    {data?.result && <p className="text-sm">آخر تشغيل: {num(data.result.created)} مضافة، {num(data.result.enabled)} مفعلة، {num(data.result.skipped)} مستبعدة، {num(data.result.errors)} أخطاء.</p>}
+  </section>;
+}

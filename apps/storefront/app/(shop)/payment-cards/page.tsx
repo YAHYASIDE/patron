@@ -39,20 +39,20 @@ export default function PaymentCardsPage() {
     <div className="mx-auto max-w-page px-4 pb-12 pt-6 sm:pt-10">
       <div className="surface rounded-2xl p-4 shadow-card sm:p-6">
         <h1 className="text-2xl font-extrabold sm:text-3xl">{t('بطاقات الدفع')}</h1>
-        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">{t('قسائم بطاقات الدفع قيد التجهيز')}</p>
+        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">{t('قسائم بطاقات الدفع')}</p>
         <div className="mt-5 grid grid-cols-3 gap-2 sm:max-w-2xl sm:gap-4">
           {PAYMENT_NETWORKS.map((n) => (
             <button type="button" key={n} aria-pressed={network === n} onClick={() => { setNetwork(n); setPage(0); }}
               className={`min-w-0 rounded-xl p-1 text-start transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal ${network === n ? 'ring-2 ring-teal' : ''}`}>
               <PaymentNetworkCard network={n} />
               {cards && <span className="mt-2 block text-xs font-bold text-muted">
-                {cards.some((c) => c.network === n) ? t('قيد التحقق') : t('لا عروض مؤهلة حاليًا')}
+                {cards.some((c) => c.network === n && c.productId) ? t('متاحة للشراء') : cards.some((c) => c.network === n) ? t('قيد التحقق') : t('لا عروض مؤهلة حاليًا')}
               </span>}
             </button>
           ))}
         </div>
         <p className="mt-5 rounded-xl border border-gold/30 bg-gold/10 p-3 text-sm leading-relaxed">
-          {t('القائمة معاينة لمرشحات الموردين في موريتانيا، وليست عرضًا للبيع. قد تختلف شروط الإصدار والرسوم والهوية لدى مصدر البطاقة.')}
+          {t('تُشترى القسائم المفعلة فقط؛ تستبدلها لدى المصدر وفق شروط البلد والرسوم والتحقق من الهوية.')}
         </p>
       </div>
 
@@ -74,7 +74,7 @@ export default function PaymentCardsPage() {
         </div>
       ) : filtered.length ? (
         <>
-          <p className="mt-4 text-sm text-muted" aria-live="polite">{t('عروض قيد التحقق: {n}', { n: filtered.length })}</p>
+          <p className="mt-4 text-sm text-muted" aria-live="polite">{t('العروض: {n}', { n: filtered.length })}</p>
           <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
             {filtered.slice(activePage * PER_PAGE, (activePage + 1) * PER_PAGE).map((card) => (
               <article key={JSON.stringify(card)} className="surface flex min-w-0 flex-col rounded-2xl p-3 shadow-card sm:p-4">
@@ -82,7 +82,7 @@ export default function PaymentCardsPage() {
                 <p dir="auto" className="mt-2 break-words text-sm font-bold">{card.name}</p>
                 <p dir="ltr" className="mt-1 text-base font-extrabold text-teal">{card.face}{card.faceMax !== null ? `–${card.faceMax}` : ''} {card.currency}</p>
                 <p className="mt-auto pt-2 text-xs text-muted">{t('قيمة القسيمة — ليست سعر البيع')}</p>
-                <span className="mt-2 rounded-lg bg-[rgb(var(--surface-2))] px-2 py-2 text-center text-xs font-bold text-muted">{t('غير متاحة للشراء بعد')}</span>
+                {card.productId ? <Link href={`/products/${encodeURIComponent(card.productId)}`} className="mt-2 rounded-lg bg-teal px-2 py-3 text-center text-sm font-bold text-white">{t('شراء القسيمة')}</Link> : <span className="mt-2 rounded-lg bg-[rgb(var(--surface-2))] px-2 py-2 text-center text-xs font-bold text-muted">{t('غير متاحة للشراء بعد')}</span>}
               </article>
             ))}
           </div>

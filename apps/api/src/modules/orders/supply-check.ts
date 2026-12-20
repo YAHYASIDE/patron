@@ -8,6 +8,7 @@ export const SUPPLY_CHECK = Symbol('SUPPLY_CHECK');
 
 export interface SupplyLine {
   productId: string;
+  strictVoucher?: boolean;
   productNameAr: string;
   delivery: DeliveryMode;
   quantity: number;
@@ -35,3 +36,4 @@ export interface SupplyCheck {
    */
   assertFeasible(lines: SupplyLine[], ctx: SupplyContext): Promise<SupplyVerdict | void>;
 }
+

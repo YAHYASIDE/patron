@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Get, Header, HttpCode, NotFoundException, Post, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Optional, Get, Header, HttpCode, NotFoundException, Post, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -8,6 +8,7 @@ import type { Response } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { PrepaidVoucherService } from './prepaid-voucher.service';
 import { PriceExportService } from './price-export.service';
 
 /**
@@ -18,7 +19,7 @@ import { PriceExportService } from './price-export.service';
 @ApiTags('admin/providers')
 @Controller('admin/providers/price-export')
 export class PriceExportController {
-  constructor(private exporter: PriceExportService) {}
+  constructor(private exporter: PriceExportService, @Optional() private vouchers?: PrepaidVoucherService) {}
 
   @ApiOperation({ summary: 'Status of the supplier purchase-price export' })
   @RequirePermissions('providers.read') @Get()
@@ -53,6 +54,15 @@ export class PriceExportController {
     return this.exporter.refreshCardReview(actorId ?? null, file.buffer);
   }
 
+  @RequirePermissions('providers.read') @Get('cards/prepare')
+  voucherStatus() { return this.vouchers?.status(); }
+
+  @RequirePermissions('providers.rotate_key', 'catalog.write') @HttpCode(202) @Post('cards/prepare')
+  @Throttle({ default: { limit: 2, ttl: 60_000 } })
+  prepareVouchers(@Body() body: { approval?: { merchantReference: string; issuerReference: string } }, @CurrentUser('id') actorId?: string) {
+    return this.vouchers?.start(actorId ?? null, body?.approval);
+  }
+
   @ApiOperation({ summary: 'Download the latest export (.csv.gz, or plain .csv with ?plain=1)' })
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @RequirePermissions('providers.read') @Get('file')
@@ -77,12 +87,17 @@ export class PriceExportController {
 @Public()
 @Controller('catalog/prepaid-cards')
 export class PrepaidCardPreviewController {
-  constructor(private exporter: PriceExportService) {}
+  constructor(private exporter: PriceExportService, @Optional() private vouchers?: PrepaidVoucherService) {}
 
   @Header('Cache-Control', 'no-store')
   @Get()
   async list() {
-    return publicCardPreview(await this.exporter.savedCardReview());
+    const preview = publicCardPreview(await this.exporter.savedCardReview());
+    const active = await this.vouchers?.purchasable().catch(() => new Map<string, string>());
+    return { ...preview, cards: preview.cards.map(c => {
+      const productId = c.network === 'Mastercard' && c.faceMax === null ? active?.get(JSON.stringify([c.name, c.face, c.currency])) : undefined;
+      return { ...c, ...(productId ? { productId } : {}) };
+    }) };
   }
 }
 

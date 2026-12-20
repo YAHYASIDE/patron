@@ -2,6 +2,11 @@ import type { Dict } from '.';
 
 const dict: Dict = {
   fr: {
+    'قسائم بطاقات الدفع': 'Bons de cartes de paiement',
+    'تُشترى القسائم المفعلة فقط؛ تستبدلها لدى المصدر وفق شروط البلد والرسوم والتحقق من الهوية.': 'Seuls les bons activés sont vendus. Échange auprès de l’émetteur selon les conditions du pays, les frais et la vérification d’identité.',
+    'متاحة للشراء': 'Disponible à l’achat',
+    'العروض: {n}': 'Offres : {n}',
+    'شراء القسيمة': 'Acheter le bon',
     'السابق': 'Précédent',
     'التالي': 'Suivant',
     'بطاقات الدفع': 'Cartes de paiement',
@@ -18,6 +23,11 @@ const dict: Dict = {
     'لا توجد عروض مطابقة مؤهلة في الملف الحالي.': 'Aucune offre admissible correspondante dans le fichier actuel.',
   },
   en: {
+    'قسائم بطاقات الدفع': 'Payment card vouchers',
+    'تُشترى القسائم المفعلة فقط؛ تستبدلها لدى المصدر وفق شروط البلد والرسوم والتحقق من الهوية.': 'Only activated vouchers can be purchased. Redeem with the issuer subject to country, fees and identity requirements.',
+    'متاحة للشراء': 'Available to buy',
+    'العروض: {n}': 'Offers: {n}',
+    'شراء القسيمة': 'Buy voucher',
     'السابق': 'Previous',
     'التالي': 'Next',
     'بطاقات الدفع': 'Payment cards',

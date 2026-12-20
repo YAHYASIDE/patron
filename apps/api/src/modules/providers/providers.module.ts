@@ -1,3 +1,4 @@
+import { PrepaidVoucherService } from './prepaid-voucher.service';
 import { Module } from '@nestjs/common';
 import { ProviderRegistry } from './provider-registry.service';
 import { ProviderEngine } from './provider-engine.service';
@@ -37,7 +38,7 @@ import { CatalogModule } from '../catalog/catalog.module';
   // OrdersModule: إعادة احتساب حالة الطلب بعد «إعادة المحاولة» اليدوية؛ CatalogModule: إعداد التسليم المؤجَّل
   imports: [OrdersModule, CatalogModule],
   controllers: [PrepaidCardPreviewController, PriceExportController, SupplierTopupsController, ProvidersController, SupplierBoardController, SupplierMatchController],
-  providers: [ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, ReloadlyGiftcardsService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, PriceExportService, LegacyCodeRedactionService, SupplierMatchService, SupplierTopupsService, SensitiveInputsService, DeferredAwaitingService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter, BulkEpinAdapter],
+  providers: [PrepaidVoucherService, ProviderRegistry, ProviderEngine, ProvidersService, ProviderSetupService, PriceWatchService, CatalogCensusService, CatalogImportService, BulkCatalogService, ReloadlyCensusService, IntlAirtimeService, ReloadlyGiftcardsService, SupplierBoardService, LiveQuoteService, SupplyFeasibilityService, TrialCatalogService, PriceExportService, LegacyCodeRedactionService, SupplierMatchService, SupplierTopupsService, SensitiveInputsService, DeferredAwaitingService, FazerCardsAdapter, FoxReloadAdapter, GamesDropAdapter, ReloadlyAdapter, BulkEpinAdapter],
   exports: [ProviderEngine, ProviderRegistry, ProvidersService, PriceWatchService, SupplierTopupsService, SensitiveInputsService, BulkCatalogService, IntlAirtimeService, ReloadlyGiftcardsService, LiveQuoteService, SupplyFeasibilityService, DeferredAwaitingService],
 })
 export class ProvidersModule {}
