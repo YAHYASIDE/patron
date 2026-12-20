@@ -152,6 +152,40 @@ export function recognizeCover(pixels: Uint8ClampedArray) {
   return ranked[0].distance < 11 && ranked[1].distance - ranked[0].distance > 6 ? ranked[0].name : '';
 }
 
+// بصمة 80×16 لشعار Ooredoo المحلي. لا نعتمد على اللون وحده، بل على شكل الحروف أيضًا.
+const carrierMask = 'AAAAAAAAOAAAAAAAAAAAADgAAGAAAAAAAAA4AADwAAAAAAAAOAAA8PAAB3k4wDsc4PH8wZ///vA/f/gD/uO////5v//8Bw73+IfHO/zjHA4HfvCDgx/4wQ8MBz7wg/8f+MAPHAc+8IP/H/jADxwHfvCDAxz4wQ8MDnf4gwM43OEdDv7nvwP/+Z///A/8w58D/vEPf/gH8ICPA3zAAz7gAQ==';
+function ooredooMark(canvas: HTMLCanvasElement): boolean {
+  const probe = document.createElement('canvas');
+  const scale = Math.min(1, 640 / Math.max(canvas.width, canvas.height));
+  const w = probe.width = Math.max(1, Math.round(canvas.width * scale));
+  const h = probe.height = Math.max(1, Math.round(canvas.height * scale));
+  const ctx = probe.getContext('2d');
+  if (!ctx || w < 70 || h < 13) return false;
+  ctx.drawImage(canvas, 0, 0, w, h);
+  const pixels = ctx.getImageData(0, 0, w, h).data;
+  const red = new Uint8Array(w * h);
+  let l = w, r = -1, top = h, bottom = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      if (pixels[i] < 130 || pixels[i] - Math.max(pixels[i+1], pixels[i+2]) < 78) continue;
+      red[y * w + x] = 1;
+      l = Math.min(l, x); r = Math.max(r, x);
+      top = Math.min(top, y); bottom = Math.max(bottom, y);
+    }
+  }
+  const width = r - l + 1, height = bottom - top + 1;
+  if (width < 70 || height < 13 || width / height < 4.5 || width / height > 5.9) return false;
+  const template = atob(carrierMask);
+  let matches = 0;
+  for (let i = 0; i < 1280; i++) {
+    const x = l + Math.floor((i % 80 + .5) * width / 80);
+    const y = top + Math.floor((Math.floor(i / 80) + .5) * height / 16);
+    if (red[y * w + x] === ((template.charCodeAt(i >> 3) >> (i % 8)) & 1)) matches++;
+  }
+  return matches / 1280 >= .87;
+}
+
 function matchCover(canvas: HTMLCanvasElement) {
   if (Math.abs(canvas.width / canvas.height - 1) > 0.15) return '';
   const sample = document.createElement('canvas');
@@ -196,6 +230,7 @@ function loadOCR(base: string) {
 
 /** النص والصورة لا يغادران الجهاز، ولا تُحفظ في التخزين المحلي إلا أوزان اللغات. */
 export async function readPhoto(canvas: HTMLCanvasElement, signal: AbortSignal) {
+  if (ooredooMark(canvas)) return 'Ooredoo';
   const cover = matchCover(canvas);
   if (cover) return cover;
   const base = location.origin + '/ocr-v7';
