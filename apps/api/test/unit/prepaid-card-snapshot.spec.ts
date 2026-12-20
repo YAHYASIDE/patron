@@ -1,0 +1,38 @@
+import { csvRecords, parseCardReview } from '../../src/modules/providers/prepaid-card-snapshot';
+import { COLUMNS, csvLine } from '../../src/modules/providers/price-export';
+import { EXCLUDED } from '../../src/modules/providers/catalog-import';
+
+const headers = COLUMNS.map(([, label]) => label);
+const row = (patch: Record<number, string> = {}) => {
+  const r = ['GamesDrop', 'abc:123', 'Visa prepaid', 'بطاقات هدايا', '10 USD', 'US', 'US', '9', '1', '0', 'متوفر', 'رمز', 'حي من API', '2026-12-20T00:00:00Z', '', 'التفعيل في MR: مسموح'];
+  for (const [key, v] of Object.entries(patch)) r[Number(key)] = v;
+  return r;
+};
+// محاكاة وصول أجزاء الملف بصورة غير متزامنة.
+async function* chunks(s: string) {
+  for (let i = 0; i < s.length; i += 7) yield await Promise.resolve(s.slice(i, i + 7));
+}
+const parse = (...rs: string[][]) => parseCardReview(chunks('\uFEFF' + csvLine(headers) + rs.map(csvLine).join('')), headers, EXCLUDED);
+
+describe('مراجعة عروض بطاقات الدفع', () => {
+  it('يفصل الفئات ويزيل التكرار ويمنع استبعاد الشبكة من استثناء أسباب أخرى', async () => {
+    const data = await parse(row(), row(), row({ 4: '20 USD' }), row({ 2: 'Visa crypto' }), row({ 2: 'Steam' }));
+    expect(data.scanned).toBe(5);
+    expect(data.rows).toHaveLength(2);
+    expect(data.skipped).toBe(2);
+    expect(data.rows[0]).toMatchObject({ suggestedSellUsd: 9.9, costUsd: 9, supplierMr: 'allowed', reviewRequired: true });
+  });
+  it('لا يحسب سعرًا نهائيًا لفئة متغيرة أو تكلفة مجهولة', async () => {
+    const data = await parse(row({ 4: '10–100 USD' }), row({ 1: 'b', 7: '' }));
+    expect(data.rows.map((r) => r.suggestedSellUsd)).toEqual([null, null]);
+  });
+  it('يتعامل مع التنصيص والأسطر المضمنة بين الأجزاء', async () => {
+    const rows: string[][] = [];
+    for await (const r of csvRecords(chunks('\uFEFF"a,b","c""d","e\nf"\r\n'))) rows.push(r);
+    expect(rows).toEqual([['a,b', 'c"d', 'e\nf']]);
+  });
+  it('يرفض الرأس الخاطئ والملف المقطوع', async () => {
+    await expect(parseCardReview(chunks('wrong\n'), headers, EXCLUDED)).rejects.toThrow();
+    await expect(parseCardReview(chunks(csvLine(headers) + '"unfinished'), headers, EXCLUDED)).rejects.toThrow();
+  });
+});
