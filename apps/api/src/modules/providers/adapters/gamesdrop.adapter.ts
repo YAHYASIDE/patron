@@ -1,4 +1,4 @@
-import { isVoucherSku, voucherApproved, voucherOfferId } from '../prepaid-voucher-policy';
+import { isVoucherSku, matchesVoucherCatalog, voucherApproved, voucherOfferId } from '../prepaid-voucher-policy';
 import { Injectable } from '@nestjs/common';
 import { BaseHttpAdapter, ProviderHttpError } from './base-http.adapter';
 import {
@@ -117,6 +117,7 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
     if (code) return { ok: false, reason: code === 'OFFER_NOT_FOUND' ? 'not_found' : 'out_of_stock' };
     if (quote.canFulfillQuantity === false) return { ok: false, reason: 'out_of_stock' };
     if (quote.countryCompatibility === 'blocked' || (isVoucherSku(providerSku) && !this.validVoucherQuote(quote, offerId))) return { ok: false, reason: 'blocked' };
+    if (isVoucherSku(providerSku) && !(await this.voucherIdentityLive(creds, providerSku))) return { ok: false, reason: 'blocked' };
     const price = Number(quote.price);
     if (!Number.isFinite(price) || price <= 0) return { ok: false, reason: 'out_of_stock' };
     return { ok: true, price, currency: quote.currency ?? 'USD' };
@@ -148,6 +149,7 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
     const price = Number(quote.price);
     if (!Number.isFinite(price) || price <= 0) return { ok: false, reason: 'error' };
     if ((quote.currency ?? 'USD').toUpperCase() !== 'USD') return { ok: false, reason: 'error' };
+    if (strict && !(await this.voucherIdentityLive(creds, providerSku))) return { ok: false, reason: 'blocked' };
     if (strict && !(await this.voucherBalance(creds, price * qty))) return { ok: false, reason: 'out_of_stock' };
     return { ok: true, cost: price, currency: 'USD' };
   }
@@ -178,6 +180,7 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
     if (strict && !this.validVoucherQuote(quote, offerId)) return fail('voucher_ineligible', 'أهلية القسيمة أو تسليم الكود غير مؤكدة', false);
     const tooDear = this.priceCheck(quote.price, req, quote);
     if (tooDear) return tooDear;
+    if (strict && !(await this.voucherIdentityLive(creds, req.providerSku))) return fail('voucher_ineligible', 'تغيّرت هوية القسيمة أو قيمتها أو تعذّر التحقق منها', false);
     if (strict && !(await this.voucherBalance(creds, quote.price * req.quantity))) return fail('balance_short', 'رصيد القسيمة غير مؤكد أو غير كافٍ', true);
 
     const customer: Record<string, string> = {};
@@ -270,12 +273,14 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
     if (strict && !this.validVoucherQuote(quote, offerId)) return fail('voucher_ineligible', 'أهلية القسيمة أو تسليم الكود غير مؤكدة', false);
     const tooDear = this.priceCheck(quote.price, req, quote);
     if (tooDear) return tooDear;
+    if (strict && !(await this.voucherIdentityLive(creds, req.providerSku))) return fail('voucher_ineligible', 'تغيّرت هوية القسيمة أو قيمتها أو تعذّر التحقق منها', false);
     if (strict && !(await this.voucherBalance(creds, quote.price * req.quantity))) return fail('balance_short', 'رصيد القسيمة غير مؤكد أو غير كافٍ', true);
     return this.createOrder(creds, req, offerId, countryCode, quote, customer, false);
   }
 
   private priceCheck(price: number, req: FulfilRequest, raw: unknown): FulfilOutcome | null {
     const { maxUnitCost, saleCeiling } = req;
+    if (isVoucherSku(req.providerSku) && (!maxUnitCost || maxUnitCost <= 0 || price < maxUnitCost * 0.99)) return fail('voucher_ineligible', 'سعر القسيمة تغير أو ليس محددًا', false);
     if (!Number.isFinite(price) || price <= 0) return fail('bad_quote', 'GamesDrop returned no usable price', true, raw);
     // حدّ صارم بلا هامش: لا نشتري للزبون بأكثر مما دفعه (قد يكون مورّد آخر أرخص، فلا يوقف التجربة)
     if (saleCeiling !== undefined && price > saleCeiling) {
@@ -410,6 +415,18 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
       && q.currency === 'USD' && Number.isFinite(q.price) && q.price > 0;
   }
 
+  private async voucherIdentityLive(creds: ProviderCredentials, sku: string): Promise<boolean> {
+    try {
+      for (let page = 1; page <= 3; page++) {
+        const live = await this.searchCatalog(creds, { search: 'Rewarble MasterCard', strict: true, page, limit: 100 });
+        const offer = live.offers.find(o => o.sku === String(voucherOfferId(sku)));
+        if (offer) return matchesVoucherCatalog(sku, offer);
+        if (page * 100 >= live.total) break;
+      }
+    } catch { /* لا شراء عند تعذّر التحقق. */ }
+    return false;
+  }
+
   private async voucherBalance(creds: ProviderCredentials, need: number): Promise<boolean> {
     try {
       const b = await this.request<{ balance: number; currency?: { code?: string } }>(creds, '/api/v1/offers/balance', { method: 'GET', headers: this.headers(creds) });
@@ -426,7 +443,7 @@ export class GamesDropAdapter extends BaseHttpAdapter implements ProviderAdapter
   /** `unitPrice` (what GamesDrop charged per unit) is kept in raw for today's-spend accounting. */
   private toOutcome(order: GdOrder, returnsData: boolean | undefined, unitPrice?: number, transactionId?: string, fallbackRef?: string): FulfilOutcome {
     const orderId = order.orderId !== undefined ? String(order.orderId) : undefined;
-    const ref = orderId ?? (order.transactionId || transactionId ? `${TX_PREFIX}${order.transactionId ?? transactionId}` : fallbackRef ?? 'unknown');
+    const ref = orderId ?? (order.transactionId || transactionId ? `${TX_PREFIX}${order.transactionId || transactionId}` : fallbackRef ?? 'unknown');
     // keys are secrets: they go to the encrypted order results, never to provider_calls
     const raw = {
       order_id: ref, status: order.status, failureCode: order.failureCode, failureReason: order.failureReason,
