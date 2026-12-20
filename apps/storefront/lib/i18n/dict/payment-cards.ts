@@ -2,6 +2,8 @@ import type { Dict } from '.';
 
 const dict: Dict = {
   fr: {
+    'السابق': 'Précédent',
+    'التالي': 'Suivant',
     'بطاقات الدفع': 'Cartes de paiement',
     'عرض البطاقات': 'Voir les cartes',
     'قسائم بطاقات الدفع قيد التجهيز': 'Bons de cartes de paiement en préparation',
@@ -16,6 +18,8 @@ const dict: Dict = {
     'لا توجد عروض مطابقة مؤهلة في الملف الحالي.': 'Aucune offre admissible correspondante dans le fichier actuel.',
   },
   en: {
+    'السابق': 'Previous',
+    'التالي': 'Next',
     'بطاقات الدفع': 'Payment cards',
     'عرض البطاقات': 'View cards',
     'قسائم بطاقات الدفع قيد التجهيز': 'Payment card vouchers in preparation',
