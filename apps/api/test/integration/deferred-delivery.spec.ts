@@ -1,4 +1,7 @@
 import { Prisma } from '@prisma/client';
+import { MODULE_METADATA } from '@nestjs/common/constants';
+import { Test } from '@nestjs/testing';
+import type { Job } from 'bullmq';
 
 import { PrismaService } from '../../src/common/prisma/prisma.service';
 import { CryptoService } from '../../src/common/crypto/crypto.service';
@@ -19,6 +22,11 @@ import { availabilityDetails } from '../../src/modules/catalog/availability';
 import { DeferredDeliveryService } from '../../src/modules/deferred/deferred-delivery.service';
 import { FulfilOutcome } from '../../src/modules/providers/adapters/provider-adapter.interface';
 import { CommissionsService } from '../../src/modules/agents/commissions.service';
+import { TracingService } from '../../src/common/tracing/tracing.service';
+import { DeferredModule } from '../../src/modules/deferred/deferred.module';
+import { FulfilmentProcessor } from '../../src/modules/queues/processors/fulfilment.processor';
+import { JOBS } from '../../src/modules/queues/queue.constants';
+import { QueuesModule } from '../../src/modules/queues/queues.module';
 
 /**
  * التسليم المؤجَّل على Postgres حقيقي: الأقفال والفهرس الفريد deferredRefundId والتحديثات الشرطية هي ما يضمن أن
@@ -260,6 +268,60 @@ describe('Deferred delivery (التسليم المؤجَّل) on a real database
 
   // ───────────── الدورة الدقيقية ─────────────
   describe('sweep', () => {
+    it('تربط الدورة الدورية بالاسترجاع وتستعيد القفل المنتهي دون إرجاع مكرر', async () => {
+      // نتحقق من الربط الفعلي للوحدات ونحقن الخدمات التجريبية دون بدء عامل حي.
+      expect(Reflect.getMetadata(MODULE_METADATA.IMPORTS, QueuesModule)).toContain(DeferredModule);
+      expect(Reflect.getMetadata(MODULE_METADATA.PROVIDERS, QueuesModule)).toContain(FulfilmentProcessor);
+      expect(Reflect.getMetadata(MODULE_METADATA.EXPORTS, DeferredModule)).toContain(DeferredDeliveryService);
+      const order = await paidOrder({ paidMinutesAgo: 61 });
+      const [item] = order.items;
+      await engine.fulfilItem(item.id);
+      const leaseKey = 'orders.deferred_sweep_lease';
+      await prisma.systemSetting.upsert({
+        where: { key: leaseKey },
+        update: { value: { until: Date.now() + 300_000, by: 'stopped-worker' } },
+        create: { key: leaseKey, group: 'orders', value: { until: Date.now() + 300_000, by: 'stopped-worker' } },
+      });
+
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          FulfilmentProcessor,
+          { provide: PrismaService, useValue: prisma },
+          { provide: ProviderEngine, useValue: engine },
+          { provide: OrdersService, useValue: orders },
+          { provide: DeferredDeliveryService, useValue: service },
+          {
+            provide: TracingService,
+            useValue: {
+              traceId: () => undefined,
+              withSpan: (_name: string, _attributes: unknown, fn: () => unknown) => fn(),
+            },
+          },
+        ],
+      }).compile();
+      try {
+        const worker = moduleRef.get(FulfilmentProcessor);
+        const job = { id: 'deferred-test', name: JOBS.DEFERRED_SWEEP, data: {}, attemptsMade: 0 } as Job;
+        // قفل عامل آخر فعّال: لا استرجاع.
+        await expect(worker.process(job)).resolves.toEqual({ skipped: 'locked' });
+        expect(await walletCredits()).toBe(0);
+        // انتهى العقد: تستعيد الدورة القفل وتعيد ثمن البند مرة واحدة فقط.
+        await prisma.systemSetting.update({
+          where: { key: leaseKey },
+          data: { value: { until: Date.now() - 1_000, by: 'stopped-worker' } },
+        });
+        await expect(worker.process(job)).resolves.toMatchObject({ refunded: 1, errors: 0 });
+        await expect(worker.process(job)).resolves.toMatchObject({ refunded: 0, errors: 0 });
+        expect(await walletCredits()).toBe(1);
+        expect(await prisma.refund.count({ where: { orderId: order.id, status: 'PROCESSED' } })).toBe(1);
+        const balance = await prisma.wallet.findFirstOrThrow({ where: { userId, currencyCode: 'USD' } });
+        expect(balance.balance.toString()).toBe('10');
+        expect(adapter.fulfil).not.toHaveBeenCalled();
+      } finally {
+        await moduleRef.close();
+      }
+    });
+
     it('delivers an awaiting item once the supplier is funded, through the normal purchase', async () => {
       const order = await paidOrder();
       await engine.fulfilItem(order.items[0].id);
