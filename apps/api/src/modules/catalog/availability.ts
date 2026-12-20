@@ -2,7 +2,7 @@ import { DeliveryMode } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { isVoucherSku } from '../providers/prepaid-voucher-policy';
-import { funded, type BalanceSnapshot } from '../providers/supplier-balance';
+import { purchaseFunded, type BalanceSnapshot } from '../providers/supplier-balance';
 import { deferredGate } from './deferred';
 
 /**
@@ -81,14 +81,14 @@ const byProduct = (rows: Array<{ productId: string; _count: { _all: number } }>)
   new Map(rows.map((r) => [r.productId, r._count._all]));
 
 /** عدد الروابط الممولة لكل منتج، وعدد الروابط كلها (للتسليم المؤجَّل)، بصيغة groupBy نفسها. */
-function routeCounts(links: Array<{ productId: string; providerSku?: string; providerCost: unknown; provider: BalanceSnapshot }>) {
+function routeCounts(links: Array<{ productId: string; providerSku?: string; providerCost: unknown; provider: BalanceSnapshot }>, half = false) {
   const fundedN = new Map<string, number>();
   const linked = new Map<string, number>();
   const now = Date.now();
   for (const l of links) {
     const strict = isVoucherSku(l.providerSku);
     if (!strict) linked.set(l.productId, (linked.get(l.productId) ?? 0) + 1);
-    if (funded(l.provider, Number(l.providerCost), now, strict)) fundedN.set(l.productId, (fundedN.get(l.productId) ?? 0) + 1);
+    if (purchaseFunded(l.provider, Number(l.providerCost), now, half, strict)) fundedN.set(l.productId, (fundedN.get(l.productId) ?? 0) + 1);
   }
   return { funded: fundedN, linked };
 }
@@ -97,7 +97,7 @@ function routeCounts(links: Array<{ productId: string; providerSku?: string; pro
  * Sources for any number of products in at most four aggregate queries
  * (never one per product). A self-delivered MANUAL product needs none.
  */
-export async function loadDeliverySources(prisma: PrismaService, products: AvailabilityProduct[]) {
+export async function loadDeliverySources(prisma: PrismaService, products: AvailabilityProduct[], half = false) {
   const codePool = products.filter((p) => p.delivery === DeliveryMode.CODE_POOL).map((p) => p.id);
   const auto = products.filter((p) => p.delivery === DeliveryMode.AUTO_PROVIDER).map((p) => p.id);
   const manual = products.filter((p) => p.delivery === DeliveryMode.MANUAL && !p.selfDelivery).map((p) => p.id);
@@ -129,7 +129,7 @@ export async function loadDeliverySources(prisma: PrismaService, products: Avail
           })
           // رابط عند مورّد لا يكفي رصيده لا يُعدّ طريق تسليم فوري (قطعة واحدة؛ الكمية يفحصها عرض السعر)، ويُعدّ
           // في linkedRoutes للتسليم المؤجَّل
-          .then((links) => routeCounts(links))
+          .then((links) => routeCounts(links, half))
       : { funded: new Map<string, number>(), linked: new Map<string, number>() },
     manual.length
       ? prisma.productProvider.groupBy({
@@ -159,8 +159,8 @@ export async function loadDeliverySources(prisma: PrismaService, products: Avail
  * product id → فوري/مؤجَّل/غير متوفر، لصفحة منتجات. البوابة العامة للتأجيل تُقرأ (من الذاكرة غالبًا) فقط إن وُجد
  * منتج آلي بلا مورّد مموّل وله رابط.
  */
-export async function availabilityDetails(prisma: PrismaService, products: AvailabilityProduct[]) {
-  const sources = await loadDeliverySources(prisma, products);
+export async function availabilityDetails(prisma: PrismaService, products: AvailabilityProduct[], half = false) {
+  const sources = await loadDeliverySources(prisma, products, half);
   const needsGate = products.some((p) => {
     const s = sources.get(p.id) ?? NO_SOURCES;
     return p.delivery === DeliveryMode.AUTO_PROVIDER && s.routes === 0 && (s.linkedRoutes ?? 0) > 0;
