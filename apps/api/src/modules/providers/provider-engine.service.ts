@@ -15,6 +15,7 @@ import { TrialModeService } from '../catalog/trial-mode.service';
 import { trialOpens } from '../catalog/trial-mode';
 import { BALANCE_SHARE } from './intl-airtime';
 import { PIN_REF_PREFIX } from './adapters/reloadly.adapter';
+import { isVoucherSku } from './prepaid-voucher-policy';
 import { funded } from './supplier-balance';
 import { SensitiveInputsService } from './sensitive-inputs.service';
 import { isPurged, safeToken, scrubSecrets, secretsOf, withoutSupplierText } from './sensitive-inputs';
@@ -270,7 +271,7 @@ export class ProviderEngine {
       // رصيد المورّد شرط دائمًا (طلب المالك، 19 ديسمبر 2026): مورّد لا يغطي رصيده المعروف تكلفة الرابط × الكمية
       // (أو رصيده مجهول عند مورّد يعلن رصيده) يُتخطّى إلى البديل المؤهل، كفشل قابل لإعادة المحاولة. من لقطة فحص
       // الصحة، بلا سؤال حي (القراءة الحية الأشدّ في وضع التجربة أدناه). استئناف طلب مفتوح لا يُفحص.
-      if (!open && !funded(candidate.provider, Number(candidate.providerCost) * item.quantity)) {
+      if (!open && !funded(candidate.provider, Number(candidate.providerCost) * item.quantity, Date.now(), isVoucherSku(candidate.providerSku))) {
         lastError = `balance_short: ${code} balance ${Number(candidate.provider.balance)} ${candidate.provider.balanceCurrency ?? '?'} does not cover ${Number(candidate.providerCost) * item.quantity} USD`;
         previousProviderCode = code;
         continue;
@@ -349,7 +350,7 @@ export class ProviderEngine {
     const supplier = await this.registry.credentialsFor(open.providerId);
     const result = isUnconfirmed(open)
       ? await this.replay(item, supplier, open)
-      : await this.settle(item, supplier, open, await this.check(supplier, open.ref!, this.cleanerFor(item.inputs)), { ref: open.ref! });
+      : await this.settle(item, supplier, open, await this.check(supplier, open.ref!, this.cleanerFor(item.inputs), isVoucherSku(open.sku)), { ref: open.ref! });
     if (result.status === 'PROCESSING' && checks >= RECONCILE_ALERT_CHECKS && checks % RECONCILE_ALERT_CHECKS === 0) {
       await this.alertUnresolved(item.id, open.providerId, checks);
     }
@@ -373,7 +374,7 @@ export class ProviderEngine {
     const waiting: FulfilmentResult = { status: item.status === 'PROCESSING' ? 'PROCESSING' : item.status };
     let outcome: FulfilOutcome;
     if (byKey) {
-      outcome = await this.lookup(supplier, key, this.cleanerFor(item.inputs));
+      outcome = await this.lookup(supplier, key, this.cleanerFor(item.inputs), isVoucherSku(open.sku));
     } else {
       // إعادة الإرسال شراءٌ محتمل: لا لبند حُسم بطريق آخر، ولا لطلب أُغلق (استرجاع، إلغاء)، ولا لطلب قديم
       // ربما نسي المورّد مفتاحه. يبقى مفتوحًا وينبَّه المالك ليحسمه مع المورّد.
@@ -632,8 +633,9 @@ export class ProviderEngine {
       await this.prisma.orderInput.findMany({ where: { orderItemId: row.orderItemId }, select: { value: true, isSensitive: true } }),
       true,
     );
-    const outcome = realRef ? await this.check(supplier, realRef, clean)
-      : key && supplier.adapter.lookupByKey ? await this.lookup(supplier, key, clean) : null;
+    const strict = isVoucherSku((row.requestBody as { sku?: unknown } | null)?.sku);
+    const outcome = realRef ? await this.check(supplier, realRef, clean, strict)
+      : key && supplier.adapter.lookupByKey ? await this.lookup(supplier, key, clean, strict) : null;
     if (!outcome) return null;
     const released = row.errorCode === RELEASED_CODE || row.errorCode === RELEASE_UNPINNED_CODE;
     // «سلّم يدويًا وأغلق»: المورّد نفّذ هذا الطلب، فبقاؤه هو نفسه «قيد التنفيذ» ليس شراءً ثانيًا
@@ -707,8 +709,8 @@ export class ProviderEngine {
     if (await this.prisma.providerCall.count({ where: { orderItemId: item.id, endpoint: 'fulfil' } })) return null;
     const candidates = await this.registry.candidatesFor(item.productId);
     // بلا رابط صالح: الفشل المعتاد (no_provider) يتولاه الموظف
-    if (candidates.length === 0) return null;
-    if (candidates.some((c) => funded(c.provider, Number(c.providerCost) * item.quantity))) return null;
+    if (candidates.length === 0 || candidates.some(c => isVoucherSku(c.providerSku))) return null;
+    if (candidates.some((c) => funded(c.provider, Number(c.providerCost) * item.quantity, Date.now(), isVoucherSku(c.providerSku)))) return null;
     const settings = await this.deferredSettings.settings();
     if (!item.deferred && !settings.enabled) return null;
 
@@ -781,9 +783,9 @@ export class ProviderEngine {
    * سؤال المورّد عن طلب بمرجعه؛ استثناء منه لا يثبت شيئًا فيبقى الطلب كما هو. الرد يمرّ على clean (cleanerFor) قبل أن
    * يصل إلى أي حفظ (provider_calls، lastError، الأكواد المحجوزة) أو تنبيه، في كل مسار يسأل به.
    */
-  private async check({ adapter, creds, code }: Supplier, ref: string, clean: OutcomeCleaner): Promise<FulfilOutcome> {
+  private async check({ adapter, creds, code }: Supplier, ref: string, clean: OutcomeCleaner, strict = false): Promise<FulfilOutcome> {
     try {
-      const outcome = await adapter.checkStatus(ref, creds);
+      const outcome = strict ? await adapter.checkStatus(ref, creds, true) : await adapter.checkStatus(ref, creds);
       this.metrics.providerCalls.inc({ provider: code, operation: 'status', result: outcome.status.toLowerCase() });
       return clean(outcome);
     } catch (err) {
@@ -792,9 +794,9 @@ export class ProviderEngine {
   }
 
   /** سؤال المورّد بالمفتاح دون شراء؛ استثناء منه لا يثبت شيئًا فيبقى الطلب «غير مؤكد». الرد يمرّ على clean كما في check. */
-  private async lookup({ adapter, creds, code }: Supplier, idempotencyKey: string, clean: OutcomeCleaner): Promise<FulfilOutcome> {
+  private async lookup({ adapter, creds, code }: Supplier, idempotencyKey: string, clean: OutcomeCleaner, strict = false): Promise<FulfilOutcome> {
     try {
-      const outcome = await adapter.lookupByKey?.(idempotencyKey, creds);
+      const outcome = strict ? await adapter.lookupByKey?.(idempotencyKey, creds, true) : await adapter.lookupByKey?.(idempotencyKey, creds);
       if (!outcome) return unconfirmed(idempotencyKey, 'lookup_unsupported');
       this.metrics.providerCalls.inc({ provider: code, operation: 'status', result: outcome.status.toLowerCase() });
       return clean(outcome);

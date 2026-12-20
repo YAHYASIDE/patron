@@ -36,11 +36,11 @@ export function balanceVerdict(p: BalanceSnapshot, need: number, now = Date.now(
 }
 
 /** يُشترى من هذا المورّد الآن؟ المجهول كافٍ فقط عند مورّد لا يُعدّ رصيده شرطًا صارمًا. */
-export function funded(p: BalanceSnapshot | null | undefined, need: number, now = Date.now()): boolean {
+export function funded(p: BalanceSnapshot | null | undefined, need: number, now = Date.now(), strict = false): boolean {
   // بلا بيانات مورّد (رابط قُرئ دون مورّده) لا حكم: السلوك السابق
-  if (!p) return true;
+  if (!p) return !strict;
   const v = balanceVerdict(p, need, now);
-  return v === 'covers' || (v === 'unknown' && !BALANCE_STRICT_CODES.has(p.code));
+  return v === 'covers' || (v === 'unknown' && !strict && !BALANCE_STRICT_CODES.has(p.code));
 }
 
 /** هل لهذا المنتج رابط واحد على الأقل عند مورّد رصيده يكفي؟ */

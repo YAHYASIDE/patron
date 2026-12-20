@@ -8,6 +8,7 @@ import { purchaseCap } from './purchase-cap';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { SupplyCheck, SupplyContext, SupplyLine, SupplyVerdict } from '../orders/supply-check';
 import { SupplierQuote } from './adapters/provider-adapter.interface';
+import { isVoucherSku } from './prepaid-voucher-policy';
 import { funded } from './supplier-balance';
 import { DeferredSettingsService } from '../catalog/deferred-settings.service';
 import { DEFERRED_REFUSAL_AR } from '../catalog/deferred';
@@ -71,9 +72,23 @@ export class SupplyFeasibilityService implements SupplyCheck {
       } catch (err) {
         // تعذّر القراءة لا يمنع الطلب (كما قبل)؛ حارس الرصيد عند الشراء باقٍ
         this.logger.error(`supplier balance check for ${line.productId} failed: ${(err as Error)?.message ?? err}`);
+        if (line.strictVoucher) throw new BadRequestException({ error: 'PRODUCT_UNAVAILABLE', message: UNFUNDED_MESSAGE, productId: line.productId });
         continue;
       }
-      if (all.length === 0) continue; // assertAvailable رفضه قبل هذا إن لم يكن له مورّد
+      if (all.length === 0 && !line.strictVoucher) continue; // assertAvailable رفضه قبل هذا إن لم يكن له مورّد
+      // القسائم المالية لا تُباع عند جهل المورد أو انقطاعه، ولا بالتسليم المؤجل.
+      const strict = line.strictVoucher || all.some((l) => isVoucherSku(l.providerSku));
+      if (strict) {
+        const valid = all.filter((l) => isVoucherSku(l.providerSku) && l.provider.code === 'gamesdrop'
+          && funded(l.provider, Number(l.providerCost) * line.quantity, now, true));
+        const guards = valid.map((l) => purchaseCap({ unitPrice: line.unitPrice,
+          order: { fxRate: ctx.fxRate, fxMarkup: ctx.fxMarkup ?? null, wholesaleMinMarginPercent: ctx.wholesaleMinMarginPercent ?? null } }, l.providerCost));
+        const quotes = valid.length ? await this.live.quoteMany(valid, { quantity: line.quantity, maxAgeMs: 0 }) : [];
+        if (line.quantity !== 1 || !quotes.some((q, i) => q.ok && judgeQuote(q, guards[i]) === 'fits')) {
+          throw new BadRequestException({ error: 'PRODUCT_UNAVAILABLE', message: UNFUNDED_MESSAGE, productId: line.productId, productNameAr: line.productNameAr });
+        }
+        continue;
+      }
       const links = all.filter((l) => funded(l.provider, Number(l.providerCost) * line.quantity, now));
       if (links.length === 0 && this.deferredSettings) {
         deferredLines.add(line);
