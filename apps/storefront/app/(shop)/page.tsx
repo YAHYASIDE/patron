@@ -66,10 +66,10 @@ export default function HomePage() {
         </div>
       </section>
 
+      <Banners brands={brands} />
+
       {/* بطاقات الدول الأخرى في الواجهة (طلب المالك): الأشهر أولًا، وزر الأقسام */}
       <CardsFront />
-
-      <Banners />
 
       {error && (
         <div className="mx-auto mt-6 max-w-page px-4">
