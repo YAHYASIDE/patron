@@ -15,6 +15,7 @@ import { StoreCache, StoreCacheBusyError, storeCacheKey } from './store-cache';
 import { forAvailability, OWNER_HIDDEN, visibleSql, visibleWhere } from './trial-mode';
 import { catalogTerms, escapeCatalogWord, type CatalogTerm } from './catalog-terms';
 import { TrialModeService } from './trial-mode.service';
+import { resolveCatalogArt } from './catalog-art-source';
 
 /**
  * Strip the internal fields from a storefront payload.
@@ -206,7 +207,7 @@ export class ProductsService {
       this.prisma.$queryRaw<Array<{ total: number }>>`SELECT count(DISTINCT p.metadata->'cardBrand'->>'key')::int AS total ${from}`,
     ]);
     const total = totals[0]?.total ?? 0;
-    return { data: rows, meta: { page: query.page, limit: query.limit, total, pages: Math.ceil(total / query.limit) } };
+    return { data: rows.map((row) => ({ ...row, imageUrl: slug === 'intl-airtime' ? null : resolveCatalogArt(row, slug) })), meta: { page: query.page, limit: query.limit, total, pages: Math.ceil(total / query.limit) } };
   }
 
   /**
@@ -319,6 +320,10 @@ export class ProductsService {
    */
   private async pricePublic<
     P extends AvailabilityProduct & {
+      imageUrl?: string | null;
+      nameEn?: string | null;
+      category?: { slug?: string | null } | null;
+      game?: { nameEn?: string | null } | null;
       costPrice?: Prisma.Decimal;
       sellPrice: Prisma.Decimal;
       discountPercent: number | null;
@@ -350,7 +355,7 @@ export class ProductsService {
           deferredDelivery: stock.get(product.id)?.deferred === true,
           ...(stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
         };
-        return { ...withoutCost(product), ...priced } as PublicRow<P>;
+        return { ...withoutCost(product), imageUrl: resolveCatalogArt(product), ...priced } as PublicRow<P>;
       }),
     );
   }
@@ -374,6 +379,7 @@ export class ProductsService {
     return pickFields(
       {
         ...withoutCost(product),
+        imageUrl: resolveCatalogArt(product),
         sellPrice: price.amount,
         listPrice: price.listAmount,
         discountPercent: price.discountPercent,
