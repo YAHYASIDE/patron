@@ -224,7 +224,7 @@ export class OrdersService {
       take: query.limit + 1, // the extra row decides hasMore without a COUNT
       orderBy: [{ createdAt: query.order }, { id: query.order }],
       include: {
-        items: { select: { id: true, productNameAr: true, productNameEn: true, quantity: true, status: true } },
+        items: { select: { id: true, productNameAr: true, productNameEn: true, quantity: true, status: true, deferred: true, awaitingBalanceAt: true } },
       },
     });
 

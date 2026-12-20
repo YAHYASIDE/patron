@@ -12,6 +12,7 @@ import type { Order } from '@/lib/types';
 import { ChevronIcon, SearchIcon } from '@/components/icons';
 import { BagIcon } from '@/components/my/icons';
 import { ORDER_GROUPS, chip } from '@/components/my/status';
+import { PREPARING, isPreparing } from '@/lib/deferred';
 import { day, fold } from '@/components/my/when';
 import { useT, useLang } from '@/lib/i18n';
 
@@ -169,6 +170,7 @@ export default function OrdersPage() {
         {res.loading && !res.data && [0, 1, 2].map((i) => <OrderSkeleton key={i} />)}
         {shown.map((o) => {
           const c = chip(o.status);
+          const preparing = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED'].includes(o.status) && o.items.some(isPreparing);
           const first = o.items[0];
           const img = first ? art(first) : undefined;
           const more = o.items.length - 1;
@@ -194,6 +196,7 @@ export default function OrdersPage() {
                 </p>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
                   <span className={`rounded-full px-2.5 py-0.5 font-bold ${c.c}`}>{t(c.t)}</span>
+                  {preparing && <span className="rounded-full bg-warn/12 px-2.5 py-0.5 font-bold text-warn">{t(PREPARING)}</span>}
                   <span dir="ltr">{o.orderNumber}</span>
                 </div>
                 <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 text-xs text-muted">

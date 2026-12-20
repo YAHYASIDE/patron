@@ -141,6 +141,27 @@ describe('Deferred delivery (التسليم المؤجَّل) on a real database
 
   const walletCredits = () => prisma.walletTransaction.count({ where: { userId, type: 'REFUND' } });
 
+  it('قائمة طلبات الزبون تعرض حالة التجهيز دون بيانات المورّد', async () => {
+    const order = await paidOrder({ items: [{ lineTotal: 10 }, { lineTotal: 11 }] });
+    const waitingAt = new Date('2026-12-19T10:00:00Z');
+    await prisma.orderItem.update({ where: { id: order.items[1].id }, data: { deferred: false, awaitingBalanceAt: waitingAt } });
+    const list = await orders.findAllForUser(userId, { limit: 20, order: 'desc' });
+    const items = list.data.find((o) => o.id === order.id)?.items ?? [];
+    expect(items).toHaveLength(2);
+    expect(items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: order.items[0].id, status: 'PENDING', deferred: true, awaitingBalanceAt: null }),
+      expect.objectContaining({ id: order.items[1].id, status: 'PENDING', deferred: false, awaitingBalanceAt: waitingAt }),
+    ]));
+    for (const item of items) {
+      expect(item).not.toHaveProperty('unitCost');
+      expect(item).not.toHaveProperty('plannedProviderId');
+      expect(item).not.toHaveProperty('inputs');
+      expect(item).not.toHaveProperty('results');
+    }
+    const other = await orders.findAllForUser(adminId, { limit: 20, order: 'desc' });
+    expect(other.data).toEqual([]);
+  });
+
   // ───────────── التوفّر في المتجر ─────────────
   describe('availability', () => {
     const view = async (id = productId) =>
