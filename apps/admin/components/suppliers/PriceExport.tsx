@@ -140,7 +140,7 @@ type CardRow = {
 type CardSnapshot = { savedAt: string; source: 'upload' | 'export'; scanned: number; skipped: number; rows: CardRow[] };
 
 function PrepaidCardsReview({ canRefresh }: { canRefresh: boolean }) {
-  const { data, error, reload } = useFetch<CardSnapshot | null>(`${PATH}/cards`);
+  const { data, error, reload } = useFetch<CardSnapshot | null>(`${PATH}/cards`, { live: false });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: 'ok' | 'bad'; text: string } | null>(null);
   const [query, setQuery] = useState('');
