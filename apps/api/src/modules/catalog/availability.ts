@@ -1,6 +1,7 @@
 import { DeliveryMode } from '@prisma/client';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { isVoucherSku } from '../providers/prepaid-voucher-policy';
 import { funded, type BalanceSnapshot } from '../providers/supplier-balance';
 import { deferredGate } from './deferred';
 
@@ -80,13 +81,14 @@ const byProduct = (rows: Array<{ productId: string; _count: { _all: number } }>)
   new Map(rows.map((r) => [r.productId, r._count._all]));
 
 /** عدد الروابط الممولة لكل منتج، وعدد الروابط كلها (للتسليم المؤجَّل)، بصيغة groupBy نفسها. */
-function routeCounts(links: Array<{ productId: string; providerCost: unknown; provider: BalanceSnapshot }>) {
+function routeCounts(links: Array<{ productId: string; providerSku?: string; providerCost: unknown; provider: BalanceSnapshot }>) {
   const fundedN = new Map<string, number>();
   const linked = new Map<string, number>();
   const now = Date.now();
   for (const l of links) {
-    linked.set(l.productId, (linked.get(l.productId) ?? 0) + 1);
-    if (funded(l.provider, Number(l.providerCost), now)) fundedN.set(l.productId, (fundedN.get(l.productId) ?? 0) + 1);
+    const strict = isVoucherSku(l.providerSku);
+    if (!strict) linked.set(l.productId, (linked.get(l.productId) ?? 0) + 1);
+    if (funded(l.provider, Number(l.providerCost), now, strict)) fundedN.set(l.productId, (fundedN.get(l.productId) ?? 0) + 1);
   }
   return { funded: fundedN, linked };
 }
@@ -121,7 +123,7 @@ export async function loadDeliverySources(prisma: PrismaService, products: Avail
           .findMany({
             where: { productId: { in: auto }, isActive: true, provider: { isActive: true, isHealthy: true } },
             select: {
-              productId: true, providerCost: true,
+              productId: true, providerSku: true, providerCost: true,
               provider: { select: { code: true, balance: true, balanceCurrency: true, balanceAt: true } },
             },
           })
