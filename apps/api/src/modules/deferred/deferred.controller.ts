@@ -23,6 +23,10 @@ export class DeferredController {
     return this.deferred.overview();
   }
 
+  @ApiOperation({ summary: 'طلبات مدفوعة فشلت بسبب قيد رصيد المورّد، للعرض فقط' })
+  @RequirePermissions('orders.read') @Get('balance-failures')
+  balanceFailures() { return this.deferred.balanceFailures(); }
+
   @ApiOperation({ summary: 'تعديل إعداد التسليم المؤجَّل (مع سجل تدقيق)' })
   @RequirePermissions('settings.manage') @Put('settings')
   setSettings(@Body() dto: DeferredSettingsDto, @CurrentUser('id') actorId: string) {
