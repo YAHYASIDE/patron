@@ -550,7 +550,7 @@ int coverFor(CatalogProduct product) {
     return 7;
   }
   if (RegExp(
-    r'رصيد|شبكة|شريحة|اتصالات|هاتف|أوريدو|اوريدو|ماتل|موريتل|شنقيتل|ooredoo|orido|telecom|airtime|orange tunisi|mauritel|mattel|chinguitel|esim',
+    r'رصيد (?:ال)?(?:هاتف|جوال|موبايل)|شبكة|شريحة|اتصالات|هاتف|mobile-topup|أوريدو|اوريدو|ماتل|موريتل|شنقيتل|ooredoo|orido|telecom|airtime|orange tunisi|mauritel|mattel|chinguitel|esim',
   ).hasMatch(words)) {
     return 1;
   }
