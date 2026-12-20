@@ -6,6 +6,7 @@ import { StaffNotificationsService } from '../staff-notifications/staff-notifica
 import { maxCost } from '../../bootstrap/supplier-pack';
 import { ProviderRegistry } from './provider-registry.service';
 import { GIFT_PREFIX, ReloadlyAdapter } from './adapters/reloadly.adapter';
+import { applyReloadlyArt, reloadlyLogo } from './reloadly-art';
 import { withRetry } from './catalog-census.service';
 import { pageRows, type Paged, type RlGiftProduct } from './reloadly-census';
 import {
@@ -107,6 +108,7 @@ export class ReloadlyGiftcardsService implements OnApplicationBootstrap {
     let complete = false;
     let pagesRead = 0;
     const seen = new Set<number>();
+    const images = new Map<number, string>();
     try {
       for (let page = 1; page <= MAX_GIFT_PAGES; page++) {
         const res = await withRetry(() => adapter.read<Paged<RlGiftProduct> | RlGiftProduct[]>(
@@ -118,6 +120,8 @@ export class ReloadlyGiftcardsService implements OnApplicationBootstrap {
           if (typeof p?.productId === 'number') {
             if (seen.has(p.productId)) continue;
             seen.add(p.productId);
+            const logo = reloadlyLogo(p.logoUrls, 'gift');
+            if (logo) images.set(p.productId, logo);
           }
           linker.add(p);
         }
@@ -134,6 +138,9 @@ export class ReloadlyGiftcardsService implements OnApplicationBootstrap {
     const { links, noMargin } = planNewLinks(linker.best.values(), takenSkus);
     const created = await this.createLinks(provider.id, links);
     const costs = await this.updateCosts(giftLinks, linker.linkedCosts, sells);
+    // الصور عملية منفصلة بعد العمل المعتاد؛ تعذر الصورة لا يعطل مزامنة السعر.
+    const imagesUpdated = adapter.isSandbox(creds) ? 0 : await applyReloadlyArt(this.prisma, provider.id, images, 'gift')
+      .catch(() => { this.log.warn('تعذر تحديث صور بطاقات Reloadly'); return 0; });
 
     const summary = {
       at: new Date().toISOString(),
@@ -150,6 +157,7 @@ export class ReloadlyGiftcardsService implements OnApplicationBootstrap {
       noMargin,
       existing: giftLinks.length,
       costsUpdated: costs,
+      imagesUpdated,
       ownerUnlinked: unlinked.size,
       totalLinked: giftLinks.length + created,
       errors,
