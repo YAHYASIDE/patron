@@ -11,6 +11,7 @@ type LinkType = '' | 'product' | 'offers' | 'url';
 type Banner = {
   id: string;
   titleAr: string;
+  titleEn?: string | null;
   subtitleAr: string | null;
   imageUrl: string | null;
   tone: Tone;
@@ -24,6 +25,7 @@ type Banner = {
 
 type Form = {
   titleAr: string;
+  titleEn: string;
   subtitleAr: string;
   imageUrl: string;
   tone: Tone;
@@ -48,6 +50,7 @@ const toneCls = (t: Tone) => (TONES.find((x) => x.id === t) ?? TONES[0]).cls;
 
 const EMPTY: Form = {
   titleAr: '',
+  titleEn: '',
   subtitleAr: '',
   imageUrl: '',
   tone: 'teal',
@@ -69,6 +72,7 @@ function toForm(b: Banner): Form {
   const to = b.endsAt ? day(new Date(new Date(b.endsAt).getTime() - 86_400_000).toISOString()) : '';
   return {
     titleAr: b.titleAr,
+    titleEn: b.titleEn ?? '',
     subtitleAr: b.subtitleAr ?? '',
     imageUrl: b.imageUrl ?? '',
     tone: b.tone,
@@ -86,6 +90,7 @@ function toBody(f: Form) {
   if (end) end.setDate(end.getDate() + 1);
   return {
     titleAr: f.titleAr.trim(),
+    titleEn: f.titleEn.trim(),
     subtitleAr: f.subtitleAr.trim(),
     imageUrl: f.imageUrl.trim(),
     tone: f.tone,
@@ -253,6 +258,18 @@ function Editor({ initial, id, onDone }: { initial: Form; id: string | null; onD
           placeholder="مثال: خصم 10% على شدات ببجي"
           className={field}
         />
+      </label>
+      <label className="flex flex-col gap-1.5">
+        <span className="text-sm font-semibold">العنوان بالإنجليزية (اختياري)</span>
+        <input
+          dir="ltr"
+          value={f.titleEn}
+          onChange={(e) => set('titleEn', e.target.value)}
+          maxLength={80}
+          placeholder="Example: New gaming gift cards"
+          className={field}
+        />
+        <span className="text-xs text-muted">يظهر للزبائن في الإنجليزية والفرنسية عند توفره.</span>
       </label>
       <label className="flex flex-col gap-1.5">
         <span className="text-sm font-semibold">سطر ثانٍ (اختياري)</span>

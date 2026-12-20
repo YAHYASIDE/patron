@@ -5,6 +5,7 @@ export const BANNER_LINKS = ['product', 'offers', 'url'] as const;
 
 export class BannerDto {
   @IsString() @Length(2, 80) titleAr!: string;
+  @IsOptional() @IsString() @Length(0, 80) titleEn?: string | null;
   @IsOptional() @IsString() @Length(0, 140) subtitleAr?: string | null;
   /** An https image link, an uploaded picture ("/uploads/<id>"), or empty for a text-only banner. */
   @IsOptional() @IsString() @Matches(/^(https:\/\/\S+|\/uploads\/[0-9a-f-]{36})?$/, { message: 'imageUrl must be an https link or an uploaded picture' })

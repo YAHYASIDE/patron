@@ -35,6 +35,7 @@ describe('BannersService', () => {
       { OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
     ]);
     expect(args.select).not.toHaveProperty('isActive');
+    expect(args.select.titleEn).toBe(true);
     expect(args.orderBy[0]).toEqual({ sortOrder: 'asc' });
   });
 
@@ -50,6 +51,17 @@ describe('BannersService', () => {
       linkType: null, linkValue: null, sortOrder: 0, isActive: true, startsAt: null, endsAt: null,
     });
     expect(audit.record.mock.calls[0][1]).toMatchObject({ actorId: 'admin-1', action: 'banners.create', entityId: 'b1' });
+  });
+
+  it('stores an English title, preserves it for legacy updates and supports clearing it', async () => {
+    const created = await service.create({ titleAr: 'عرض', titleEn: '  New offer  ' }, 'a');
+    expect(created.titleEn).toBe('New offer');
+    await service.update('b1', { titleAr: 'تعديل' }, 'a');
+    expect(prisma.tx.banner.update.mock.calls[0][0].data).not.toHaveProperty('titleEn');
+    await service.update('b1', { titleAr: 'تعديل', titleEn: ' Sale ' }, 'a');
+    expect(prisma.tx.banner.update.mock.calls[1][0].data.titleEn).toBe('Sale');
+    await service.update('b1', { titleAr: 'تعديل', titleEn: '' }, 'a');
+    expect(prisma.tx.banner.update.mock.calls[2][0].data.titleEn).toBeNull();
   });
 
   it('keeps the link value for product/url links and drops it for the offers page', async () => {
