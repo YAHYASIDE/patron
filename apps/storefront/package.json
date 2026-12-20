@@ -4,6 +4,8 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
+    "predev": "node scripts/prepare-ocr.mjs",
+    "prebuild": "node scripts/prepare-ocr.mjs",
     "dev": "next dev -p 3002",
     "build": "next build",
     "start": "next start -p 3002",
