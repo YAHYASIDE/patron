@@ -145,7 +145,7 @@ function publicWhere(query: PublicFilter, trial: boolean): Prisma.ProductWhereIn
   const and: Prisma.ProductWhereInput[] = [
     ...(query.brand ? [{ metadata: { path: ['cardBrand', 'key'], equals: query.brand } }] : []),
     ...(query.area ? [{ metadata: { path: ['area', 'code'], equals: query.area } }] : []),
-    ...(query.search ? (searchWords(query.search).AND as Prisma.ProductWhereInput[]) : []),
+    ...(query.search ? (searchWords(query.search, true, query.category === 'intl-airtime').AND as Prisma.ProductWhereInput[]) : []),
   ];
   if (and.length) where.AND = and;
   return where;
@@ -178,7 +178,9 @@ export class ProductsService {
     // نطبّق شروط كل الكلمات على صف المنتج نفسه، كي لا يجتمع المشغّل من بلد مع اسم بلد آخر.
     const terms = catalogTerms(query.search ?? '');
     const match = terms.length
-      ? Prisma.sql`AND ${Prisma.join(terms.map(({ names, phone }) => {
+      ? Prisma.sql`AND ${Prisma.join(terms.map(({ names, phone, countryKey }) => {
+        // الاسم الجزئي قد يطابق بلدًا آخر مثل Mali وSomalia. مفتاح البلد ثابت في عروض الشحن الدولي.
+        if (slug === 'intl-airtime' && countryKey) return Prisma.sql`p.metadata->'cardBrand'->>'key' = ${countryKey}`;
         const choices = names.map((name) => {
           const w = `%${escapeCatalogWord(name)}%`;
           return Prisma.sql`(p."nameAr" ILIKE ${w} OR p."nameEn" ILIKE ${w}
@@ -751,7 +753,7 @@ export function keepInternalMetadata(before: Prisma.JsonValue, next: Record<stri
  * Every word must appear somewhere (name in either language or SKU), in any
  * order: "ببجي 60" finds "ببجي موبايل 60 شدة", and "pubg 60" finds it too.
  */
-export function searchWords(search: string, expand = true): Prisma.ProductWhereInput {
+export function searchWords(search: string, expand = true, airtime = false): Prisma.ProductWhereInput {
   // GTA is a standalone alias, not a substring of unrelated names (e.g. NotGTAV).
   // Retain the AND wrapper used by publicWhere and all existing visibility filters.
   const normalized = search.trim().replace(/\s+/g, ' ');
@@ -773,13 +775,18 @@ export function searchWords(search: string, expand = true): Prisma.ProductWhereI
   const terms: CatalogTerm[] = expand ? catalogTerms(search)
     : search.trim().split(/\s+/).filter(Boolean).slice(0, 6).map((word) => ({ names: [word] }));
   return {
-    AND: terms.map(({ names, phone }) => {
+    AND: terms.map(({ names, phone, countryKey }) => {
+      if (airtime && countryKey) return { metadata: { path: ['cardBrand', 'key'], equals: countryKey } };
       const choices: Prisma.ProductWhereInput[] = names.flatMap((name) => {
         const w = escapeCatalogWord(name);
         return [
           { nameEn: { contains: w, mode: 'insensitive' as const } },
           { nameAr: { contains: w } },
           { sku: { contains: w, mode: 'insensitive' as const } },
+          // بعض عروض الشحن تذكر المشغّل داخل بيانات المنطقة فقط. نحصر بحث الحقول الإضافية بهذا القسم.
+          ...(airtime ? ['ar', 'en'].map((lang) => ({
+            metadata: { path: ['area', lang], string_contains: w, mode: 'insensitive' as const },
+          })) : []),
         ];
       });
       // بلد الشحن مستقل عن بلد الدفع، وفلاتر القسم والعلامة والمشغّل تبقى مفروضة خارجيًا.

@@ -1,5 +1,5 @@
 /** كلمة واحدة بمرادفاتها. نربط الكلمات المختلفة بـ AND سواءً في قائمة المنتجات أو تجميع العلامات. */
-export type CatalogTerm = { names: string[]; phone?: boolean };
+export type CatalogTerm = { names: string[]; phone?: boolean; countryKey?: string };
 
 /** أحرف الإدخال فقط: النص المخزّن عند المورّد لا يُعدّل. */
 function normalize(word: string): string {
@@ -10,8 +10,9 @@ function normalize(word: string): string {
 
 // تدخل صيغ الكتابة إلى قاموس صغير. ترسل إلى قاعدة البيانات الأسماء المتوقعة في بيانات المورّد فقط.
 const dictionary = new Map<string, CatalogTerm>();
-function add(names: string[], aliases: string[] = [], phone = false) {
-  const term = phone ? { names, phone } : { names };
+function add(names: string[], aliases: string[] = [], phone = false, countryKey?: string) {
+  const term: CatalogTerm = phone ? { names, phone } : { names };
+  if (countryKey) term.countryKey = countryKey;
   for (const alias of [...names, ...aliases]) dictionary.set(normalize(alias), term);
 }
 
@@ -26,14 +27,15 @@ add(['Ooredoo', 'أوريدو', 'اوريدو'], ['orido', 'oredo', 'oridoo', 'o
 add(['Orange', 'أورانج', 'اورانج'], ['اورنج', 'ارنج', 'اورونج', 'orang', 'oranje']);
 add(['Tunisie Telecom', 'اتصالات تونس'], ['tt tn', 'tunisia telecom', 'telecom tunisie', 'tunisie tel',
   'تونس تيليكوم', 'تيليكوم تونس', 'تونس تليكوم', 'تليكوم تونس', 'اتصالات تونسية', 'الاتصالات التونسية']);
-add(['Tunisia', 'تونس'], ['tn', 'tunisie', 'tunis', 'tunisien', 'tunisienne', 'تونسية', 'تونسيه', 'تونسي', 'التونسية', 'التونسيه', 'التونسي', '+216']);
+add(['Tunisia', 'Tunisie', 'تونس'], ['tn', 'tunis', 'tunisien', 'tunisienne', 'تونسية', 'تونسيه', 'تونسي', 'التونسية', 'التونسيه', 'التونسي', '+216'], false, 'tn');
 add(['Mauritel', 'موريتل'], ['moritel', 'موريتيل', 'موڤ موريتل']);
 add(['Mattel', 'ماتل'], ['matel', 'ماتيل']);
 add(['Chinguitel', 'شنقيتل'], ['chingitel', 'شنقيتيل', 'شنقيطل']);
-add(['Mali', 'مالي'], ['مالى']);
-add(['Mauritania', 'موريتانيا'], ['mauritanie', 'موريتانيه', 'مورتانيا']);
-add(['Senegal', 'السنغال'], ['سنغال']);
-add(['Algeria', 'الجزائر'], ['algerie', 'جزائر']);
+add(['Somalia', 'Somalie', 'الصومال'], ['صومال'], false, 'so');
+add(['Mali', 'مالي'], ['مالى'], false, 'ml');
+add(['Mauritania', 'موريتانيا'], ['mauritanie', 'موريتانيه', 'مورتانيا'], false, 'mr');
+add(['Senegal', 'السنغال'], ['سنغال'], false, 'sn');
+add(['Algeria', 'الجزائر'], ['algerie', 'جزائر'], false, 'dz');
 add(['Internet', 'إنترنت', 'Data'], ['نت', 'انترنت', 'بيانات']);
 add(['PUBG', 'ببجي'], ['ببجى', 'بابجي', 'بوبجي', 'pub g']);
 add(['Free Fire', 'فري فاير'], ['freefire', 'فريفاير', 'فري فير']);
