@@ -130,7 +130,7 @@ export class QuotesService {
     let deferred: boolean[] = [];
     if (this.supply) {
       const verdict = await this.supply.assertFeasible(
-        priced.map((p) => ({ productId: p.productId, productNameAr: p.productNameAr, delivery: p.delivery, quantity: p.quantity, unitPrice: p.unitPrice, strictVoucher: p.strictVoucher })),
+        priced.map((p) => ({ productId: p.productId, productNameAr: p.productNameAr, delivery: p.delivery, quantity: p.quantity, unitPrice: p.unitPrice, strictVoucher: p.strictVoucher, ...(p.trialBalance && { trialBalance: true }) })),
         { fxRate: rate, ...capTerms },
       );
       deferred = verdict?.deferred ?? [];
@@ -329,6 +329,7 @@ export class QuotesService {
     return {
       productId: product.id,
       strictVoucher: isVoucherSku(product.sku),
+      trialBalance: trial || product.isActive === false,
       productNameAr: product.nameAr,
       productNameEn: product.nameEn,
       quantity: item.quantity,

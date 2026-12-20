@@ -9,6 +9,8 @@ export const SUPPLY_CHECK = Symbol('SUPPLY_CHECK');
 export interface SupplyLine {
   productId: string;
   strictVoucher?: boolean;
+  /** يطابق حد نصف رصيد المورّد في المحرك. */
+  trialBalance?: boolean;
   productNameAr: string;
   delivery: DeliveryMode;
   quantity: number;
