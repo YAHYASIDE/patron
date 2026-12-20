@@ -116,13 +116,13 @@ export interface ProviderAdapter {
   fulfil(req: FulfilRequest, creds: ProviderCredentials): Promise<FulfilOutcome>;
 
   /** Poll a previously accepted request. */
-  checkStatus(providerRef: string, creds: ProviderCredentials): Promise<FulfilOutcome>;
+  checkStatus(providerRef: string, creds: ProviderCredentials, strictVoucher?: boolean): Promise<FulfilOutcome>;
 
   /**
    * سؤال المورّد عن طلب أُرسل بمفتاحنا ولم يُعرف مصيره، بلا أي شراء: لا تسعير ولا إنشاء طلب.
    * المورّد الذي يدعمه يُسأل به بدل إعادة الإرسال عند حلّ طلب «غير مؤكد».
    */
-  lookupByKey?(idempotencyKey: string, creds: ProviderCredentials): Promise<FulfilOutcome>;
+  lookupByKey?(idempotencyKey: string, creds: ProviderCredentials, strictVoucher?: boolean): Promise<FulfilOutcome>;
 
   /** Remaining credit with the provider, in the provider's own currency. */
   getBalance(creds: ProviderCredentials): Promise<{ balance: number; currency: string }>;
