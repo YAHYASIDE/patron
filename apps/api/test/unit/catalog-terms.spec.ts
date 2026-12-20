@@ -63,7 +63,31 @@ describe('البحث الموحّد في الكتالوج', () => {
     expect(query.where.AND).toHaveLength(4);
     expect(query.where.AND[0]).toEqual({ metadata: { path: ['cardBrand', 'key'], equals: 'tn' } });
     expect(query.where.AND[1]).toEqual({ metadata: { path: ['area', 'code'], equals: 'OP123' } });
+    expect(query.where.AND[2].OR).toContainEqual({ metadata: { path: ['area', 'en'], string_contains: 'Ooredoo', mode: 'insensitive' } });
+    expect(query.where.AND[3]).toEqual({ metadata: { path: ['cardBrand', 'key'], equals: 'tn' } });
     expect(query.include.prices.where).toEqual({ currencyCode: 'MRU', isActive: true });
+  });
+
+  it.each([
+    ['Mali', 'ml'], ['مالي', 'ml'], ['Somalia', 'so'], ['Algérie', 'dz'], ['Tunisie', 'tn'], ['موريتانيا', 'mr'],
+  ])('يشترط تطابق مفتاح البلد %s في قائمة الرصيد والتجميع والعدّ فقط', async (input, key) => {
+    expect(searchWords(input, true, true).AND).toEqual([{ metadata: { path: ['cardBrand', 'key'], equals: key } }]);
+    expect(JSON.stringify(searchWords(input))).not.toContain('metadata');
+    const raw = jest.fn().mockResolvedValue([]);
+    const service = new ProductsService({ $queryRaw: raw } as never, {} as never);
+    await service.cardBrands({ category: 'intl-airtime', search: input, limit: 20, page: 1, skip: 0, order: 'asc' });
+    expect(raw).toHaveBeenCalledTimes(2);
+    for (const [, from] of raw.mock.calls) {
+      expect(from.sql).toContain("p.metadata->'cardBrand'->>'key' = ?");
+      expect(from.sql).not.toContain('ILIKE');
+      expect(from.values).toContain(key);
+    }
+  });
+
+  it('يحفظ اسم تونس الفرنسي ولا يبحث في تفاصيل الشبكات خارج رصيد الدول', () => {
+    expect(catalogTerms('تونس')[0].names).toContain('Tunisie');
+    expect(JSON.stringify(searchWords('orido'))).not.toContain('metadata');
+    expect(JSON.stringify(searchWords('orido', true, true))).toContain('["area","ar"]');
   });
 
   it('يبحث في الشبكة وبلدها في استعلام التجميع والعدّ مع ربط النص كقيم', async () => {
@@ -75,7 +99,7 @@ describe('البحث الموحّد في الكتالوج', () => {
       expect(from.sql).toContain('p."deletedAt" IS NULL');
       expect(from.sql).toContain('p."isActive" = true');
       expect(from.sql).not.toContain('Ooredoo');
-      expect(from.values).toEqual(expect.arrayContaining(['intl-airtime', '%Ooredoo%', '%Tunisia%', '%10\\%%']));
+      expect(from.values).toEqual(expect.arrayContaining(['intl-airtime', '%Ooredoo%', 'tn', '%10\\%%']));
     }
   });
 });
