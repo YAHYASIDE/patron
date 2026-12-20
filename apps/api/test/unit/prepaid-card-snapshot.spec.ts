@@ -1,4 +1,4 @@
-import { csvRecords, parseCardReview } from '../../src/modules/providers/prepaid-card-snapshot';
+import { csvRecords, parseCardReview, publicCardPreview } from '../../src/modules/providers/prepaid-card-snapshot';
 import { COLUMNS, csvLine } from '../../src/modules/providers/price-export';
 import { EXCLUDED } from '../../src/modules/providers/catalog-import';
 
@@ -15,6 +15,14 @@ async function* chunks(s: string) {
 const parse = (...rs: string[][]) => parseCardReview(chunks('\uFEFF' + csvLine(headers) + rs.map(csvLine).join('')), headers, EXCLUDED);
 
 describe('مراجعة عروض بطاقات الدفع', () => {
+  it('لا تعرض المعاينة العامة إلا العروض المرشحة لموريتانيا ودون أي حقول شراء أو تكلفة', async () => {
+    const data = await parse(row(), row({ 1: 'another' }), row({ 1: 'blocked', 15: 'التفعيل في MR: محظور' }),
+      row({ 1: 'unknown', 15: '' }), row({ 1: 'unavailable', 10: '' }));
+    expect(publicCardPreview({ ...data, savedAt: '2026-12-20T00:00:00Z', source: 'upload' })).toEqual({
+      status: 'review', market: 'MR', cards: [{ network: 'Visa', name: 'Visa prepaid', face: 10, faceMax: null, currency: 'USD' }],
+    });
+    expect(publicCardPreview(null).cards).toEqual([]);
+  });
   it('يفصل الفئات ويزيل التكرار ويمنع استبعاد الشبكة من استثناء أسباب أخرى', async () => {
     const data = await parse(row(), row(), row({ 4: '20 USD' }), row({ 2: 'Visa crypto' }), row({ 2: 'Steam' }));
     expect(data.scanned).toBe(5);
@@ -36,3 +44,4 @@ describe('مراجعة عروض بطاقات الدفع', () => {
     await expect(parseCardReview(chunks(csvLine(headers) + '"unfinished'), headers, EXCLUDED)).rejects.toThrow();
   });
 });
+

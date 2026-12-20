@@ -1,10 +1,11 @@
-import { BadRequestException, Controller, Get, HttpCode, NotFoundException, Post, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Header, HttpCode, NotFoundException, Post, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { MAX_CARD_UPLOAD } from './prepaid-card-snapshot';
+import { MAX_CARD_UPLOAD, publicCardPreview } from './prepaid-card-snapshot';
 import type { Response } from 'express';
 
+import { Public } from '../../common/decorators/public.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { PriceExportService } from './price-export.service';
@@ -67,6 +68,21 @@ export class PriceExportController {
     if (res.destroyed || res.writableEnded) file.body.destroy();
     else res.once('close', () => file.body.destroy());
     return new StreamableFile(file.body, file.size !== null ? { length: file.size } : {});
+  }
+}
+
+
+/** قائمة معاينة عامة، من دون معرّفات قابلة للشراء أو بيانات المورّد الخاصة. */
+@ApiTags('catalog')
+@Public()
+@Controller('catalog/prepaid-cards')
+export class PrepaidCardPreviewController {
+  constructor(private exporter: PriceExportService) {}
+
+  @Header('Cache-Control', 'no-store')
+  @Get()
+  async list() {
+    return publicCardPreview(await this.exporter.savedCardReview());
   }
 }
 
