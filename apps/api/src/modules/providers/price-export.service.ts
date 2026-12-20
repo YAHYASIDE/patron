@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createReadStream, createWriteStream } from 'fs';
 import { mkdir, readdir, rename, rm, stat } from 'fs/promises';
@@ -7,7 +7,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pipeline } from 'stream/promises';
 import { createGunzip, createGzip, type Gzip } from 'zlib';
-import type { Readable } from 'stream';
+import { Readable } from 'stream';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ProviderRegistry } from './provider-registry.service';
@@ -20,9 +20,11 @@ import { CATEGORIES, withRetry } from './catalog-census.service';
 import { pageRows, type Paged, type RlGiftProduct } from './reloadly-census';
 import type { AirtimeOperator } from './intl-airtime';
 import {
-  EXPORT_PREFIX, bulkepinRow, exportFileName, gamesdropRow, headerLine, isExportFile, linkKey, PRICE_EXPORT_KEY, reloadlyGiftRows,
+  COLUMNS, EXPORT_PREFIX, bulkepinRow, exportFileName, gamesdropRow, headerLine, isExportFile, linkKey, PRICE_EXPORT_KEY, reloadlyGiftRows,
   reloadlyOperatorRows, rowLine, storedRow, type ExportRow, type StoredLink,
 } from './price-export';
+import { CARD_REVIEW_KEY, MAX_CARD_UPLOAD, parseCardReview, type CardReview } from './prepaid-card-snapshot';
+import { EXCLUDED } from './catalog-import';
 import { TOPUPS_LOCK_KEY } from './supplier-topups';
 
 /** قفل استيراد الشحن لم يُجدَّد منذ ساعة = ميت (كما في SupplierTopupsService). */
@@ -461,9 +463,77 @@ export class PriceExportService {
     return { name: name.replace(/\.gz$/, ''), body: file.pipe(gunzip), size: null };
   }
 
+  private cardReviewRunning = false;
+
+  async savedCardReview(): Promise<CardReview | null> {
+    const row = await this.prisma.systemSetting.findUnique({ where: { key: CARD_REVIEW_KEY } });
+    return (row?.value as unknown as CardReview | undefined) ?? null;
+  }
+
+  /** لقطة خاصة للموظفين؛ لا تُنشئ منتجات أو روابط ولا تُجري أي شراء. */
+  async refreshCardReview(actorId: string | null, uploaded?: Buffer): Promise<CardReview> {
+    if (this.cardReviewRunning) throw new ConflictException('تحديث البطاقات جارٍ الآن.');
+    this.cardReviewRunning = true;
+    let input: Readable | null = null;
+    try {
+      if (uploaded) {
+        if (!uploaded.length || uploaded.length > MAX_CARD_UPLOAD) throw new BadRequestException('حجم الملف غير مسموح.');
+        const raw = Readable.from([uploaded]);
+        if (uploaded[0] === 0x1f && uploaded[1] === 0x8b) {
+          const unzip = createGunzip();
+          raw.on('error', (e) => unzip.destroy(e));
+          unzip.on('close', () => raw.destroy());
+          input = raw.pipe(unzip);
+        } else input = raw;
+      } else {
+        const status = await this.status();
+        if (this.running || (status?.state === 'running' && !status.stale)) {
+          throw new ConflictException('انتظر اكتمال تصدير الأسعار.');
+        }
+        const file = await this.latestFile(true);
+        if (!file) throw new NotFoundException('لا يوجد ملف تصدير محفوظ. ارفع النسخة المضغوطة أو صدّر الأسعار.');
+        input = file.body;
+      }
+      let parsed: Awaited<ReturnType<typeof parseCardReview>>;
+      try {
+        parsed = await parseCardReview(input.setEncoding('utf8'), COLUMNS.map(([, label]) => label), EXCLUDED);
+      } catch {
+        throw new BadRequestException('ملف التصدير غير مكتمل أو غير صالح أو تجاوز حد المراجعة.');
+      }
+      // ملف جزئي لا يستبدل قائمة صحيحة. الفشل لا يحذف اللقطة السابقة.
+      if (!parsed.rows.length) throw new BadRequestException('لم تُعثر على عروض بطاقات مطابقة. لم تتغير القائمة السابقة.');
+      const review: CardReview = { ...parsed, savedAt: new Date().toISOString(), source: uploaded ? 'upload' : 'export' };
+      const latest = (r: CardReview) => Math.max(0, ...r.rows.map((x) => x.pricedAt ? Date.parse(x.pricedAt) || 0 : 0));
+      await this.prisma.$transaction(async (tx) => {
+        // قفل على المفتاح نفسه يمنع الكتابة المتزامنة من أكثر من خادم.
+        await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtext(${CARD_REVIEW_KEY}))`;
+        const old = await tx.systemSetting.findUnique({ where: { key: CARD_REVIEW_KEY } });
+        const previous = old?.value as unknown as CardReview | undefined;
+        if (previous?.rows?.length && latest(previous) > latest(review)) {
+          throw new ConflictException('هذه النسخة أقدم من القائمة المحفوظة.');
+        }
+        const value = review as unknown as Prisma.InputJsonValue;
+        await tx.systemSetting.upsert({
+          where: { key: CARD_REVIEW_KEY },
+          create: { key: CARD_REVIEW_KEY, value, group: 'providers', description: 'مراجعة عروض بطاقات الدفع', isPublic: false },
+          update: { value, isPublic: false },
+        });
+        await tx.auditLog.create({ data: {
+          userId: actorId, action: 'providers.prepaid_card_review.refresh', entityType: 'Provider',
+          after: { scanned: review.scanned, candidates: review.rows.length, source: review.source },
+        } });
+      });
+      return review;
+    } finally {
+      input?.destroy();
+      this.cardReviewRunning = false;
+    }
+  }
+
   async auditDownload(actorId: string | null, name: string) {
     await this.prisma.auditLog.create({
       data: { userId: actorId, action: 'providers.price_export.download', entityType: 'Provider', after: { file: name } },
     });
   }
 }
+

@@ -1,6 +1,8 @@
-import { Controller, Get, HttpCode, NotFoundException, Post, Query, Res, StreamableFile } from '@nestjs/common';
+import { BadRequestException, Controller, Get, HttpCode, NotFoundException, Post, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { MAX_CARD_UPLOAD } from './prepaid-card-snapshot';
 import type { Response } from 'express';
 
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
@@ -30,6 +32,26 @@ export class PriceExportController {
     return this.exporter.start(actorId ?? null);
   }
 
+  @RequirePermissions('providers.read') @Get('cards')
+  cards(@Res({ passthrough: true }) res: Response) {
+    res.setHeader('cache-control', 'no-store');
+    return this.exporter.savedCardReview();
+  }
+
+  @RequirePermissions('providers.write') @HttpCode(200) @Post('cards/refresh')
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  refreshCards(@CurrentUser('id') actorId?: string) {
+    return this.exporter.refreshCardReview(actorId ?? null);
+  }
+
+  @RequirePermissions('providers.write') @HttpCode(200) @Post('cards/upload')
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_CARD_UPLOAD, files: 1, fields: 0 } }))
+  uploadCards(@UploadedFile() file?: Express.Multer.File, @CurrentUser('id') actorId?: string) {
+    if (!file?.buffer?.length) throw new BadRequestException('اختر ملف تصدير أسعار PATRON.');
+    return this.exporter.refreshCardReview(actorId ?? null, file.buffer);
+  }
+
   @ApiOperation({ summary: 'Download the latest export (.csv.gz, or plain .csv with ?plain=1)' })
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @RequirePermissions('providers.read') @Get('file')
@@ -47,3 +69,4 @@ export class PriceExportController {
     return new StreamableFile(file.body, file.size !== null ? { length: file.size } : {});
   }
 }
+
