@@ -27,6 +27,7 @@ export const MAX_LOG_LINE = 7500;
 // ─── أشكال ردود Reloadly (كل الحقول اختيارية) ───
 
 export interface RlOperator {
+  logoUrls?: unknown;
   operatorId?: number;
   id?: number;
   name?: string;
@@ -50,6 +51,7 @@ export interface RlOperator {
 }
 
 export interface RlGiftProduct {
+  logoUrls?: unknown;
   productId?: number;
   productName?: string;
   global?: boolean;

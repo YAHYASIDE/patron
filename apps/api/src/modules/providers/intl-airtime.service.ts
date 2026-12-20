@@ -8,6 +8,7 @@ import { ProviderRegistry } from './provider-registry.service';
 import { ReloadlyAdapter } from './adapters/reloadly.adapter';
 import type { ProviderCredentials } from './adapters/provider-adapter.interface';
 import { withRetry } from './catalog-census.service';
+import { applyReloadlyArt, reloadlyLogo } from './reloadly-art';
 import { pageRows, type Paged } from './reloadly-census';
 import { followDecision, hasMetaKey, priceLockOf, type FollowContext, type FollowDecision } from './price-follow';
 import { currencyStepsOf, usdRatesOf } from './price-context';
@@ -206,6 +207,16 @@ export class IntlAirtimeService implements OnApplicationBootstrap {
       await this.ensureGames(category.id, offers, codes, games);
       counts.created += await this.create(provider.id, category.id, offers, games, state, pinVerified);
       await this.syncPrices(provider.id, rows, minMarginPercent, counts);
+      if (!adapter.isSandbox(creds)) {
+        const images = new Map<number, string>();
+        for (const op of rows) {
+          const logo = reloadlyLogo(op.logoUrls, 'airtime');
+          const id = Number(op.operatorId ?? op.id);
+          if (logo && Number.isSafeInteger(id) && id > 0) images.set(id, logo);
+        }
+        await applyReloadlyArt(this.prisma, provider.id, images, 'airtime')
+          .catch(() => this.log.warn('تعذر تحديث صور مشغلي Reloadly'));
+      }
       await this.touch(token);
       const pages = Array.isArray(res) ? 1 : Number(res?.totalPages ?? 0);
       if (Array.isArray(res) || !pageRows(res).length || page >= pages) {
