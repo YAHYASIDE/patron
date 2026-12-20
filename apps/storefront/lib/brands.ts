@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { ApiError, catalog } from './api';
+import { gameArtwork } from './brand-artwork';
 import { BULK_CATEGORIES, bulkOf } from './bulk';
 import { LoadMemo, loadAllPages, type Loaded, type LoadOptions } from './catalog-load';
 import aliases from './brand-aliases.json';
@@ -90,7 +91,7 @@ export function groupBrands(products: Product[]): Brand[] {
       ? PACK_ART.test(withImage.imageUrl) && !bulkOf(first.category?.slug)
         ? withImage.imageUrl.replace(PACK_ART, `/art/brand/${key}.svg`)
         : withImage.imageUrl
-      : null;
+      : gameArtwork(first.game?.nameEn) ?? gameArtwork(first.nameEn);
     brands.push({
       key,
       title,
