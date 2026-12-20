@@ -1,11 +1,13 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCurrency } from '@/lib/currency';
 import { groupBrands, useCatalog } from '@/lib/brands';
-import { useT } from '@/lib/i18n';
+import { useLang, useT } from '@/lib/i18n';
+import { getAccess, shop } from '@/lib/api';
+import type { Order } from '@/lib/types';
 import { bySection, topBrands } from '@/lib/sections';
 import { noteCatalog } from '@/lib/fresh';
 import { useRecent } from '@/lib/recent';
@@ -17,6 +19,69 @@ import { HistoryIcon, TrendIcon } from '@/components/discovery-icons';
 import Banners from '@/components/Banners';
 import BulkLinks from '@/components/BulkEntry';
 import CardsFront from '@/components/CardsFront';
+
+type PurchasedProduct = Pick<Order['items'][number], 'productId' | 'productNameAr' | 'productNameEn'>;
+
+/** Only the authenticated customer's own completed purchase history. No browser cache, codes or inputs. */
+function PurchasedAgain() {
+  const lang = useLang();
+  const [rows, setRows] = useState<PurchasedProduct[]>([]);
+  const session = useRef<string | null>(null);
+  useEffect(() => {
+    let generation = 0;
+    let alive = true;
+    const refresh = () => {
+      const access = getAccess();
+      const current = ++generation;
+      session.current = access;
+      setRows([]);
+      if (!access) return;
+      shop.orders({ limit: 30, status: 'COMPLETED' }).then((page) => {
+        if (!alive || current !== generation || getAccess() !== access) return;
+        const unique = new Map<string, PurchasedProduct>();
+        for (const order of page.data ?? []) {
+          if (order.status !== 'COMPLETED') continue;
+          for (const item of order.items ?? []) {
+            if (!item.productId || unique.has(item.productId) || ['REFUNDED', 'CANCELLED', 'CANCELED', 'FAILED'].includes(item.status)) continue;
+            unique.set(item.productId, { productId: item.productId, productNameAr: item.productNameAr, productNameEn: item.productNameEn });
+          }
+        }
+        setRows([...unique.values()].slice(0, 6));
+      }).catch(() => undefined);
+    };
+    const onSessionChange = () => { if (getAccess() !== session.current) refresh(); };
+    refresh();
+    window.addEventListener('storage', onSessionChange);
+    window.addEventListener('focus', onSessionChange);
+    return () => {
+      alive = false;
+      session.current = null;
+      window.removeEventListener('storage', onSessionChange);
+      window.removeEventListener('focus', onSessionChange);
+    };
+  }, []);
+  if (!rows.length || !session.current || session.current !== getAccess()) return null;
+  const title = lang === 'ar' ? 'اشترِ مرة أخرى' : lang === 'fr' ? 'Acheter à nouveau' : 'Buy again';
+  const all = lang === 'ar' ? 'كل الطلبات' : lang === 'fr' ? 'Toutes mes commandes' : 'All orders';
+  return (
+    <section className="mx-auto max-w-page px-4 pt-6">
+      <div className="surface rounded-2xl p-4 shadow-card sm:p-5">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="flex items-center gap-2 text-lg font-extrabold"><HistoryIcon size={20} />{title}</h2>
+          <Link href="/orders" className="text-sm font-bold text-teal hover:underline">{all}</Link>
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-3">
+          {rows.map((p) => (
+            <Link key={p.productId} href={`/products/${encodeURIComponent(p.productId)}`} className="surface-2 hairline flex min-h-16 items-center justify-between gap-2 rounded-xl border p-3 text-sm font-bold hover:border-teal">
+              <span className="min-w-0 break-words">{lang === 'ar' ? p.productNameAr || p.productNameEn : p.productNameEn || p.productNameAr}</span>
+              <span aria-hidden className="text-teal">↗</span>
+            </Link>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
 
 /** Tiles a section column shows before "عرض الكل". */
 const PER_SECTION = 8;
@@ -33,7 +98,7 @@ export default function HomePage() {
 
   useEffect(() => noteCatalog(brands), [brands]);
 
-  const top = topBrands(brands);
+  const top = [...new Map([...topBrands(brands), ...brandsByKeys(brands, ['sub-shahid', 'sub-anghami'])].map((b) => [b.key, b])).values()];
   const sections = bySection(brands);
 
   return (
@@ -67,6 +132,7 @@ export default function HomePage() {
       </section>
 
       <Banners brands={brands} />
+      <PurchasedAgain />
 
       {/* بطاقات الدول الأخرى في الواجهة (طلب المالك): الأشهر أولًا، وزر الأقسام */}
       <CardsFront />
