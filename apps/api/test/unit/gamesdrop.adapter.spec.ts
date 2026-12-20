@@ -1,4 +1,6 @@
 import { randomUUID } from 'crypto';
+import { matchesVoucherCatalog, voucherApproved } from '../../src/modules/providers/prepaid-voucher-policy';
+import { funded } from '../../src/modules/providers/supplier-balance';
 import { GamesDropAdapter } from '../../src/modules/providers/adapters/gamesdrop.adapter';
 import { FulfilRequest, ProviderCredentials } from '../../src/modules/providers/adapters/provider-adapter.interface';
 
@@ -288,7 +290,10 @@ describe('Rewarble voucher purchase guards', () => {
   const approved: ProviderCredentials = { ...creds, config: { countryCode: 'MR', rewarbleMrApproval: {
     country: 'MR', merchantReference: 'test-merchant-authorization', issuerReference: 'test-issuer-confirmation',
   } } };
-  const voucher = req({ providerSku: 'RWMC-101', inputs: {} });
+  const voucher = req({ providerSku: 'RWMC-101-USD-10', inputs: {} });
+  const liveOffer = { offerGroupId: 101, productName: 'Rewarble MasterCard GLB', offerGroupName: 'Rewarble MasterCard $10 Gift Card',
+    regionName: 'Global', countryCompatibility: 'allowed', inStock: true };
+  const live = resp({ count: 1, rows: [liveOffer] });
   const validQuote = { isReturnDataForCustomer: true, isRequiredGameUserId: false, isRequiredGameServerId: false };
   afterEach(() => {
     // @ts-expect-error test cleanup
@@ -313,12 +318,25 @@ describe('Rewarble voucher purchase guards', () => {
     expect(fn.mock.calls.some(([u]) => String(u).includes('create-order'))).toBe(false);
   });
   it('refuses unknown currency on a live balance', async () => {
-    const fn = mockApi({ '/api/v1/offers/find-one': [resp(quote(validQuote))], '/api/v1/offers/balance': [resp({ balance: 100 })] });
+    const fn = mockApi({ '/api/v1/offers/find-one': [resp(quote(validQuote))], '/api/v1/offers/sync': [live], '/api/v1/offers/balance': [resp({ balance: 100 })] });
     expect(await adapter.fulfil(voucher, approved)).toMatchObject({ status: 'FAILED', errorCode: 'balance_short' });
     expect(fn.mock.calls.some(([u]) => String(u).includes('create-order'))).toBe(false);
   });
+  it('blocks a supplier changing the face value without changing the price', async () => {
+    const fn = mockApi({ '/api/v1/offers/find-one': [resp(quote(validQuote))],
+      '/api/v1/offers/sync': [resp({ count: 1, rows: [{ ...liveOffer, offerGroupName: 'Rewarble MasterCard $5 Gift Card' }] })] });
+    expect(await adapter.fulfil(voucher, approved)).toMatchObject({ status: 'FAILED', errorCode: 'voucher_ineligible' });
+    expect(fn.mock.calls.some(([u]) => String(u).includes('create-order'))).toBe(false);
+  });
+  it('does not treat unknown balance or unsupported approval as sufficient', () => {
+    expect(funded({ code: 'gamesdrop', balance: 100, balanceAt: null, balanceCurrency: null }, 1, Date.now(), true)).toBe(false);
+    expect(voucherApproved({ ...approved.config, countryCode: 'ML' })).toBe(false);
+    expect(matchesVoucherCatalog(voucher.providerSku, { sku: '101', productName: 'Rewarble MasterCard GLB',
+      offerName: 'Rewarble MasterCard $10 Gift Card', countryCompatibility: 'allowed', region: 'Global', inStock: true, needsPlayerId: false, needsServer: false })).toBe(true);
+  });
   it('does not treat a completed supplier reply without a code as delivery', async () => {
     mockApi({ '/api/v1/offers/find-one': [resp(quote(validQuote))],
+      '/api/v1/offers/sync': [live],
       '/api/v1/offers/balance': [resp({ balance: 12, currency: { code: 'USD' } })],
       '/api/v1/offers/create-order': [resp({ orderId: 88, status: 'COMPLETED', isReturnDataForCustomer: false })],
       '/api/v1/offers/order-status': [resp({ orderId: 88, status: 'COMPLETED' }), resp({ orderId: 88, status: 'COMPLETED', key: 'TEST-VOUCHER' })],
