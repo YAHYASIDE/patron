@@ -13,10 +13,11 @@ import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { ComparedQuote, LiveQuoteService } from './live-quote.service';
 import { TrialModeService } from '../catalog/trial-mode.service';
 import { trialOpens } from '../catalog/trial-mode';
-import { BALANCE_SHARE } from './intl-airtime';
+import { TRIAL_BALANCE_SHARE as BALANCE_SHARE } from './supplier-balance';
 import { PIN_REF_PREFIX } from './adapters/reloadly.adapter';
 import { isVoucherSku } from './prepaid-voucher-policy';
-import { funded } from './supplier-balance';
+import { funded, purchaseFunded } from './supplier-balance';
+import { parseBalanceFailure } from './balance-failure';
 import { SensitiveInputsService } from './sensitive-inputs.service';
 import { isPurged, safeToken, scrubSecrets, secretsOf, withoutSupplierText } from './sensitive-inputs';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
@@ -250,6 +251,7 @@ export class ProviderEngine {
     const inputs = this.decryptInputs(item.inputs);
     let lastError = 'Fulfilment failed';
     let previousProviderCode: string | undefined;
+    const balanceBlocks: Array<{ providerId: string; message: string }> = [];
 
     for (const candidate of candidates) {
       const supplier = await this.registry.credentialsFor(candidate.providerId);
@@ -280,6 +282,7 @@ export class ProviderEngine {
       // الصحة، بلا سؤال حي (القراءة الحية الأشدّ في وضع التجربة أدناه). استئناف طلب مفتوح لا يُفحص.
       if (!open && !funded(candidate.provider, Number(candidate.providerCost) * item.quantity, Date.now(), isVoucherSku(candidate.providerSku))) {
         lastError = `balance_short: ${code} balance ${Number(candidate.provider.balance)} ${candidate.provider.balanceCurrency ?? '?'} does not cover ${Number(candidate.providerCost) * item.quantity} USD`;
+        balanceBlocks.push({ providerId: candidate.providerId, message: lastError });
         previousProviderCode = code;
         continue;
       }
@@ -291,6 +294,7 @@ export class ProviderEngine {
         const short = await this.balanceShortfall(candidate.provider, supplier, Number(candidate.providerCost) * item.quantity);
         if (short) {
           lastError = `balance_guard: ${code} ${short}`;
+          balanceBlocks.push({ providerId: candidate.providerId, message: lastError });
           previousProviderCode = code;
           continue;
         }
@@ -321,7 +325,7 @@ export class ProviderEngine {
       this.logger.warn(`Provider ${candidate.providerId} failed for item ${item.id}, trying next: ${lastError}`);
     }
 
-    return this.fail(item.id, 'all_providers_failed', lastError);
+    return this.fail(item.id, 'all_providers_failed', lastError, balanceBlocks);
   }
 
   /**
@@ -697,6 +701,7 @@ export class ProviderEngine {
       select: {
         id: true, orderId: true, productId: true, quantity: true, status: true, deferred: true,
         awaitingBalanceAt: true, deferredDeadline: true, deferredRefundId: true,
+        product: { select: { isActive: true, metadata: true } },
         order: {
           select: {
             paidAt: true, status: true,
@@ -717,7 +722,8 @@ export class ProviderEngine {
     const candidates = await this.registry.candidatesFor(item.productId);
     // بلا رابط صالح: الفشل المعتاد (no_provider) يتولاه الموظف
     if (candidates.length === 0 || candidates.some(c => isVoucherSku(c.providerSku))) return null;
-    if (candidates.some((c) => funded(c.provider, Number(c.providerCost) * item.quantity, Date.now(), isVoucherSku(c.providerSku)))) return null;
+    const half = (await this.trial?.enabled()) || trialOpened(item);
+    if (candidates.some((c) => purchaseFunded(c.provider, Number(c.providerCost) * item.quantity, Date.now(), half, isVoucherSku(c.providerSku)))) return null;
     const settings = await this.deferredSettings.settings();
     if (!item.deferred && !settings.enabled) return null;
 
@@ -1417,13 +1423,26 @@ export class ProviderEngine {
     });
   }
 
-  private async fail(itemId: string, code: string, message: string): Promise<FulfilmentResult> {
+  private async fail(itemId: string, code: string, message: string, balanceBlocks: Array<{ providerId: string; message: string }> = []): Promise<FulfilmentResult> {
     this.metrics.fulfilmentAttempts.inc({ result: 'failed' });
     // شرطي: لا يقلب فشلُ المورّد بندًا سلّمه موظف يدويًا إلى «فشل»
-    await this.prisma.orderItem.updateMany({
+    const updated = await this.prisma.orderItem.updateMany({
       where: { id: itemId, status: { in: ['PENDING', 'PROCESSING'] } },
       data: { status: 'FAILED', claimedAt: null, lastError: `${code}: ${message}`.slice(0, 500) },
     });
+    // لا تنبيه عن مورّد بديل إذا نجحت عملية الشراء لاحقًا؛ ولا عن بند حسمه موظف بالتزامن.
+    if (updated?.count) for (const block of balanceBlocks) {
+      const info = parseBalanceFailure(block.message);
+      await this.urgent(itemId, block.providerId, {
+        type: 'supplier.balance_order_failed',
+        dedupeKey: `supplier.balance_order_failed:${itemId}:${block.providerId}`,
+        title: (o) => `فشل طلب مدفوع بسبب رصيد ${info?.code ?? 'المورّد'} — ${o}`,
+        body: ({ product, supplier }) => `تعذّر شراء ${product} من ${supplier} بسبب قيد الرصيد. ` +
+          (info?.shortUsd != null ? `المبلغ الناقص وقت الفحص: ${info.shortUsd.toFixed(2)} دولار. ` : 'تحقّق من رصيد المورّد وحدود الصرف. ') +
+          'راجع الطلب قبل إعادة المحاولة أو الاسترجاع؛ لا يُطلب من الزبون الدفع مجددًا.',
+        data: { code: info?.code ?? null, requiredUsd: info?.requiredUsd ?? null, shortUsd: info?.shortUsd ?? null },
+      });
+    }
     return { status: 'FAILED', error: message };
   }
 
