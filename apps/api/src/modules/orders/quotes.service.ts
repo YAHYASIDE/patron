@@ -10,6 +10,7 @@ import { ZERO, sum } from '../../common/money/money';
 import { currencyNotOffered, servedMarkets } from '../markets/served-markets';
 import { CreateQuoteDto, CreateQuoteItemDto } from './dto/order.dto';
 import { SUPPLY_CHECK, SupplyCheck } from './supply-check';
+import { isVoucherSku } from '../providers/prepaid-voucher-policy';
 import { requiresSecretLogin } from '../providers/sensitive-inputs';
 import { trialSellable, trialUnavailable, visibleWhere } from '../catalog/trial-mode';
 import { TrialModeService } from '../catalog/trial-mode.service';
@@ -84,7 +85,8 @@ export class QuotesService {
     // مندوب نشط مفعّل له سعر الجملة والإعداد العام مشغّل → يُسعَّر بالجملة. العرض «جملة» (محفظة فقط، بلا كوبون
     // ولا عمولة) فقط إن نزل بند واحد على الأقل فعلًا تحت سعر الزبون؛ وإلا فهو عرض زبون عادي بكل وسائل الدفع.
     const wholesale = (await this.wholesale?.quoteContext(userId, currency)) ?? null;
-    const pricedLines = await Promise.all(dto.items.map((item) => this.priceItem(item, currency, wholesale)));
+    const pricedLines = await Promise.all(dto.items.map((item) => this.priceItem(item, currency, wholesale, user.country === 'MR' && !!user.phone?.startsWith('+222'))));
+    if (dto.couponCode && pricedLines.some((p) => p.strictVoucher)) throw new BadRequestException('لا تُطبّق الخصومات على قسائم الدفع.');
     const isWholesale = !!wholesale && pricedLines.some((p) => p.wholesaleApplied);
     const priced = isWholesale ? pricedLines : pricedLines.map((p) => ({ ...p, listUnitPrice: null }));
     const priceTier = isWholesale ? PriceTier.WHOLESALE : PriceTier.RETAIL;
@@ -128,7 +130,7 @@ export class QuotesService {
     let deferred: boolean[] = [];
     if (this.supply) {
       const verdict = await this.supply.assertFeasible(
-        priced.map((p) => ({ productId: p.productId, productNameAr: p.productNameAr, delivery: p.delivery, quantity: p.quantity, unitPrice: p.unitPrice })),
+        priced.map((p) => ({ productId: p.productId, productNameAr: p.productNameAr, delivery: p.delivery, quantity: p.quantity, unitPrice: p.unitPrice, strictVoucher: p.strictVoucher })),
         { fxRate: rate, ...capTerms },
       );
       deferred = verdict?.deferred ?? [];
@@ -227,9 +229,9 @@ export class QuotesService {
    * quantity, send the customer back to a missing field) and still complete
    * the rest of the order instead of failing as a whole.
    */
-  private async priceItem(item: CreateQuoteItemDto, currency: string, wholesale: WholesaleQuoteContext | null = null) {
+  private async priceItem(item: CreateQuoteItemDto, currency: string, wholesale: WholesaleQuoteContext | null = null, voucherMarket = false) {
     try {
-      return await this.priceItemOrThrow(item, currency, wholesale);
+      return await this.priceItemOrThrow(item, currency, wholesale, voucherMarket);
     } catch (err) {
       if (!(err instanceof BadRequestException)) throw err;
       const body = err.getResponse();
@@ -243,7 +245,7 @@ export class QuotesService {
     }
   }
 
-  private async priceItemOrThrow(item: CreateQuoteItemDto, currency: string, wholesale: WholesaleQuoteContext | null = null) {
+  private async priceItemOrThrow(item: CreateQuoteItemDto, currency: string, wholesale: WholesaleQuoteContext | null = null, voucherMarket = false) {
     const trial = (await this.trial?.enabled()) ?? false;
     const product = await this.prisma.product.findFirst({
       where: { id: item.productId, deletedAt: null, ...visibleWhere(trial) },
@@ -262,6 +264,11 @@ export class QuotesService {
       throw new BadRequestException({ message: `Product ${item.productId} is unavailable`, error: 'PRODUCT_UNAVAILABLE' });
     }
     const named = { productNameAr: product.nameAr };
+    if (isVoucherSku(product.sku) && (!voucherMarket || currency !== 'MRU' || wholesale || !this.supply ||
+      product.delivery !== DeliveryMode.AUTO_PROVIDER || product.providers.length !== 1 ||
+      !isVoucherSku(product.providers[0].providerSku) || item.quantity !== 1 || product.isActive !== true)) {
+      throw new BadRequestException({ error: 'PRODUCT_UNAVAILABLE', message: 'هذه القسيمة متاحة فقط للزبون المؤهل في موريتانيا.', ...named });
+    }
     if (item.quantity > product.maxPerOrder) {
       throw new BadRequestException({
         message: `${product.nameEn}: maximum ${product.maxPerOrder} per order`,
@@ -315,6 +322,7 @@ export class QuotesService {
 
     return {
       productId: product.id,
+      strictVoucher: isVoucherSku(product.sku),
       productNameAr: product.nameAr,
       productNameEn: product.nameEn,
       quantity: item.quantity,
