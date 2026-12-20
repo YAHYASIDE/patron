@@ -19,6 +19,7 @@ import { HistoryIcon, TrendIcon } from '@/components/discovery-icons';
 import Banners from '@/components/Banners';
 import BulkLinks from '@/components/BulkEntry';
 import CardsFront from '@/components/CardsFront';
+import PaymentCardsEntry from '@/components/PaymentCardsEntry';
 
 type PurchasedProduct = Pick<Order['items'][number], 'productId' | 'productNameAr' | 'productNameEn'>;
 
@@ -133,6 +134,7 @@ export default function HomePage() {
 
       <Banners brands={brands} />
       <PurchasedAgain />
+      <PaymentCardsEntry />
 
       {/* بطاقات الدول الأخرى في الواجهة (طلب المالك): الأشهر أولًا، وزر الأقسام */}
       <CardsFront />
@@ -210,3 +212,4 @@ export default function HomePage() {
     </div>
   );
 }
+
