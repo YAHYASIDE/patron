@@ -744,7 +744,8 @@ export function searchWords(search: string): Prisma.ProductWhereInput {
   // GTA is a standalone alias, not a substring of unrelated names (e.g. NotGTAV).
   // Retain the AND wrapper used by publicWhere and all existing visibility filters.
   const normalized = search.trim().replace(/\s+/g, ' ');
-  if (/^(gta|جي تي (?:اي|أي|إي|ايه|إيه|أيه))$/i.test(normalized)) {
+  const arabicGta = ['جي تي اي', 'جي تي أي', 'جي تي إي', 'جي تي ايه', 'جي تي إيه', 'جي تي أيه'];
+  if (normalized.toLowerCase() === 'gta' || arabicGta.includes(normalized)) {
     return {
       AND: [{ OR: [
         { nameEn: { contains: 'Grand Theft Auto', mode: 'insensitive' as const } },
@@ -753,8 +754,7 @@ export function searchWords(search: string): Prisma.ProductWhereInput {
         { nameEn: { startsWith: 'GTA ', mode: 'insensitive' as const } },
         { nameEn: { contains: ' GTA ', mode: 'insensitive' as const } },
         { nameEn: { startsWith: 'GTA:', mode: 'insensitive' as const } },
-        { nameAr: { contains: 'جي تي اي' } },
-        { nameAr: { contains: 'جي تي إيه' } },
+        ...arabicGta.map((name) => ({ nameAr: { contains: name } })),
       ] }],
     };
   }
