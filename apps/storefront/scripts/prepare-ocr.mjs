@@ -4,7 +4,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 
@@ -28,6 +28,7 @@ try {
     : execFileSync('npm', args, { cwd, encoding: 'utf8' });
   const packs = JSON.parse(output);
   mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, '.gitignore'), '*\n');
   for (const [id, hash, files] of assets) {
     const file = basename(packs.find(p => p.id === id).filename);
     if (createHash('sha512').update(readFileSync(join(cwd, file))).digest('base64') !== hash) {
