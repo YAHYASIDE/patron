@@ -193,6 +193,18 @@ describe('ProductsService', () => {
       ] }]);
     });
 
+    it.each(['GTA', '  gta  ', 'جي تي اي', 'جي تي إيه'])('matches the GTA alias %s without removing public filters', async (search) => {
+      await service.findAllPublic(query({ category: 'pc-keys', search }));
+      const where = prisma.product.findMany.mock.calls[0][0].where;
+      expect(where).toMatchObject({ deletedAt: null, isActive: true, category: { slug: 'pc-keys' } });
+      expect(where.AND).toHaveLength(1);
+      expect(where.AND[0].OR).toEqual(expect.arrayContaining([
+        { nameEn: { contains: 'Grand Theft Auto', mode: 'insensitive' } },
+        { nameEn: { startsWith: 'GTA ', mode: 'insensitive' } },
+      ]));
+      expect(where.AND[0].OR).not.toContainEqual({ nameEn: { contains: search.trim(), mode: 'insensitive' } });
+    });
+
     it('a category by its slug, or everything but one (the shop loads the catalog without the Steam keys)', async () => {
       await service.findAllPublic(query({ category: 'pc-keys' }));
       expect(prisma.product.findMany.mock.calls[0][0].where).toMatchObject({ category: { slug: 'pc-keys' } });
