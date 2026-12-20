@@ -8,7 +8,10 @@ const row = (patch: Record<number, string> = {}) => {
   for (const [key, v] of Object.entries(patch)) r[Number(key)] = v;
   return r;
 };
-async function* chunks(s: string) { for (let i = 0; i < s.length; i += 7) yield s.slice(i, i + 7); }
+// محاكاة وصول أجزاء الملف بصورة غير متزامنة.
+async function* chunks(s: string) {
+  for (let i = 0; i < s.length; i += 7) yield await Promise.resolve(s.slice(i, i + 7));
+}
 const parse = (...rs: string[][]) => parseCardReview(chunks('\uFEFF' + csvLine(headers) + rs.map(csvLine).join('')), headers, EXCLUDED);
 
 describe('مراجعة عروض بطاقات الدفع', () => {
@@ -33,4 +36,3 @@ describe('مراجعة عروض بطاقات الدفع', () => {
     await expect(parseCardReview(chunks(csvLine(headers) + '"unfinished'), headers, EXCLUDED)).rejects.toThrow();
   });
 });
-
