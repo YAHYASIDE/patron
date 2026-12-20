@@ -2,12 +2,13 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { auth, shop } from '@/lib/api';
+import { auth, catalog, shop } from '@/lib/api';
+import type { Product } from '@/lib/types';
 import { agentApi, type AgentCommission } from '@/lib/agent';
 import { useFetch } from '@/lib/hooks';
 import { getCurrency } from '@/lib/currency';
 import { locale, money, num } from '@/lib/format';
-import { tNow, useT } from '@/lib/i18n';
+import { tNow, useLang, useT } from '@/lib/i18n';
 import { CopyIcon, ShareIcon } from '@/components/discovery-icons';
 import { CheckIcon } from '@/components/icons';
 
@@ -119,6 +120,7 @@ function AgentDashboard() {
         </section>
       </div>
 
+      {a.isActive && <ProductShare code={a.code} />}
       {a.wholesale?.enabled && <WholesaleBox month={a.wholesale.month} />}
 
       <section className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -203,6 +205,75 @@ function AgentDashboard() {
         </section>
       )}
     </Shell>
+  );
+}
+
+/** رابط تسويق لمنتج متوفر، باستعمال نظام الإحالة الحالي دون أي تغيير مالي. */
+function ProductShare({ code }: { code: string }) {
+  const t = useT();
+  const lang = useLang();
+  const labels = lang === 'ar'
+    ? { title: 'سوّق منتجًا برابطك', hint: 'ابحث واختر منتجًا متاحًا، ثم أرسل رابطه إلى زبون جديد. يُحتسب وفق قواعد الإحالة الحالية.', empty: 'لا توجد منتجات متاحة في هذه النتائج.', select: 'اختر المنتج' }
+    : lang === 'fr'
+      ? { title: 'Partagez un produit avec votre lien', hint: 'Recherchez un produit disponible et envoyez son lien à un nouveau client. Les règles de parrainage actuelles s’appliquent.', empty: 'Aucun produit disponible dans ces résultats.', select: 'Choisir le produit' }
+      : { title: 'Promote a product with your link', hint: 'Find an available product and share its link with a new customer. Existing referral rules apply.', empty: 'No available products in these results.', select: 'Select product' };
+  const [query, setQuery] = useState('');
+  const [rows, setRows] = useState<Product[] | null>(null);
+  const [picked, setPicked] = useState<Product | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function search() {
+    const term = query.trim();
+    if (busy || term.length < 2 || term.length > 80) return;
+    setBusy(true);
+    setFailed(false);
+    setRows(null);
+    setPicked(null);
+    try {
+      const result = await catalog.products({ search: term, currency: getCurrency(), limit: 20 });
+      setRows(result.data.filter((p) => p.inStock === true));
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="surface mt-4 rounded-2xl p-5 shadow-card">
+      <h2 className="text-base font-bold">{labels.title}</h2>
+      <p className="mt-1 text-sm text-muted">{labels.hint}</p>
+      <form className="mt-3 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); void search(); }}>
+        <input
+          aria-label={t('عن ماذا تبحث؟')}
+          placeholder={t('عن ماذا تبحث؟')}
+          value={query}
+          maxLength={80}
+          disabled={busy}
+          onChange={(e) => { setQuery(e.target.value); setRows(null); setPicked(null); setFailed(false); }}
+          className="surface-2 min-w-0 flex-1 rounded-xl border border-[rgb(var(--line))] px-3 py-2.5 text-sm"
+        />
+        <button type="submit" disabled={busy || query.trim().length < 2} className="rounded-xl bg-teal px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">
+          {busy ? t('جارٍ التحميل…') : t('بحث')}
+        </button>
+      </form>
+      {failed && <div className="mt-3"><ErrorBox text={t('حدث خطأ غير متوقّع.')} /></div>}
+      {rows?.length === 0 && <p className="mt-3 text-sm text-muted" role="status">{labels.empty}</p>}
+      {rows && rows.length > 0 && (
+        <ul className="mt-3 max-h-72 space-y-2 overflow-y-auto" aria-label={labels.select}>
+          {rows.map((p) => (
+            <li key={p.id}>
+              <button type="button" aria-pressed={picked?.id === p.id} onClick={() => setPicked(p)} className={'flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-start text-sm ' + (picked?.id === p.id ? 'border-teal text-teal' : 'border-[rgb(var(--line))]')}>
+                <span className="min-w-0 break-words font-bold">{p.nameAr || p.nameEn}</span>
+                <span className="tnum flex-none text-xs">{money(p.sellPrice, p.currency)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {picked && <ShareRow key={picked.id} sharePath={`/products/${encodeURIComponent(picked.id)}?ref=${encodeURIComponent(code)}`} shareLink={null} />}
+    </section>
   );
 }
 
