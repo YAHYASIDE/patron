@@ -101,6 +101,11 @@ describe('Money flows (e2e)', () => {
 
     const mine = await as(customer).get(`/orders/${order.id}`).expect(200);
     const list = await as(customer).get('/orders').expect(200);
+    const listed = list.body.data.find((row: { id: string }) => row.id === order.id);
+    expect(listed?.items).toEqual(expect.arrayContaining([expect.objectContaining({ productId })]));
+    const listedItem = listed.items.find((item: { productId: string }) => item.productId === productId);
+    expect(listedItem).not.toHaveProperty('inputs');
+    expect(listedItem).not.toHaveProperty('results');
     for (const body of [JSON.stringify(mine.body), JSON.stringify(list.body)]) {
       expect(body).not.toContain('ملاحظة داخلية');
       expect(body).not.toContain('adminNote');
