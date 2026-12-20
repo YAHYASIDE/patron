@@ -1,5 +1,7 @@
 'use client';
 
+import CatalogArt from '@/components/CatalogArt';
+
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -181,12 +183,7 @@ export default function OrdersPage() {
               className="surface flex items-center gap-3 rounded-2xl p-3.5 shadow-card transition hover:shadow-float active:scale-[0.99]"
             >
               <span className="grid h-14 w-14 flex-none place-items-center overflow-hidden rounded-xl bg-[rgb(var(--surface-2))] text-muted">
-                {img ? (
-                  // eslint-disable-next-line @next/next/no-img-element -- local vector art
-                  <img src={img} alt="" loading="lazy" className="h-full w-full object-cover" />
-                ) : (
-                  <BagIcon size={24} />
-                )}
+                {first ? <CatalogArt title={name(first)} src={img} /> : <BagIcon size={24} />}
               </span>
               <div className="min-w-0 flex-1">
                 {/* what was bought first (the name in full, up to two lines), then where it stands */}
