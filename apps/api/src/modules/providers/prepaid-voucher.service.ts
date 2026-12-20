@@ -5,7 +5,7 @@ import { GamesDropAdapter } from './adapters/gamesdrop.adapter';
 import { ProviderRegistry } from './provider-registry.service';
 import { PriceExportService } from './price-export.service';
 import { CardCandidate } from './prepaid-card-snapshot';
-import { isVoucherSku, voucherApproved, VOUCHER_APPROVAL } from './prepaid-voucher-policy';
+import { voucherIdentity, makeVoucherSku, matchesVoucherCatalog, voucherApproved, VOUCHER_APPROVAL } from './prepaid-voucher-policy';
 import { funded } from './supplier-balance';
 
 type Preparation = { created: number; enabled: number; skipped: number; errors: number; approved: boolean; finishedAt?: string };
@@ -34,7 +34,7 @@ export class PrepaidVoucherService {
   }
 
   /** An explicit owner-only action. Credential secrets are unchanged; the approval is documentary metadata. */
-  async start(actorId: string | null, approval?: { merchantReference: string; issuerReference: string }) {
+  start(actorId: string | null, approval?: { merchantReference: string; issuerReference: string }) {
     if (this.running) throw new ConflictException('تحضير القسائم جارٍ.');
     if (approval && (typeof approval.merchantReference !== 'string' || typeof approval.issuerReference !== 'string'
       || approval.merchantReference.trim().length < 8 || approval.issuerReference.trim().length < 8
@@ -76,9 +76,9 @@ export class PrepaidVoucherService {
       }
       result.approved = voucherApproved(creds.config);
       for (const r of saved.rows) {
-        const sku = 'RWMC-' + r.offerId;
+        const sku = makeVoucherSku(r.offerId, r.currency, r.face);
         const o = all.get(r.offerId);
-        if (!isVoucherSku(sku) || !o || !o.inStock || o.needsPlayerId || o.needsServer || o.countryCompatibility !== 'allowed'
+        if (!voucherIdentity(sku) || !o || !matchesVoucherCatalog(sku, o)
           || !matched(r, o.productName, o.offerName, o.region)) { result.skipped++; continue; }
         try {
           const quote = await adapter.quoteVoucherOffer(creds, sku);

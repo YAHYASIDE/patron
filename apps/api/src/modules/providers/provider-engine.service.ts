@@ -218,6 +218,13 @@ export class ProviderEngine {
         })
       : await this.registry.candidatesFor(item.productId);
 
+    if (isVoucherSku(item.product?.sku) || candidates.some(c => isVoucherSku(c.providerSku))) {
+      if (!isVoucherSku(item.product?.sku) || candidates.length !== 1 || !candidates[0].isActive ||
+        candidates[0].providerSku !== item.product.sku || candidates[0].provider.code !== 'gamesdrop') {
+        return this.fail(item.id, 'voucher_ineligible', 'The voucher supplier mapping is not confirmed');
+      }
+    }
+
     if (candidates.length === 0) {
       if (released) {
         return this.fail(item.id, 'pinned_supplier_unavailable',
@@ -1100,7 +1107,7 @@ export class ProviderEngine {
     return this.prisma.orderItem.findUniqueOrThrow({
       where: { id: orderItemId },
       // ظهور المنتج: ما فتحه وضع التجربة يُفحص رصيد مورّده قبل الشراء
-      include: { inputs: true, order: { select: CAP_ORDER_SELECT }, product: { select: { isActive: true, metadata: true } } },
+      include: { inputs: true, order: { select: CAP_ORDER_SELECT }, product: { select: { isActive: true, metadata: true, sku: true } } },
     });
   }
 

@@ -79,12 +79,13 @@ export class SupplyFeasibilityService implements SupplyCheck {
       // القسائم المالية لا تُباع عند جهل المورد أو انقطاعه، ولا بالتسليم المؤجل.
       const strict = line.strictVoucher || all.some((l) => isVoucherSku(l.providerSku));
       if (strict) {
+        if (all.length !== 1) throw new BadRequestException({ error: 'PRODUCT_UNAVAILABLE', message: UNFUNDED_MESSAGE, productId: line.productId });
         const valid = all.filter((l) => isVoucherSku(l.providerSku) && l.provider.code === 'gamesdrop'
           && funded(l.provider, Number(l.providerCost) * line.quantity, now, true));
         const guards = valid.map((l) => purchaseCap({ unitPrice: line.unitPrice,
           order: { fxRate: ctx.fxRate, fxMarkup: ctx.fxMarkup ?? null, wholesaleMinMarginPercent: ctx.wholesaleMinMarginPercent ?? null } }, l.providerCost));
         const quotes = valid.length ? await this.live.quoteMany(valid, { quantity: line.quantity, maxAgeMs: 0 }) : [];
-        if (line.quantity !== 1 || !quotes.some((q, i) => q.ok && judgeQuote(q, guards[i]) === 'fits')) {
+        if (line.quantity !== 1 || !quotes.some((q, i) => q.ok && q.cost >= Number(valid[i].providerCost) * 0.99 && judgeQuote(q, guards[i]) === 'fits')) {
           throw new BadRequestException({ error: 'PRODUCT_UNAVAILABLE', message: UNFUNDED_MESSAGE, productId: line.productId, productNameAr: line.productNameAr });
         }
         continue;
