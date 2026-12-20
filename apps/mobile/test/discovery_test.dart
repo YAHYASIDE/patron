@@ -16,6 +16,11 @@ void main() {
     }
   });
 
+  test('رصيد ستيم يأخذ غلاف ألعاب', () {
+    const steam = CatalogProduct(sku: 'GC-STEAM', name: 'رصيد ستيم', price: '1', currency: 'MRU', available: true);
+    expect(coverFor(steam), 0);
+  });
+
   test('روابط الصور المسموحة ومسارات أدوات المتجر', () {
     for (final value in [
       null,
