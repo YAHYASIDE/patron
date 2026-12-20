@@ -11,7 +11,7 @@ import { money } from '@/lib/format';
 import { play } from '@/lib/sounds';
 import { tNow, useLang, useT } from '@/lib/i18n';
 import type { GameInput, Product } from '@/lib/types';
-import { simpleName, TN_NETWORKS, tunisianNetworks } from '@/lib/discovery';
+import { airtimeCountryKey, simpleName, TN_NETWORKS, tunisianNetworks } from '@/lib/discovery';
 import { VisualSearch } from '@/components/VisualSearch';
 import CatalogArt from '@/components/CatalogArt';
 import { CartIcon, CloseIcon, SearchIcon } from './icons';
@@ -188,13 +188,14 @@ function Countries({ initial }: { initial: string }) {
   const waiting = !!query && !result;
   const shown = useMemo(() => {
     const needle = simpleName(q);
+    const exactKey = airtimeCountryKey(q);
     const map = new Map<string, CardBrand>();
     for (const c of all ?? []) {
-      if (!needle || c.key === needle || simpleName(c.nameAr).includes(needle) || simpleName(c.nameEn).includes(needle)) {
+      if (exactKey ? c.key === exactKey : !needle || c.key === needle || simpleName(c.nameAr).includes(needle) || simpleName(c.nameEn).includes(needle)) {
         map.set(c.key, c);
       }
     }
-    for (const c of result?.list ?? []) map.set(c.key, c);
+    for (const c of result?.list ?? []) if (!exactKey || c.key === exactKey) map.set(c.key, c);
     return Array.from(map.values()).sort((a, b) => a.nameAr.localeCompare(b.nameAr, lang));
   }, [all, q, lang, result]);
   const directory = !!all && !failed && tunisianNetworks(q).length > 0;

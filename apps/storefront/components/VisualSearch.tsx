@@ -93,7 +93,7 @@ export function VisualSearch({ onSearch }: { onSearch: (term: string) => void })
     let ready = false;
     try {
       await drawPhoto(file, canvas, signal);
-      signal.throwIfAborted();
+      if (signal.aborted) return;
       ready = true;
       setPreview(true);
       const result = await readPhoto(canvas, signal);
