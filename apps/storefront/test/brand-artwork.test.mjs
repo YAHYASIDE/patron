@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { cardArtwork, gameArtwork } from '../lib/brand-artwork.ts';
 
 test('curated images match exact brand keys and preserve existing artwork', () => {
-  assert.match(cardArtwork('ticketmaster'), /^https:///);
+  assert.ok(cardArtwork('ticketmaster').startsWith('https://'));
   assert.equal(cardArtwork('ticketmaster', '/art/intl-card.svg'), cardArtwork('ticketmaster'));
   assert.equal(cardArtwork('ticketmaster', '/art/sup-ticketmaster.svg'), '/art/sup-ticketmaster.svg');
   assert.equal(cardArtwork('unlisted-brand'), null);
