@@ -47,7 +47,7 @@ export class PriceExportController {
   @RequirePermissions('providers.write') @HttpCode(200) @Post('cards/upload')
   @Throttle({ default: { limit: 3, ttl: 60_000 } })
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_CARD_UPLOAD, files: 1, fields: 0 } }))
-  uploadCards(@UploadedFile() file?: Express.Multer.File, @CurrentUser('id') actorId?: string) {
+  uploadCards(@UploadedFile() file?: { buffer: Buffer }, @CurrentUser('id') actorId?: string) {
     if (!file?.buffer?.length) throw new BadRequestException('اختر ملف تصدير أسعار PATRON.');
     return this.exporter.refreshCardReview(actorId ?? null, file.buffer);
   }
