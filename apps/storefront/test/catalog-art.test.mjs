@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { catalogSource, coverFor } from '../lib/catalog-art.ts';
@@ -14,7 +15,8 @@ test('تمييز الشبكات التونسية بالعربية والفرنس
   for (const title of ['Ooredoo', 'أوريدو', 'orido', 'Tunisie Télécom', 'اتصالات تونس', 'Orange Tunisie']) {
     const cover = coverFor({ title });
     assert.equal(cover.art, 1);
-    assert.ok(cover.logo?.startsWith('https://'));
+    assert.ok(cover.logo?.startsWith('/images/'));
+    assert.equal(readFileSync(new URL('../public' + cover.logo, import.meta.url)).toString('ascii', 8, 12), 'WEBP');
   }
   assert.equal(coverFor({ title: 'Orange Box', kind: 'keys' }).art, 0);
   assert.equal(coverFor({ title: 'رصيد الهاتف' }).art, 1);

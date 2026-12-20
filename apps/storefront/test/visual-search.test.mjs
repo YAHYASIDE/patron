@@ -53,3 +53,11 @@ test('يفصل أسماء الألعاب عن مفاتيح الأمان ورمو
   }
   assert.equal(photoSearchTerm('PUBG MOBILE\nSecurity key PUBLISHTOKEN'), 'PUBG');
 });
+
+test('لا تُخلط عبارة التنزيل مع شبكة الهاتف أو أحرف عابرة مع لعبة', () => {
+  assert.equal(photoSearchTerm('Valid for download\nPUBG MOBILE'), 'PUBG');
+  assert.notEqual(photoSearchTerm('Valid for download'), 'Ooredoo');
+  assert.notEqual(photoSearchTerm('Big Talk'), 'GTA');
+  assert.equal(photoSearchTerm('GTA V'), 'GTA');
+  assert.equal(photoSearchTerm('O O R E D O O Tunisia'), 'Ooredoo');
+});

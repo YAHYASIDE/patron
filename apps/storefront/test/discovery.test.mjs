@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { searchText, productTarget, phoneShortcuts, phoneIntent, catalogQuery, tunisianNetworks } from '../lib/discovery.ts';
+import { airtimeCountryKey, searchText, productTarget, phoneShortcuts, phoneIntent, catalogQuery, tunisianNetworks } from '../lib/discovery.ts';
 
 test('دليل الرصيد والشبكات ومرادفات البحث', () => {
   for (const s of ['رصيد', 'رصيد هاتف','رصيد الهاتف','رصيد هاتف تونس', 'Tunisie', 'شبكات تونسية', 'orido', 'أُوريدو']) assert.ok(phoneShortcuts(s).length);
@@ -34,4 +34,12 @@ test('الرصيد المرتبط باسم لعبة أو متجر يبحث في 
   }
   assert.equal(catalogQuery('رصيد Orange Mali'), 'رصيد Orange Mali');
   assert.equal(phoneIntent('رصيد الهاتف'), true);
+});
+
+test('تتطابق الدول بحدود كاملة وتبقى عبارات المشغل متاحة للبحث', () => {
+  assert.equal(airtimeCountryKey('مالي'), 'ml');
+  assert.equal(airtimeCountryKey('Mali'), 'ml');
+  assert.equal(airtimeCountryKey('Somalia'), 'so');
+  assert.equal(airtimeCountryKey('Tunisie'), 'tn');
+  assert.equal(airtimeCountryKey('Orange Mali'), '');
 });
