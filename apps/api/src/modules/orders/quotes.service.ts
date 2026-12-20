@@ -269,6 +269,12 @@ export class QuotesService {
       !isVoucherSku(product.providers[0].providerSku) || item.quantity !== 1 || product.isActive !== true)) {
       throw new BadRequestException({ error: 'PRODUCT_UNAVAILABLE', message: 'هذه القسيمة متاحة فقط للزبون المؤهل في موريتانيا.', ...named });
     }
+    if (isVoucherSku(product.sku)) {
+      const activeLinks = await this.prisma.productProvider.count({ where: { productId: product.id, isActive: true } });
+      if (activeLinks !== 1 || product.providers[0]?.providerSku !== product.sku) {
+        throw new BadRequestException({ error: 'PRODUCT_UNAVAILABLE', message: 'ربط القسيمة غير مؤكد.', ...named });
+      }
+    }
     if (item.quantity > product.maxPerOrder) {
       throw new BadRequestException({
         message: `${product.nameEn}: maximum ${product.maxPerOrder} per order`,
