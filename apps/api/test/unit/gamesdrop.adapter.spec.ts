@@ -282,3 +282,51 @@ describe('GamesDropAdapter.quote (مقارنة المورّدين، قراءة �
     await expect(adapter.quote('101', creds)).resolves.toEqual({ ok: false, reason: 'error' });
   });
 });
+
+describe('Rewarble voucher purchase guards', () => {
+  const adapter = new GamesDropAdapter();
+  const approved: ProviderCredentials = { ...creds, config: { countryCode: 'MR', rewarbleMrApproval: {
+    country: 'MR', merchantReference: 'test-merchant-authorization', issuerReference: 'test-issuer-confirmation',
+  } } };
+  const voucher = req({ providerSku: 'RWMC-101', inputs: {} });
+  const validQuote = { isReturnDataForCustomer: true, isRequiredGameUserId: false, isRequiredGameServerId: false };
+  afterEach(() => {
+    // @ts-expect-error test cleanup
+    delete global.fetch;
+  });
+  it('refuses without documented approval before contacting the supplier', async () => {
+    const fn = mockApi({});
+    expect(await adapter.fulfil(voucher, creds)).toMatchObject({ status: 'FAILED', errorCode: 'voucher_ineligible' });
+    expect(fn).not.toHaveBeenCalled();
+  });
+  it.each([
+    { countryCompatibility: 'unverified' },
+    { countryCompatibility: 'not_checked' },
+    { countryCompatibility: undefined },
+    { isReturnDataForCustomer: false },
+    { isRequiredGameUserId: true },
+    { canFulfillQuantity: undefined },
+    { offerId: 102 },
+  ])('refuses an ineligible quote %j without placing an order', async (bad) => {
+    const fn = mockApi({ '/api/v1/offers/find-one': [resp(quote({ ...validQuote, ...bad }))] });
+    expect(await adapter.fulfil(voucher, approved)).toMatchObject({ status: 'FAILED' });
+    expect(fn.mock.calls.some(([u]) => String(u).includes('create-order'))).toBe(false);
+  });
+  it('refuses unknown currency on a live balance', async () => {
+    const fn = mockApi({ '/api/v1/offers/find-one': [resp(quote(validQuote))], '/api/v1/offers/balance': [resp({ balance: 100 })] });
+    expect(await adapter.fulfil(voucher, approved)).toMatchObject({ status: 'FAILED', errorCode: 'balance_short' });
+    expect(fn.mock.calls.some(([u]) => String(u).includes('create-order'))).toBe(false);
+  });
+  it('does not treat a completed supplier reply without a code as delivery', async () => {
+    mockApi({ '/api/v1/offers/find-one': [resp(quote(validQuote))],
+      '/api/v1/offers/balance': [resp({ balance: 12, currency: { code: 'USD' } })],
+      '/api/v1/offers/create-order': [resp({ orderId: 88, status: 'COMPLETED', isReturnDataForCustomer: false })],
+      '/api/v1/offers/order-status': [resp({ orderId: 88, status: 'COMPLETED' }), resp({ orderId: 88, status: 'COMPLETED', key: 'TEST-VOUCHER' })],
+    });
+    expect(await adapter.fulfil(voucher, approved)).toMatchObject({ status: 'PENDING', providerRef: '88' });
+    expect(await adapter.checkStatus('88', approved, true)).toMatchObject({ status: 'PENDING' });
+    const out = await adapter.checkStatus('88', approved, true);
+    expect(out).toMatchObject({ status: 'DELIVERED', results: [{ resultType: 'code', value: 'TEST-VOUCHER' }] });
+    expect(JSON.stringify(out.raw)).not.toContain('TEST-VOUCHER');
+  });
+});
