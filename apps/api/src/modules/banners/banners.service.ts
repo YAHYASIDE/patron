@@ -4,7 +4,7 @@ import { AuditService } from '../../common/audit/audit.service';
 import { BannerDto } from './banners.dto';
 
 const PUBLIC_FIELDS = {
-  id: true, titleAr: true, subtitleAr: true, imageUrl: true, tone: true, linkType: true, linkValue: true,
+  id: true, titleAr: true, titleEn: true, subtitleAr: true, imageUrl: true, tone: true, linkType: true, linkValue: true,
   // the store counts down to the end of a dated offer
   endsAt: true,
 } as const;
@@ -70,6 +70,8 @@ export class BannersService {
     const linkType = dto.linkType || null;
     return {
       titleAr: dto.titleAr.trim(),
+      // Old clients may omit the translation; do not erase it on update.
+      ...(dto.titleEn !== undefined ? { titleEn: dto.titleEn?.trim() || null } : {}),
       subtitleAr: dto.subtitleAr?.trim() || null,
       imageUrl: dto.imageUrl?.trim() || null,
       tone: dto.tone ?? 'teal',
