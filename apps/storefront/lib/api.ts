@@ -366,7 +366,11 @@ export const auth = {
 };
 
 // ─────────────── catalog (public) ───────────────
+export type PrepaidPreviewCard = { network: 'Visa' | 'Mastercard' | 'American Express'; name: string; face: number; faceMax: number | null; currency: string };
 export const catalog = {
+  prepaidCards() {
+    return request<{ status: 'review'; market: 'MR'; cards: PrepaidPreviewCard[] }>('/catalog/prepaid-cards');
+  },
   currencies() {
     return request<Currency[]>('/catalog/currencies');
   },
@@ -573,3 +577,4 @@ export const me = {
     );
   },
 };
+
