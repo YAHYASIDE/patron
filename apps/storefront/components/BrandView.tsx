@@ -10,7 +10,7 @@ import { denominationLabel, type Brand } from '@/lib/brands';
 import { bulkOf } from '@/lib/bulk';
 import { tNow, useLang, useT } from '@/lib/i18n';
 import { sectionOf } from '@/lib/sections';
-import type { GameInput, Product } from '@/lib/types';
+import type { GameInput, Localized, Product, ProductGuide } from '@/lib/types';
 import { pushRecent } from '@/lib/recent';
 import { report } from '@/lib/events';
 import { play } from '@/lib/sounds';
@@ -33,6 +33,29 @@ function isSensitiveInput(f: GameInput, schema: GameInput[]): boolean {
   return !!f.sensitive || f.type === 'password' || (f.type === 'email' && schemaHasLogin(schema));
 }
 const schemaHasLogin = (schema: GameInput[]) => schema.some((f) => f.sensitive || f.type === 'password' || f.type === 'consent');
+
+/** Guidance is based on this SKU and its actual fields, never a neighbouring SKU. */
+function purchaseGuide(product: Product): ProductGuide {
+  const fields = product.game?.inputSchema ?? [];
+  const line = (ar: string, en: string, fr: string): Localized => ({ ar, en, fr });
+  const check = line('تحقق من اسم المنتج والفئة والمنطقة والمنصة إن ذُكرت قبل الدفع.', 'Check the product, amount, region and platform (if specified) before paying.', 'Vérifiez le produit, le montant, la région et la plateforme (si indiquée) avant de payer.');
+  const before: Localized[] = [check];
+  if (product.type === 'GAME_TOPUP' && fields.length) {
+    before.push(line('هذا شحن مباشر. أدخل فقط البيانات المطلوبة لهذا المنتج كما تظهر في حسابك، وتحقق منها قبل الدفع.', 'This is a direct top-up. Enter only the fields requested for this product and check them before paying.', 'Recharge directe : renseignez uniquement les champs demandés pour ce produit et vérifiez-les avant de payer.'));
+    if (fields.some((f) => f.key === 'username') && /tiktok/i.test(product.game?.slug ?? '')) {
+      before.push(line('افتح ملفك الشخصي في TikTok وانسخ اسم المستخدم الذي يبدأ بـ @، وليس اسم العرض أو معرّف لاعب.', 'Copy the @username from your TikTok profile, not the display name or a player ID.', "Copiez le @nom d’utilisateur de votre profil TikTok, pas le nom affiché ni un identifiant de joueur."));
+    } else if (fields.some((f) => f.key === 'player_id')) {
+      before.push(line('انسخ معرّف اللاعب من ملفك داخل اللعبة المحددة؛ لا تستخدم معرّف لعبة أخرى.', 'Copy the player ID from the selected game profile, not another game.', 'Copiez l’identifiant joueur depuis le profil du jeu sélectionné, pas celui d’un autre jeu.'));
+    }
+  } else if (product.type === 'GIFT_CARD' || product.type === 'LICENSE') {
+    before.push(line('هذه بطاقة أو مفتاح رقمي، وليست شحناً مباشراً لمعرّف اللاعب. اتبع تعليمات الاستعمال الخاصة بالمنتج المستلم.', 'This is a digital card or key, not a direct player-ID top-up. Follow the instructions for the delivered product.', 'Carte ou clé numérique, pas une recharge directe par identifiant joueur. Suivez les instructions du produit livré.'));
+    if (/rewarble/i.test(product.nameEn)) before.push(line('هذه قسيمة وسيطة؛ لا تدخلها مباشرة في التطبيق قبل التحقق من تعليمات القسيمة.', 'This is an intermediary voucher; check its instructions before entering it in the app.', 'Bon intermédiaire : vérifiez ses instructions avant de le saisir dans l’application.'));
+  } else if (product.type === 'SUBSCRIPTION') {
+    before.push(line('تحقق من مدة الاشتراك وطريقة التفعيل المعروضة لهذا المنتج. لا تفترض أنه كود أو شحن مباشر.', 'Check the subscription period and activation method for this product. Do not assume it is a code or direct top-up.', 'Vérifiez la durée et le mode d’activation de cet abonnement. Ne présumez pas qu’il s’agit d’un code ou d’une recharge directe.'));
+  }
+  const own = guideOf(product.metadata);
+  return { before: [...before, ...(Array.isArray(own?.before) ? own.before : [])], warning: own?.warning };
+}
 
 function Section({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
   return (
@@ -104,13 +127,14 @@ export default function BrandView({
   const reviews = useReviews(useMemo(() => brand.products.map((p) => p.id), [brand.products]));
   // account details used before for this game, and whether to keep these ones
   const saved = useSavedInputs(product.gameId);
+  const savedForGame = useMemo(() => saved.list.filter((row) => row.gameId === product.gameId), [saved.list, product.gameId]);
   const [remember, setRemember] = useState(true);
   // the last account details used for this game fill the form, until the customer types
   useEffect(() => {
-    const last = saved.list[0]?.values;
-    if (last && Object.values(inputs).every((v) => !v)) setInputs(last);
+    const last = savedForGame[0]?.values;
+    if (last && Object.values(inputs).every((v) => !v)) setInputs(savable(product.game?.inputSchema ?? [], last));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [saved.list]);
+  }, [savedForGame]);
 
   // المنتج المنفرد لا يظهر في «شاهدتها مؤخرًا» (ليس في الكتالوج المحمَّل)، فلا يشغل مكانًا فيها
   useEffect(() => {
@@ -135,8 +159,7 @@ export default function BrandView({
   // «⏱ يُسلَّم خلال ساعة»: لا مورّد رصيده يكفي الآن (التسليم المؤجَّل)
   const deferred = product.deferredDelivery === true;
   const deferredBadge = useDeferredBadge();
-  // the brand's guide lives on its products; the selected one, else the first that has one
-  const guide = guideOf(product.metadata) ?? brand.products.map((p) => guideOf(p.metadata)).find(Boolean) ?? null;
+  const guide = purchaseGuide(product);
   // سعر الجملة لجلسة مندوب فقط (فارغ لغيره): المندوب يدفع سعر الجملة، والمعروض يطابق ما يُحسب في عرض السعر
   const wholesale = useWholesalePrices(
     useMemo(() => brand.products.map((p) => p.id), [brand.products]),
@@ -153,9 +176,13 @@ export default function BrandView({
   const canSave = saved.authed && !!product.gameId && schema.some((f) => !f.sensitive);
 
   function select(p: Product) {
+    if (p.gameId !== product.gameId || JSON.stringify(p.game?.inputSchema ?? []) !== JSON.stringify(schema)) {
+      setInputs({});
+    }
     setSelectedId(p.id);
     setQty(1);
     setErr(null);
+    setFieldErr(null);
   }
 
   function flagField(key: string, msg: string) {
@@ -172,6 +199,10 @@ export default function BrandView({
         flagField(f.key, tNow('اكتب {label} أولًا.', { label: labelOf(f) }));
         return false;
       }
+      if ((f.type === 'consent' && v && v !== 'yes') || (v && f.options?.length && !f.options.some((o) => o.value === v))) {
+        flagField(f.key, tNow('تحقّق من {label}: الصيغة غير صحيحة.', { label: labelOf(f) }));
+        return false;
+      }
       if (f.regex && v) {
         try {
           if (!new RegExp(f.regex).test(v)) {
@@ -185,7 +216,8 @@ export default function BrandView({
             return false;
           }
         } catch {
-          /* ignore a bad regex from the server */
+          flagField(f.key, tNow('تحقّق من {label}: الصيغة غير صحيحة.', { label: labelOf(f) }));
+          return false;
         }
       }
     }
@@ -312,11 +344,11 @@ export default function BrandView({
           {schema.length > 0 && (
             <Section n={1} title={t('بيانات الحساب')}>
               <SavedInputChips
-                list={saved.list}
+                list={savedForGame}
                 schema={schema}
                 current={inputs}
                 onPick={(values) => {
-                  setInputs((v) => ({ ...v, ...values }));
+                  setInputs((v) => ({ ...v, ...savable(schema, values) }));
                   setErr(null);
                 }}
               />
