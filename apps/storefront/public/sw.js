@@ -7,7 +7,7 @@
  * page when there is none. Nothing from another origin — the API — and no
  * request other than GET is ever touched, so API responses are never cached.
  */
-const VERSION = 'patron-shell-v1';
+const VERSION = 'patron-shell-v2';
 const SHELL = [
   '/offline.html',
   '/manifest.webmanifest',
@@ -30,14 +30,14 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('patron-shell-') && k !== VERSION).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
 
 // hashed build output never changes under the same name; art and icons may be regenerated
 const IMMUTABLE = /^\/_next\/static\//;
-const REFRESHED = /^\/(art|icons)\//;
+const REFRESHED = /^\/(art|icons|images)\//;
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;

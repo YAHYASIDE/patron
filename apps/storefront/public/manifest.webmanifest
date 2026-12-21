@@ -5,7 +5,7 @@
   "description": "شحن الألعاب وبطاقات الهدايا والاشتراكات، تسلّمها فورًا.",
   "lang": "ar",
   "dir": "rtl",
-  "start_url": "/?source=pwa",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
