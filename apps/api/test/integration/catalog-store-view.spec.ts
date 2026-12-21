@@ -132,4 +132,21 @@ describe('Catalogue store view (view=store)', () => {
       expect(JSON.stringify(row)).not.toContain('secret');
     }
   });
+  it('يمر عبر جميع الأقسام والصفحات دون تكرار أو كشف عناصر مخفية', async () => {
+    const ids = new Set<string>();
+    let after: string | undefined;
+    for (let i = 0; i < 6; i++) {
+      const page = await products.findAllPublic(full({ currency: 'MRU', limit: 32, after }));
+      expect(page.meta.total).toBe(142);
+      for (const p of page.data) {
+        expect(ids.has(p.id as string)).toBe(false);
+        expect(p.sku).not.toBe('HIDDEN-1');
+        ids.add(p.id as string);
+      }
+      if (page.data.length < 32) break;
+      after = page.data.at(-1)?.id as string;
+    }
+    expect(ids.size).toBe(142);
+  });
+
 });

@@ -19,7 +19,7 @@ export function searchText(value: string) {
     .replace(/نتفلي?كس|نيتفليكس/g,'netflix').replace(/انغامي/g, 'anghami').replace(/شاهد/g, 'shahid')
     .replace(/جوجل بلاي|غوغل بلاي|قوقل بلاي|\bgoogle play\b/g,'googleplay')
     .replace(/بلاي\s*ستيشن|\bplay station\b/g,'playstation')
-    .replace(/جي تي ايه?|\bgrand theft auto\b/g,'gta');
+    .replace(/جي تي ايه?|جاتا|جتا|قراند|جراند|غراند|\b(?:grand theft auto|gata)\b/g,'gta');
 }
 
 export const simpleName = (s: string) => s.normalize('NFKD').toLowerCase()
@@ -89,4 +89,93 @@ export function airtimeCountryKey(input: string) {
   if (/^(?:الجزائر|جزائر|algeria|algerie|dz)$/.test(name)) return 'dz';
   if (/^(?:الصومال|صومال|somalia|somalie|so)$/.test(name)) return 'so';
   return '';
+}
+
+/** اقتراحات معروفة لا تعتمد على نتائج عشوائية من أسماء متداخلة. */
+const SEARCH_NAMES: Array<{ title: string; names: string[]; payment?: boolean }> = [
+  { title: 'Grand Theft Auto (GTA)', names: ['gta', 'gata', 'grand theft auto', 'grand theft', 'جاتا', 'جتا', 'قراند', 'جراند', 'غراند', 'جي تي اي'] },
+  { title: 'Mastercard', names: ['mastercard', 'master card', 'ماستركارد', 'ماستر كارد', 'ماستر', 'carte mastercard'], payment: true },
+  { title: 'Visa', names: ['visa', 'فيزا', 'فيزه', 'فيزا كارد', 'carte visa'], payment: true },
+  { title: 'American Express', names: ['american express', 'amex', 'امريكان اكسبريس', 'امريكان اكسبرس'], payment: true },
+  { title: 'Claude', names: ['claude', 'claud', 'كلود', 'كلاود'] },
+  { title: 'ChatGPT', names: ['chatgpt', 'chat gpt', 'شات جي بي تي', 'شات جيبيتي', 'شات جي بيتي'] },
+  { title: 'Netflix', names: ['netflix', 'نتفلكس', 'نتفليكس'] },
+  { title: 'Spotify', names: ['spotify', 'spotfy', 'سبوتيفاي', 'سبوتيفي'] },
+  { title: 'Snapchat', names: ['snapchat', 'سناب شات', 'سنابشات', 'سناب'] },
+  { title: 'Telegram', names: ['telegram', 'تلغرام', 'تليجرام', 'تيليجرام', 'تلجرام'] },
+  { title: 'Roblox', names: ['roblox', 'روبلوكس', 'robux', 'روبوكس'] },
+  { title: 'Fortnite', names: ['fortnite', 'فورتنايت', 'فورت نايت'] },
+  { title: 'Minecraft', names: ['minecraft', 'ماين كرافت', 'ماينكرافت'] },
+  { title: 'YouTube', names: ['youtube', 'يوتيوب', 'يوتوب'] },
+  { title: 'Canva', names: ['canva', 'كانفا', 'كانڤا'] },
+  { title: 'Amazon', names: ['amazon', 'امازون'] },
+  { title: 'Apple', names: ['apple', 'itunes', 'ابل', 'ايتونز'] },
+  { title: 'Nintendo', names: ['nintendo', 'نينتندو'] },
+  { title: 'Disney', names: ['disney', 'ديزني'] },
+  { title: 'PUBG', names: ['pubg', 'ببجي', 'بابجي'] },
+  { title: 'Free Fire', names: ['freefire', 'free fire', 'فري فاير'] },
+  { title: 'TikTok', names: ['tiktok', 'تيك توك', 'تيكتوك'] },
+  { title: 'Ooredoo', names: ['ooredoo', 'orido', 'اوريدو'] },
+  { title: 'Shahid', names: ['shahid', 'شاهد'] },
+  { title: 'Anghami', names: ['anghami', 'انغامي'] },
+];
+
+function searchNameQuery(s: string) {
+  return foldText(s).replace(/^(?:بطاق[هت]|بطاقات|اشتراك|لعبه|شراء|carte|card|abonnement|jeu)\s+/, '');
+}
+
+/** تعديل حرف واحد، بما فيه تبديل حرفين متجاورين؛ لا يصحح كلمة قصيرة أو أرقامًا. */
+function nearWord(a: string, b: string) {
+  if (a.length < 4 || b.length < 4 || /\d|\s/.test(a + b) || Math.abs(a.length - b.length) > 1) return false;
+  if (a.length === b.length) {
+    const differences = [...a].map((c, i) => c === b[i] ? -1 : i).filter(i => i >= 0);
+    return differences.length === 1 || (differences.length === 2 && differences[1] === differences[0] + 1 && a[differences[0]] === b[differences[1]] && a[differences[1]] === b[differences[0]]);
+  }
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  let i = 0;
+  while (i < short.length && short[i] === long[i]) i++;
+  return short.slice(i) === long.slice(i + 1);
+}
+
+export function searchCompletions(value: string) {
+  const q = searchNameQuery(value);
+  if (q.length < 2) return [];
+  const exact = SEARCH_NAMES.filter(item => item.names.some(n => foldText(n) === q));
+  const prefix = SEARCH_NAMES.filter(item => !exact.includes(item) && item.names.some(n => foldText(n).startsWith(q)));
+  const fuzzy = !exact.length && !prefix.length ? SEARCH_NAMES.filter(item => item.names.some(n => nearWord(q, foldText(n)))) : [];
+  return [...exact, ...prefix, ...fuzzy].slice(0, 4).map(item => ({
+    title: item.title,
+    href: item.payment ? '/payment-cards?q=' + encodeURIComponent(item.title) : '/products?q=' + encodeURIComponent(item.names[0]),
+  }));
+}
+
+/** البحث في كل المنتجات يرسل الاسم المصحح فقط إذا كان الاسم معروفًا بلا التباس. */
+export function smartCatalogQuery(value: string) {
+  const q = searchNameQuery(value);
+  const exact = SEARCH_NAMES.filter(item => item.names.some(n => foldText(n) === q));
+  if (exact.length === 1) return exact[0].names[0];
+  const prefix = SEARCH_NAMES.some(item => item.names.some(n => foldText(n).startsWith(q)));
+  const fuzzy = q.length >= 4 && !prefix ? SEARCH_NAMES.filter(item => item.names.some(n => nearWord(q, foldText(n)))) : [];
+  return fuzzy.length === 1 ? fuzzy[0].names[0] : catalogQuery(value);
+}
+
+/** الكلمات في بداية الاسم أولًا، لا مطابقة عارضة داخل اسم آخر. */
+export function searchRank(name: string, query: string) {
+  const text = searchText(name);
+  const q = searchText(smartCatalogQuery(query));
+  if (!q) return 0;
+  if (text === q) return 100;
+  if (text.startsWith(q)) return 85;
+  const words = text.split(/[^\p{L}\p{N}]+/u);
+  if (words.includes(q)) return 75;
+  if (words.some(w => w.startsWith(q))) return 65;
+  if (text.includes(q)) return 15;
+  return 0;
+}
+
+/** الدفع العالمي المعروض للمعاينة له صفحة خاصة، لا يُعامل كمنتج جاهز للبيع. */
+export function paymentSearchTarget(value: string): string | undefined {
+  const q = searchNameQuery(value);
+  const exact = SEARCH_NAMES.find(item => item.payment && item.names.some(n => foldText(n) === q));
+  return exact ? '/payment-cards?q=' + encodeURIComponent(exact.title) : undefined;
 }

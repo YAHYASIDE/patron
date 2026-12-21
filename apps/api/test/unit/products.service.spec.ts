@@ -219,7 +219,7 @@ describe('ProductsService', () => {
       await service.findAllPublic(query({ category: 'intl-cards', brand: 'adidas' }));
       const args = prisma.product.findMany.mock.calls[0][0];
       expect(args.where).toMatchObject({ AND: [{ metadata: { path: ['cardBrand', 'key'], equals: 'adidas' } }] });
-      expect(args.orderBy).toEqual([{ nameAr: 'asc' }, { sellPrice: 'asc' }]);
+      expect(args.orderBy).toEqual([{ nameAr: 'asc' }, { sellPrice: 'asc' }, { id: 'asc' }]);
       // ومنطقة واحدة منها: أستراليا
       await service.findAllPublic(query({ category: 'pc-keys', brand: 'elden-ring', area: 'AU' }));
       expect(prisma.product.findMany.mock.calls[1][0].where).toMatchObject({

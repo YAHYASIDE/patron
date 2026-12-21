@@ -7,7 +7,7 @@
  * page when there is none. Nothing from another origin — the API — and no
  * request other than GET is ever touched, so API responses are never cached.
  */
-const VERSION = 'patron-shell-v2';
+const VERSION = 'patron-shell-v3';
 const SHELL = [
   '/offline.html',
   '/manifest.webmanifest',

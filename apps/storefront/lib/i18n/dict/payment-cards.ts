@@ -2,6 +2,14 @@ import type { Dict } from '.';
 
 const dict: Dict = {
   fr: {
+    'البلدان الأخرى معروضة للمعاينة، وليست مفعلة للبيع تلقائيًا.': 'Les autres pays sont présentés à titre indicatif, sans activation automatique de la vente.',
+    'منطقة البطاقة': 'Région de la carte',
+    'كل الدول': 'Tous les pays',
+    'مرشحات موريتانيا': 'Offres potentielles pour la Mauritanie',
+    'المنطقة غير مؤكدة': 'Région non confirmée',
+    'مرشحة لموريتانيا': 'Offre potentielle pour la Mauritanie',
+    'غير مؤهلة في موريتانيا': 'Non admissible en Mauritanie',
+    'الأهلية غير مؤكدة': 'Admissibilité non confirmée',
     'قسائم بطاقات الدفع': 'Bons de cartes de paiement',
     'تُشترى القسائم المفعلة فقط؛ تستبدلها لدى المصدر وفق شروط البلد والرسوم والتحقق من الهوية.': 'Seuls les bons activés sont vendus. Échange auprès de l’émetteur selon les conditions du pays, les frais et la vérification d’identité.',
     'متاحة للشراء': 'Disponible à l’achat',
@@ -23,6 +31,14 @@ const dict: Dict = {
     'لا توجد عروض مطابقة مؤهلة في الملف الحالي.': 'Aucune offre admissible correspondante dans le fichier actuel.',
   },
   en: {
+    'البلدان الأخرى معروضة للمعاينة، وليست مفعلة للبيع تلقائيًا.': 'Other countries are shown for reference, not automatically enabled for purchase.',
+    'منطقة البطاقة': 'Card region',
+    'كل الدول': 'All countries',
+    'مرشحات موريتانيا': 'Potential Mauritania offers',
+    'المنطقة غير مؤكدة': 'Region unconfirmed',
+    'مرشحة لموريتانيا': 'Potential Mauritania offer',
+    'غير مؤهلة في موريتانيا': 'Not eligible in Mauritania',
+    'الأهلية غير مؤكدة': 'Eligibility unconfirmed',
     'قسائم بطاقات الدفع': 'Payment card vouchers',
     'تُشترى القسائم المفعلة فقط؛ تستبدلها لدى المصدر وفق شروط البلد والرسوم والتحقق من الهوية.': 'Only activated vouchers can be purchased. Redeem with the issuer subject to country, fees and identity requirements.',
     'متاحة للشراء': 'Available to buy',

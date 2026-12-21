@@ -128,7 +128,7 @@ type PublicRow<P> = Omit<P, 'costPrice' | 'selfDelivery' | 'lowStockAlert' | key
 /** شروط القائمة العامة التي يقرؤها publicWhere. */
 type PublicFilter = Partial<
   Pick<QueryCatalogDto, 'categoryId' | 'category' | 'excludeCategory' | 'gameId' | 'type' | 'isFeatured' | 'brand' | 'area' | 'search'>
->;
+> & { match?: 'prefix' };
 
 /** شرط ظهور قائمة المتجر العامة، مشترك بين العرض الكامل وعرض المتجر. */
 function publicWhere(query: PublicFilter, trial: boolean): Prisma.ProductWhereInput {
@@ -146,7 +146,7 @@ function publicWhere(query: PublicFilter, trial: boolean): Prisma.ProductWhereIn
   const and: Prisma.ProductWhereInput[] = [
     ...(query.brand ? [{ metadata: { path: ['cardBrand', 'key'], equals: query.brand } }] : []),
     ...(query.area ? [{ metadata: { path: ['area', 'code'], equals: query.area } }] : []),
-    ...(query.search ? (searchWords(query.search, true, query.category === 'intl-airtime').AND as Prisma.ProductWhereInput[]) : []),
+    ...(query.search ? (searchWords(query.search, true, query.category === 'intl-airtime', query.match === 'prefix').AND as Prisma.ProductWhereInput[]) : []),
   ];
   if (and.length) where.AND = and;
   return where;
@@ -154,7 +154,7 @@ function publicWhere(query: PublicFilter, trial: boolean): Prisma.ProductWhereIn
 
 /** بطاقات علامة واحدة: مرتبة بالاسم (الدولة والفئة فيه) ثم السعر. */
 function publicOrder(query: Pick<PublicFilter, 'brand'>): Prisma.ProductOrderByWithRelationInput[] {
-  return query.brand ? [{ nameAr: 'asc' }, { sellPrice: 'asc' }] : [{ sortOrder: 'asc' }, { nameEn: 'asc' }];
+  return query.brand ? [{ nameAr: 'asc' }, { sellPrice: 'asc' }, { id: 'asc' }] : [{ sortOrder: 'asc' }, { nameEn: 'asc' }, { id: 'asc' }];
 }
 
 @Injectable()
@@ -235,7 +235,7 @@ export class ProductsService {
   }
 
   /** Storefront listing — every product priced in the requested currency. */
-  async findAllPublic(query: QueryCatalogDto) {
+  async findAllPublic(query: QueryCatalogDto & { after?: string; match?: 'prefix' }) {
     const currency = query.currency ?? this.pricing.baseCurrency;
     await this.pricing.assertSupported(currency);
     const trial = await this.trialOn();
@@ -244,7 +244,7 @@ export class ProductsService {
     const [products, total] = await this.prisma.$transaction([
       this.prisma.product.findMany({
         where,
-        skip: query.skip,
+        ...(query.after ? { cursor: { id: query.after }, skip: 1 } : { skip: query.skip }),
         take: query.limit,
         orderBy: publicOrder(query),
         include: {
@@ -759,12 +759,12 @@ export function keepInternalMetadata(before: Prisma.JsonValue, next: Record<stri
  * Every word must appear somewhere (name in either language or SKU), in any
  * order: "ببجي 60" finds "ببجي موبايل 60 شدة", and "pubg 60" finds it too.
  */
-export function searchWords(search: string, expand = true, airtime = false): Prisma.ProductWhereInput {
+export function searchWords(search: string, expand = true, airtime = false, prefix = false): Prisma.ProductWhereInput {
   // GTA is a standalone alias, not a substring of unrelated names (e.g. NotGTAV).
   // Retain the AND wrapper used by publicWhere and all existing visibility filters.
   const normalized = search.trim().replace(/\s+/g, ' ');
   const arabicGta = ['جي تي اي', 'جي تي أي', 'جي تي إي', 'جي تي ايه', 'جي تي إيه', 'جي تي أيه'];
-  if (normalized.toLowerCase() === 'gta' || arabicGta.includes(normalized)) {
+  if (expand && (catalogTerms(normalized).length === 1 && catalogTerms(normalized)[0].names.includes('Grand Theft Auto'))) {
     return {
       AND: [{ OR: [
         { nameEn: { contains: 'Grand Theft Auto', mode: 'insensitive' as const } },
@@ -783,8 +783,15 @@ export function searchWords(search: string, expand = true, airtime = false): Pri
   return {
     AND: terms.map(({ names, phone, countryKey }) => {
       if (airtime && countryKey) return { metadata: { path: ['cardBrand', 'key'], equals: countryKey } };
-      const choices: Prisma.ProductWhereInput[] = names.flatMap((name) => {
+      const choices: Prisma.ProductWhereInput[] = names.flatMap<Prisma.ProductWhereInput>((name) => {
         const w = escapeCatalogWord(name);
+        if (prefix && !airtime) return [
+          { nameEn: { startsWith: w, mode: 'insensitive' as const } },
+          { nameEn: { contains: ' ' + w, mode: 'insensitive' as const } },
+          { nameAr: { startsWith: w } },
+          { nameAr: { contains: ' ' + w } },
+          { sku: { startsWith: w, mode: 'insensitive' as const } },
+        ];
         return [
           { nameEn: { contains: w, mode: 'insensitive' as const } },
           { nameAr: { contains: w } },

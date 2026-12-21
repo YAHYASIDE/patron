@@ -45,3 +45,22 @@ describe('مراجعة عروض بطاقات الدفع', () => {
   });
 });
 
+
+describe('معاينة دولية دون فتح البيع', () => {
+  it('تعرض المحظور والمجهول وغير المتوفر مع حالته وتبقي بيانات الشراء خاصة', async () => {
+    const data = await parse(row(), row({ 1: 'b', 2: 'Mastercard Europe', 15: 'التفعيل في MR: محظور' }),
+      row({ 1: 'c', 2: 'Visa USA', 15: '', 10: '' }));
+    const preview = publicCardPreview({ ...data, savedAt: '2026-12-20T00:00:00Z', source: 'upload' }, true);
+    expect(preview.market).toBe('GLOBAL');
+    expect(preview.cards).toHaveLength(3);
+    expect(preview.cards).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'Mastercard Europe', mauritania: 'blocked', available: true }),
+      expect.objectContaining({ name: 'Visa USA', mauritania: 'unknown', available: false }),
+    ]));
+    for (const card of preview.cards) {
+      expect(card).not.toHaveProperty('offerId');
+      expect(card).not.toHaveProperty('costUsd');
+      expect(card).not.toHaveProperty('supplier');
+    }
+  });
+});

@@ -103,3 +103,21 @@ describe('البحث الموحّد في الكتالوج', () => {
     }
   });
 });
+
+describe('اقتراحات متعددة اللغات', () => {
+  it.each(['gata','جاتا','جتا','قراند','جراند','grand theft'])('يعرف %s باسم اللعبة الحقيقي', input => {
+    expect(catalogTerms(input)[0].names).toContain('Grand Theft Auto');
+    const query = JSON.stringify(searchWords(input));
+    expect(query).toContain('Grand Theft Auto');
+    expect(query).not.toContain('"contains":"GTA"');
+  });
+  it.each([['بطاقة ماستركارد','Mastercard'], ['carte visa','Visa'], ['اشتراك كلاود','Claude'], ['شات جي بي تي','ChatGPT'], ['spotify','Spotify']])('يفهم %s', (input, name) => {
+    expect(catalogTerms(input).some(term => term.names.includes(name))).toBe(true);
+  });
+  it('اقتراح بداية الكلمة لا يعثر على Lagrange عند كتابة gran', () => {
+    const query = JSON.stringify(searchWords('gran', true, false, true));
+    expect(query).toContain('"startsWith":"gran"');
+    expect(query).toContain('"contains":" gran"');
+    expect(query).not.toContain('"contains":"gran"');
+  });
+});

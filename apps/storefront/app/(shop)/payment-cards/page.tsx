@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { catalog, type PrepaidPreviewCard } from '@/lib/api';
 import { foldText } from '@/lib/discovery';
@@ -10,18 +11,26 @@ import { PAYMENT_NETWORKS, PaymentNetworkCard } from '@/components/PaymentCardsE
 const PER_PAGE = 24;
 
 export default function PaymentCardsPage() {
+  return <Suspense fallback={null}><PaymentCardsInner /></Suspense>;
+}
+
+function PaymentCardsInner() {
   const t = useT();
   const [cards, setCards] = useState<PrepaidPreviewCard[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [network, setNetwork] = useState<typeof PAYMENT_NETWORKS[number] | 'all'>('all');
-  const [search, setSearch] = useState('');
+  const params = useSearchParams();
+  const query = (params.get('q') ?? '').slice(0, 100);
+  const [search, setSearch] = useState(query);
+  const [market, setMarket] = useState<'GLOBAL' | 'MR'>('GLOBAL');
+  useEffect(() => { setSearch(query); setPage(0); }, [query]);
   const [page, setPage] = useState(0);
 
   useEffect(() => {
     let alive = true;
     setFailed(false);
-    catalog.prepaidCards().then((data) => {
+    catalog.prepaidCards('GLOBAL').then((data) => {
       if (alive) setCards(data.cards);
     }).catch(() => {
       if (alive) setFailed(true);
@@ -31,8 +40,9 @@ export default function PaymentCardsPage() {
 
   const filtered = useMemo(() => (cards ?? []).filter((card) =>
     (network === 'all' || card.network === network) &&
-    foldText([card.name, card.network, card.face, card.currency].join(' ')).includes(foldText(search).replace(/ماستر\s*كارد/g, 'mastercard').replace(/فيزا/g, 'visa').replace(/امريكان اكسبريس/g, 'american express'))),
-    [cards, network, search]);
+    (market === 'GLOBAL' || card.mauritania === 'allowed') &&
+    foldText([card.name, card.network, card.face, card.currency, card.country, card.region].join(' ')).includes(foldText(search).replace(/ماستر\s*كارد/g, 'mastercard').replace(/فيزا/g, 'visa').replace(/امريكان اكسبريس/g, 'american express'))),
+    [cards, network, search, market]);
   const lastPage = Math.max(0, Math.ceil(filtered.length / PER_PAGE) - 1);
   const activePage = Math.min(page, lastPage);
 
@@ -54,12 +64,17 @@ export default function PaymentCardsPage() {
         </div>
         <p className="mt-5 rounded-xl border border-gold/30 bg-gold/10 p-3 text-sm leading-relaxed">
           {t('تُشترى القسائم المفعلة فقط؛ تستبدلها لدى المصدر وفق شروط البلد والرسوم والتحقق من الهوية.')}
+          <span className="mt-1 block">{t('البلدان الأخرى معروضة للمعاينة، وليست مفعلة للبيع تلقائيًا.')}</span>
         </p>
       </div>
 
       <div className="mt-5 flex flex-wrap items-center gap-3">
         <button type="button" aria-pressed={network === 'all'} onClick={() => { setNetwork('all'); setPage(0); }}
           className={`surface min-h-11 rounded-xl px-4 text-sm font-bold ${network === 'all' ? '!text-teal ring-1 ring-teal' : ''}`}>{t('الكل')}</button>
+        <select value={market} onChange={e => { setMarket(e.target.value === 'MR' ? 'MR' : 'GLOBAL'); setPage(0); }} aria-label={t('منطقة البطاقة')} className="surface min-h-11 rounded-xl px-3 text-sm">
+          <option value="GLOBAL">{t('كل الدول')}</option>
+          <option value="MR">{t('مرشحات موريتانيا')}</option>
+        </select>
         <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); }}
           aria-label={t('البحث في بطاقات الدفع')} placeholder={t('البحث في بطاقات الدفع')}
           className="surface min-h-11 min-w-[12rem] flex-1 rounded-xl border border-[rgb(var(--line))] px-4 text-sm" />
@@ -81,9 +96,11 @@ export default function PaymentCardsPage() {
               <article key={JSON.stringify(card)} className="surface patron-offer flex min-w-0 flex-col rounded-2xl p-3 shadow-card sm:p-4">
                 <PaymentNetworkCard network={card.network} value={card.face + (card.faceMax !== null ? '–' + card.faceMax : '') + ' ' + card.currency} />
                 <p dir="auto" className="mt-3 break-words text-sm font-bold">{card.name.replace(/^Rewarble MasterCard GLB - Rewarble MasterCard .*? Gift Card - Other - Global$/i, 'Rewarble Mastercard')}</p>
+                <p className="mt-1 text-xs text-muted" dir="auto">{card.country || card.region || t('المنطقة غير مؤكدة')}</p>
+                <p className="mt-1 text-xs text-muted">{t(card.mauritania === 'allowed' ? 'مرشحة لموريتانيا' : card.mauritania === 'blocked' ? 'غير مؤهلة في موريتانيا' : 'الأهلية غير مؤكدة')}{card.available === false ? ' · ' + t('غير متوفّر') : ''}</p>
                 <p dir="ltr" className="sr-only">{card.face}{card.faceMax !== null ? `–${card.faceMax}` : ''} {card.currency}</p>
                 <p className="mt-auto pt-2 text-xs text-muted">{t('قيمة القسيمة — ليست سعر البيع')}</p>
-                {card.productId ? <Link href={`/products/${encodeURIComponent(card.productId)}`} className="mt-2 rounded-lg bg-teal px-2 py-3 text-center text-sm font-bold text-white">{t('شراء القسيمة')}</Link> : <span className="mt-2 rounded-lg bg-[rgb(var(--surface-2))] px-2 py-2 text-center text-xs font-bold text-muted">{t('غير متاحة للشراء بعد')}</span>}
+                {card.productId && card.mauritania === 'allowed' && card.available !== false ? <Link href={`/products/${encodeURIComponent(card.productId)}`} className="mt-2 rounded-lg bg-teal px-2 py-3 text-center text-sm font-bold text-white">{t('شراء القسيمة')}</Link> : <span className="mt-2 rounded-lg bg-[rgb(var(--surface-2))] px-2 py-2 text-center text-xs font-bold text-muted">{t('غير متاحة للشراء بعد')}</span>}
               </article>
             ))}
           </div>

@@ -1,7 +1,8 @@
 'use client';
 
 import CatalogArt from '@/components/CatalogArt';
-import { catalogQuery, phoneShortcuts, productTarget } from '@/lib/discovery';
+import ProductFeed from '@/components/ProductFeed';
+import { catalogQuery, phoneShortcuts, productTarget, paymentSearchTarget } from '@/lib/discovery';
 import { money } from '@/lib/format';
 
 import { Suspense, useEffect, useMemo, useState } from 'react';
@@ -88,7 +89,8 @@ function ProductsInner() {
   });
   if (sort === 'cheap' || sort === 'dear') rows.sort((a,b) => (Number(a.product.sellPrice)-Number(b.product.sellPrice)) * (sort === 'cheap' ? 1 : -1));
   if (sort === 'name') rows.sort((a,b) => a.product.nameAr.localeCompare(b.product.nameAr,lang));
-  const empty = !loading && !error && !pending && !remote.failed && !shortcuts.length && !shown.length && !rows.length;
+  const fullSearch = !!query && !sectionId && !offers && sort === 'best';
+  const empty = !fullSearch && !loading && !error && !pending && !remote.failed && !shortcuts.length && !shown.length && !rows.length;
   const hasOffers = brands.some((b) => b.maxDiscount > 0);
   const active = SECTIONS.find((x) => x.id === sectionId);
 
@@ -182,6 +184,7 @@ function ProductsInner() {
         </div>
       )}
 
+      {paymentSearchTarget(query) && <Link href={paymentSearchTarget(query)!} className="surface mt-4 block rounded-xl p-3 text-sm font-bold text-teal">{t('عرض البطاقات')} ↗</Link>}
       {!!shortcuts.length && <div className="mt-5 grid grid-cols-2 gap-2 md:grid-cols-4">
         {shortcuts.map(s => <Link key={s.href} href={s.href} className="surface flex min-w-0 items-center gap-2 rounded-2xl p-2 text-sm font-bold hover:border-teal">
           <span className="block size-12 shrink-0 overflow-hidden rounded-xl"><CatalogArt kind="airtime" title={s.title || t('رصيد الهاتف للدول')} /></span>
@@ -193,7 +196,7 @@ function ProductsInner() {
         {t('تعذّر تحميل البطاقات. حاول مرة أخرى.')}
         <BulkLinks ids={bulkFor(sectionId)} className="mt-2" />
       </div>}
-      {!!rows.length && <section className="mt-6">
+      {!fullSearch && !!rows.length && <section className="mt-6">
         <div className="mb-3 flex flex-wrap gap-2">
           {BULK_SECTIONS.filter(s => rows.some(row => row.section.id === s.id)).map(s =>
             <Link key={s.id} className="chip" href={s.path + '?q=' + encodeURIComponent(catalogQuery(query))}>{t(s.searchIn)} ↗</Link>)}
@@ -213,7 +216,7 @@ function ProductsInner() {
 
       {/* how many brands match, so a narrowed list is never mistaken for the whole shop */}
       <p className="mt-4 min-h-5 text-xs font-semibold text-muted" aria-live="polite">
-        {!loading && !error && (shown.length + rows.length) > 0 && (search.trim() || sectionId || offers)
+        {!fullSearch && !loading && !error && (shown.length + rows.length) > 0 && (search.trim() || sectionId || offers)
           ? t('النتائج: {n}', { n: shown.length + rows.length })
           : null}
       </p>
@@ -222,7 +225,8 @@ function ProductsInner() {
       {!search.trim() && !offers && <BulkLinks ids={bulkFor(sectionId)} className="mt-2" />}
 
       <div className="mt-4">
-        <BrandGrid brands={shown} loading={loading} />
+        <BrandGrid brands={fullSearch ? shown.slice(0, 12) : shown} loading={loading} />
+        {fullSearch && <ProductFeed search={query} eager />}
       </div>
 
       {empty && (

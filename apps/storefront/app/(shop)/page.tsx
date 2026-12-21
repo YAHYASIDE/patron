@@ -14,10 +14,13 @@ import { useRecent } from '@/lib/recent';
 import BrandTile, { BrandTileSkeleton } from '@/components/BrandTile';
 import BrandRow, { brandsByKeys, useBestSellers } from '@/components/BrandRow';
 import SearchSuggest from '@/components/SearchSuggest';
+import { paymentSearchTarget } from '@/lib/discovery';
 import CatalogArt from '@/components/CatalogArt';
 import StoreStats from '@/components/StoreStats';
 import { HistoryIcon, TrendIcon } from '@/components/discovery-icons';
 import Banners from '@/components/Banners';
+import ProductFeed from '@/components/ProductFeed';
+import PaymentCardsEntry from '@/components/PaymentCardsEntry';
 
 type PurchasedProduct = Pick<Order['items'][number], 'productId' | 'productNameAr' | 'productNameEn'>;
 
@@ -117,7 +120,7 @@ export default function HomePage() {
               brands={brands}
               value={q}
               onChange={setQ}
-              onSubmit={v => router.push(v ? '/products?q=' + encodeURIComponent(v) : '/products')}
+              onSubmit={v => router.push(paymentSearchTarget(v) ?? (v ? '/products?q=' + encodeURIComponent(v) : '/products'))}
               placeholder={label('ابحث عن لعبة، بطاقة أو شبكة', 'Jeu, carte ou opérateur', 'Game, card or operator')}
               popular={top}
               missNote
@@ -169,6 +172,9 @@ export default function HomePage() {
           rows that arrive after their own request never push it down */}
       <BrandRow title={t('شاهدتها مؤخرًا')} icon={<HistoryIcon size={20} />} brands={recent} />
       <BrandRow title={t('الأكثر مبيعًا هذا الشهر')} icon={<TrendIcon size={20} />} brands={best} />
+
+      <PaymentCardsEntry />
+      <ProductFeed />
 
       {!loading && !error && brands.length === 0 && (
         <div className="mx-auto mt-8 max-w-page px-4">

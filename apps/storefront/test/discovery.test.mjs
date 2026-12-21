@@ -43,3 +43,15 @@ test('تتطابق الدول بحدود كاملة وتبقى عبارات ال
   assert.equal(airtimeCountryKey('Tunisie'), 'tn');
   assert.equal(airtimeCountryKey('Orange Mali'), '');
 });
+
+import { searchCompletions, smartCatalogQuery, searchRank } from '../lib/discovery.ts';
+test('إكمال اسم GTA بالأخطاء وبالعربية، وترتيب بداية الاسم', () => {
+  for (const q of ['gata', 'جاتا', 'قراند', 'جراند', 'GTA']) assert.equal(smartCatalogQuery(q), 'gta');
+  assert.equal(searchCompletions('gran')[0].title, 'Grand Theft Auto (GTA)');
+  assert.ok(searchRank('Grand Steps', 'gran') > searchRank('Infinite Lagrange', 'gran'));
+  assert.equal(smartCatalogQuery('spotfy'), 'spotify');
+  assert.equal(smartCatalogQuery('بطاقة ماستركارد'), 'mastercard');
+  assert.equal(searchCompletions('فيزا')[0].href, '/payment-cards?q=Visa');
+  assert.equal(smartCatalogQuery('Ooredoo Tunisia'), 'Ooredoo Tunisia');
+  assert.equal(smartCatalogQuery('PUBG 60'), 'PUBG 60');
+});
