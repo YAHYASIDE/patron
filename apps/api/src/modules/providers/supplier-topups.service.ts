@@ -125,6 +125,9 @@ const chunks = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.leng
  * 4. يتابع أسعار منتجاته من اللقطة نفسها بقاعدة المالك المشتركة (followDecision)، بلا سؤال حي لكل منتج.
  * لا يشتري شيئًا ولا يحذف شيئًا. أول تشغيل بزر المالك فقط، ثم كل ليلة.
  */
+/** لعبة مجموعة شحن: معرّفها وشعارها (يصير صورة المنتجات الجديدة إن لم تُعرف بطاقة العلامة). */
+type GameRef = { id: string; logoUrl: string | null };
+
 @Injectable()
 export class SupplierTopupsService {
   private readonly log = new Logger(SupplierTopupsService.name);
@@ -437,7 +440,7 @@ export class SupplierTopupsService {
       return;
     }
     const games = await this.gameSignatures();
-    const gameIds = new Map<string, string>();
+    const gameIds = new Map<string, GameRef>();
     const [rates, steps] = await Promise.all([usdRatesOf(this.prisma, ['MRU']), currencyStepsOf(this.prisma, ['MRU'])]);
     const mruStep = stepFor('MRU', steps);
 
@@ -579,14 +582,14 @@ export class SupplierTopupsService {
   }
 
   /** لعبة المجموعة: تُستعمل الموجودة بالحقول نفسها، وإلا تُنشأ (مرة) بحقول العرض. */
-  private async ensureGame(plan: Extract<GroupPlan, { kind: 'create' }>, categoryId: string, games: Map<string, string | null>, ids: Map<string, string>) {
+  private async ensureGame(plan: Extract<GroupPlan, { kind: 'create' }>, categoryId: string, games: Map<string, string | null>, ids: Map<string, GameRef>) {
     const spec = gameSpec(plan.category, plan.categoryName);
     const schema = inputSchemaOf(plan.fields);
     const sig = schemaSignature(schema);
     const slug = gameSlugFor(spec, sig, games);
     const known = ids.get(slug);
-    if (known) return { id: known, spec };
-    const existing = await this.prisma.game.findUnique({ where: { slug }, select: { id: true } });
+    if (known) return { ...known, spec };
+    const existing = await this.prisma.game.findUnique({ where: { slug }, select: { id: true, logoUrl: true } });
     const game = existing ?? await this.prisma.game.upsert({
       where: { slug },
       create: {
@@ -595,11 +598,11 @@ export class SupplierTopupsService {
         inputSchema: schema as unknown as Prisma.InputJsonValue,
       },
       update: {},
-      select: { id: true },
+      select: { id: true, logoUrl: true },
     });
     games.set(slug, existing ? games.get(slug) ?? sig : sig);
-    ids.set(slug, game.id);
-    return { id: game.id, spec };
+    ids.set(slug, { id: game.id, logoUrl: game.logoUrl });
+    return { id: game.id, logoUrl: game.logoUrl, spec };
   }
 
   /**
@@ -607,7 +610,7 @@ export class SupplierTopupsService {
    * مثلًا) يُعاد كل منتج وحده، فلا يُسقط منتج واحد الدفعة كلها. يعيد [موضعه في الدفعة، معرّفه].
    */
   private async createProducts(
-    plans: Array<Extract<GroupPlan, { kind: 'create' }>>, categoryId: string, games: Map<string, string | null>, ids: Map<string, string>,
+    plans: Array<Extract<GroupPlan, { kind: 'create' }>>, categoryId: string, games: Map<string, string | null>, ids: Map<string, GameRef>,
     s: TopupsSummary,
   ): Promise<Array<[number, string]>> {
     const at = new Date().toISOString();
@@ -615,7 +618,7 @@ export class SupplierTopupsService {
     for (let i = 0; i < plans.length; i++) {
       const plan = plans[i];
       try {
-        const { id: gameId, spec } = await this.ensureGame(plan, categoryId, games, ids);
+        const { id: gameId, logoUrl, spec } = await this.ensureGame(plan, categoryId, games, ids);
         const names = topupNames(spec, plan.categoryName, plan.name);
         // قاعدة المالك: عرض يطلب كلمة مرور أو رمز دخول يُضاف مخفيًا بعلامة ownerHidden، فلا تُظهره المزامنة ولا وضع التجربة
         const hidden = requiresSecretLogin(inputSchemaOf(plan.fields));
@@ -624,7 +627,8 @@ export class SupplierTopupsService {
           input: {
             sku: plan.sku, nameAr: names.nameAr, nameEn: names.nameEn, type: ProductType.GAME_TOPUP,
             category: { connect: { id: categoryId } }, game: { connect: { id: gameId } },
-            imageUrl: spec.artSlug ? artUrl(spec.artSlug) : null, currency: 'USD',
+            // صورة المنتج: بطاقة العلامة إن عُرفت، وإلا شعار اللعبة (أيقونة المتجر الرسمية التي أضافها ترحيل الصور)
+            imageUrl: spec.artSlug ? artUrl(spec.artSlug) : logoUrl ?? null, currency: 'USD',
             // شحنة واحدة لكل بند: المورّدان يرفضان الكمية الأكبر في الشحن المباشر
             maxPerOrder: 1, etaMinutes: 5, delivery: DeliveryMode.AUTO_PROVIDER, costPrice: plan.cost, sellPrice: plan.sell,
             isActive: !hidden, selfDelivery: false,
