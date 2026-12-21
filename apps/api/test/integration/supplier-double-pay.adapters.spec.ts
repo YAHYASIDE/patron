@@ -427,7 +427,14 @@ describe('Supplier double payment guard per adapter (Postgres, real adapters ove
       const before = await engine.spentToday(be);
       expect(before).toBeCloseTo(0.4);
       await age(itemId, 20);
+      // عند التشغيل بعد منتصف الليل UTC قد يُنقل سجل الشراء إلى أمس بفعل age().
+      // صحّح ساعة بيانات الاختبار بعد الإغلاق، لا حساب صرف الإنتاج: المحاولة نفسها
+      // يجب أن تبقى محسوبة في يوم شرائها حتى مع علامة الإغلاق اليدوي.
       await orders.deliverManually(orderId, itemId, { values: ['OWN'] }, adminId, { note: 'أكواد ناقصة' });
+      await prisma.providerCall.updateMany({
+        where: { orderItemId: itemId, providerId: be, endpoint: 'fulfil' },
+        data: { createdAt: new Date() },
+      });
       expect(await engine.spentToday(be)).toBeCloseTo(before);
     });
   });

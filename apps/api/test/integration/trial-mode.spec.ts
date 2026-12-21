@@ -150,7 +150,7 @@ describe('Trial mode: show every supplier product', () => {
 
   it('the supplier balance rule applies always, trial mode included (owner, 19 Dec 2026)', async () => {
     const gd = await prisma.provider.findUniqueOrThrow({ where: { code: 'gamesdrop' } });
-    // منتج GamesDrop عادي ورصيد GamesDrop لم يُقرأ بعد: السلوك السابق (يُباع)
+    // منتج GamesDrop عادي، ورصيد GamesDrop لم يُقرأ بعد: وضع التجربة لا يعد بالتسليم الفوري قبل التحقق.
     const gdOk = await prisma.product.create({
       data: { sku: 'GD-OK', type: 'GIFT_CARD', delivery: 'AUTO_PROVIDER', nameAr: 'GD-OK', nameEn: 'GD-OK', costPrice: 4, sellPrice: 5, currency: 'USD', categoryId: (await prisma.category.findUniqueOrThrow({ where: { slug: 'intl-cards' } })).id, isActive: true },
     });
@@ -171,7 +171,9 @@ describe('Trial mode: show every supplier product', () => {
 
     // رصيد Reloadly صفر: كل منتجاته «غير متوفّر» حتى في وضع التجربة، وعرض السعر يرفض قبل الدفع
     await prisma.provider.update({ where: { code: 'reloadly' }, data: { balance: 0 } });
-    expect(await listed()).toMatchObject({ 'AIR-OK': false, 'AIR-LOW': false, 'AIR-COST': false, 'GD-OK': true, 'GD-DRAFT': true });
+    expect(await listed()).toMatchObject({ 'AIR-OK': false, 'AIR-LOW': false, 'AIR-COST': false, 'GD-OK': false, 'GD-DRAFT': true });
+    const unknown = await checked.create(customerId, { currency: 'USD', items: [{ productId: gdOk.id, quantity: 1 }] } as any).catch(e => e);
+    expect(unknown.getResponse()).toMatchObject({ error: 'PRODUCT_UNAVAILABLE', reason: 'supplier_balance', productId: gdOk.id });
     const refused = await checked.create(customerId, { currency: 'USD', items: [{ productId: ids['AIR-OK'], quantity: 1 }] } as any).catch((e) => e);
     expect(refused.getResponse()).toMatchObject({ error: 'PRODUCT_UNAVAILABLE', reason: 'supplier_balance', productId: ids['AIR-OK'] });
 
@@ -182,6 +184,15 @@ describe('Trial mode: show every supplier product', () => {
     // يُقرأ ويكفي: يعود وحده
     await prisma.provider.update({ where: { code: 'reloadly' }, data: { balanceAt: new Date() } });
     expect(await listed()).toMatchObject({ 'AIR-OK': true, 'AIR-LOW': true, 'AIR-COST': true });
+
+    // تكلفة 4.10 يغطيها 6 دولارات لكن حد نصف الرصيد لا يسمح بها؛ نصف 8.20 يكفي.
+    await prisma.provider.update({ where: { code: 'gamesdrop' }, data: { balance: 6, balanceCurrency: 'USD', balanceAt: new Date() } });
+    expect((await listed())['GD-OK']).toBe(false);
+    const halfRefused = await checked.create(customerId, { currency: 'USD', items: [{ productId: gdOk.id, quantity: 1 }] } as any).catch(e => e);
+    expect(halfRefused.getResponse()).toMatchObject({ error: 'PRODUCT_UNAVAILABLE', reason: 'supplier_balance', productId: gdOk.id });
+    await prisma.provider.update({ where: { code: 'gamesdrop' }, data: { balance: 8.2 } });
+    expect((await listed())['GD-OK']).toBe(true);
+    await expect(checked.create(customerId, { currency: 'USD', items: [{ productId: gdOk.id, quantity: 1 }] } as any)).resolves.toMatchObject({ items: [expect.objectContaining({ productId: gdOk.id })] });
 
     // رصيد GamesDrop المعروف الذي لا يكفي يمنع أيضًا
     await prisma.provider.update({ where: { code: 'gamesdrop' }, data: { balance: 1, balanceCurrency: 'USD', balanceAt: new Date() } });
