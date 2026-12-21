@@ -169,6 +169,12 @@ export class PublicProductsQueryDto extends QueryCatalogDto {
   limit = 20;
 
   @IsOptional() @IsIn(['store']) view?: 'store';
+
+  /** الدفعة التالية من القائمة العامة دون سقف الصفحات؛ لا تُقبل في view=store. */
+  @IsOptional() @IsUUID() after?: string;
+
+  /** اقتراحات الكتابة: بداية كلمة، لا حرف في وسط اسم غير متعلق. */
+  @IsOptional() @IsIn(['prefix']) match?: 'prefix';
 }
 
 /**
@@ -180,7 +186,7 @@ export class PublicProductsQueryDto extends QueryCatalogDto {
 export const STORE_VIEW_PARAMS = ['view', 'currency', 'excludeCategory', 'page', 'limit'] as const;
 export const STORE_VIEW_IGNORED = ['order'] as const;
 export const STORE_VIEW_REJECTED = [
-  'search', 'categoryId', 'category', 'brand', 'area', 'gameId', 'type', 'isActive', 'isFeatured',
+  'after', 'match', 'search', 'categoryId', 'category', 'brand', 'area', 'gameId', 'type', 'isActive', 'isFeatured',
 ] as const;
 
 /** شروط عرض المتجر بعد التطبيع: ما يدخل مفتاح التخزين وحده. */
