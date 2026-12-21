@@ -366,10 +366,10 @@ export const auth = {
 };
 
 // ─────────────── catalog (public) ───────────────
-export type PrepaidPreviewCard = { network: 'Visa' | 'Mastercard' | 'American Express'; name: string; face: number; faceMax: number | null; currency: string; productId?: string };
+export type PrepaidPreviewCard = { network: 'Visa' | 'Mastercard' | 'American Express'; name: string; face: number; faceMax: number | null; currency: string; productId?: string; country?: string | null; region?: string | null; mauritania?: 'allowed' | 'blocked' | 'unknown'; available?: boolean };
 export const catalog = {
-  prepaidCards() {
-    return request<{ status: 'review'; market: 'MR'; cards: PrepaidPreviewCard[] }>('/catalog/prepaid-cards');
+  prepaidCards(market: 'MR' | 'GLOBAL' = 'MR') {
+    return request<{ status: 'review'; market: 'MR' | 'GLOBAL'; cards: PrepaidPreviewCard[] }>('/catalog/prepaid-cards' + qs({ market }));
   },
   currencies() {
     return request<Currency[]>('/catalog/currencies');
@@ -393,6 +393,8 @@ export const catalog = {
       currency?: string;
       page?: number;
       limit?: number;
+      after?: string;
+      match?: 'prefix';
       /** رابط قسم (slug): منتجات هذا القسم وحده، مثل `pc-keys`. */
       category?: string;
       /** روابط أقسام (slug) تُستبعد من النتائج، مفصولة بفواصل (حتى 6)، مثل `pc-keys,intl-cards`. */
