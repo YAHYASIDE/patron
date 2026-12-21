@@ -1,6 +1,6 @@
 'use client';
 
-import { catalogQuery, searchText } from '@/lib/discovery';
+import { smartCatalogQuery, searchText, searchRank } from '@/lib/discovery';
 
 import type { Brand } from '@/lib/brands';
 import { useT } from '@/lib/i18n';
@@ -29,13 +29,14 @@ export const norm = (s: string) =>
  * "ببجي 60", "60 pubg" and "شدة ببجى" all find PUBG 60 UC.
  */
 export function filterBrands(brands: Brand[], sectionId: string | null, search: string): Brand[] {
-  const words = searchText(catalogQuery(search.slice(0, 100))).split(' ').filter(Boolean);
-  return brands.filter((b) => {
+  const words = searchText(smartCatalogQuery(search.slice(0, 100))).split(' ').filter(Boolean);
+  const matches = brands.filter((b) => {
     if (sectionId && sectionOf(b).id !== sectionId) return false;
     if (!words.length) return true;
     const text = searchText([b.title, b.categoryName, b.categorySlug === 'mobile-topup' ? 'رصيد هاتف الهاتف شحن موبايل airtime' : '', ...b.products.flatMap(p => [p.nameAr, p.nameEn, p.sourceNameAr, p.sku])].join(' '));
     return words.every((w) => text.includes(w));
   });
+  return words.length ? matches.sort((a, b) => searchRank(b.title, search) - searchRank(a.title, search)) : matches;
 }
 
 /** Section tabs: horizontally scrollable on phones, only sections that have brands. */

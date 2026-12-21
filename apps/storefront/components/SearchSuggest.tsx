@@ -2,7 +2,7 @@
 
 import CatalogArt from './CatalogArt';
 import { VisualSearch } from './VisualSearch';
-import { catalogQuery, phoneShortcuts, productTarget, phoneIntent } from '@/lib/discovery';
+import { smartCatalogQuery, searchRank, searchCompletions, phoneShortcuts, productTarget, phoneIntent } from '@/lib/discovery';
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -45,11 +45,13 @@ export function useBulkHits(value: string): BulkHits {
       void Promise.all(
         BULK_SECTIONS.filter(section => !phoneIntent(query) || section.id === 'airtime').map((section) =>
           catalog
-            .products({ category: section.category, search: catalogQuery(query), currency, page: 1, limit: BULK_MAX })
+            .products({ category: section.category, search: smartCatalogQuery(query), currency, page: 1, limit: BULK_MAX,
+              match: /^\p{L}{3,}$/u.test(query) && !phoneIntent(query) ? 'prefix' : undefined })
+            .then(r => r.data.length || !/^\p{L}{3,}$/u.test(query) || phoneIntent(query) ? r : catalog.products({ category: section.category, search: smartCatalogQuery(query), currency, page: 1, limit: BULK_MAX }))
             .then((r) => r.data.map((product) => ({ product, section })))
             .catch(() => { failed = true; return []; }),
         ),
-      ).then((groups) => alive && setHits({ query, currency, failed, items: groups.flat() }));
+      ).then((groups) => alive && setHits({ query, currency, failed, items: groups.flat().sort((a, b) => searchRank(b.product.nameEn, query) - searchRank(a.product.nameEn, query)) }));
     }, BULK_DEBOUNCE_MS);
     return () => {
       alive = false;
@@ -110,6 +112,7 @@ export default function SearchSuggest({
   const bulkFresh = typing && bulk.query === typed;
   const list: Item[] = useMemo(
     () => [
+      ...searchCompletions(typed).map((s): Item => ({ kind: 'network', ...s })),
       ...phoneShortcuts(typed).map((s): Item => ({ kind: 'network', ...s })),
       ...brandList.map((brand): Item => ({ kind: 'brand', brand })),
       ...(bulkFresh ? bulk.items : []).filter(({ section }, i, rows) => rows.slice(0, i).filter(r => r.section.id === section.id).length < 3).map(({ product, section }): Item => ({ kind: 'bulk', product, section })),
@@ -155,7 +158,7 @@ export default function SearchSuggest({
       onSubmit={(e) => {
         e.preventDefault();
         setOpen(false);
-        onSubmit?.(value.trim());
+        onSubmit?.(smartCatalogQuery(value.trim()));
         input.current?.blur();
       }}
       className={`patron-search relative ${className}`}
@@ -229,7 +232,7 @@ export default function SearchSuggest({
               return (
                 <li key={item.href} id={`${id}-${i}`} role="option" aria-selected={i === active}
                     onMouseDown={e => e.preventDefault()} onClick={() => go(item)} onMouseEnter={() => setActive(i)} className={row}>
-                  <span className="block size-10 shrink-0 overflow-hidden rounded-xl"><CatalogArt title={title} kind="airtime" /></span>
+                  <span className="block size-10 shrink-0 overflow-hidden rounded-xl"><CatalogArt title={title} kind={item.href.startsWith('/airtime') ? 'airtime' : item.href.startsWith('/payment-cards') ? 'cards' : 'games'} /></span>
                   <bdi className="min-w-0 flex-1 text-sm font-bold">{title}</bdi>
                   <span aria-hidden className="text-teal">↗</span>
                 </li>
