@@ -62,7 +62,7 @@ describe('public product list query (view=store)', () => {
 
   it('refuses every other filter with the store view (each one would bypass the cache)', () => {
     const values: Record<string, unknown> = {
-      search: 'pubg', categoryId: '3f1c2b4e-8a6d-4f7b-9c2e-1a2b3c4d5e6f', category: 'games', brand: 'b', area: 'EU',
+      after: '3f1c2b4e-8a6d-4f7b-9c2e-1a2b3c4d5e6f', match: 'prefix', search: 'pubg', categoryId: '3f1c2b4e-8a6d-4f7b-9c2e-1a2b3c4d5e6f', category: 'games', brand: 'b', area: 'EU',
       gameId: '3f1c2b4e-8a6d-4f7b-9c2e-1a2b3c4d5e6f', type: 'GIFT_CARD', isActive: 'true', isFeatured: 'false',
     };
     for (const k of STORE_VIEW_REJECTED) {
