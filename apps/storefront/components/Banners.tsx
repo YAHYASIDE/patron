@@ -36,7 +36,7 @@ function Card({ b, onEnd }: { b: Banner; onEnd: (id: string) => void }) {
   const cover = b.imageUrl && badImage !== b.imageUrl ? catalogSource(b.imageUrl) : null;
   const title = lang !== 'ar' && b.titleEn ? b.titleEn : b.titleAr;
   const body = (
-    <div className={'group relative isolate flex h-[216px] flex-col justify-center overflow-hidden rounded-2xl p-5 shadow-card sm:h-[260px] sm:p-8 ' + (cover ? 'bg-ink-900 text-white' : TONE[b.tone] ?? TONE.teal)}>
+    <div className={'group relative isolate flex h-[156px] flex-col justify-center overflow-hidden rounded-xl p-3.5 shadow-card sm:h-[196px] sm:p-5 ' + (cover ? 'bg-ink-900 text-white' : TONE[b.tone] ?? TONE.teal)}>
       {cover ? (
         <>
           {/* eslint-disable-next-line @next/next/no-img-element -- owner-supplied image */}
@@ -56,9 +56,9 @@ function Card({ b, onEnd }: { b: Banner; onEnd: (id: string) => void }) {
       <div className={'relative min-w-0 ' + (cover ? 'max-w-[85%]' : 'w-[61%]')}>
         {b.endsAt && <Countdown endsAt={b.endsAt} onEnd={ended} className="mb-2" />}
         {b.kind && <div className="mb-2 text-sm font-bold text-white/90">{b.kind === 'offer' ? localized('خصم', 'Remise', 'Discount') + ' ' + b.discount + '%' : localized('وصل حديثًا', 'Nouveauté', 'New arrival')}</div>}
-        <div className="line-clamp-3 break-words text-xl font-extrabold leading-tight sm:text-3xl">{title}</div>
+        <div className="line-clamp-3 break-words text-lg font-extrabold leading-tight sm:text-2xl">{title}</div>
         {b.subtitleAr && <div className="mt-1.5 line-clamp-2 text-sm leading-snug text-white/90">{b.subtitleAr}</div>}
-        {to && <span className="mt-3 inline-flex rounded-lg bg-white px-3 py-2 text-xs font-bold text-ink-950 sm:text-sm">{localized('تسوّق الآن', 'Découvrir', 'Shop now')}</span>}
+        {to && <span className="mt-2 inline-flex rounded-lg bg-white px-3 py-2 text-xs font-bold text-ink-950 sm:text-sm">{localized('تسوّق الآن', 'Découvrir', 'Shop now')}</span>}
       </div>
     </div>
   );
@@ -110,10 +110,10 @@ export default function Banners({ brands = [] }: { brands?: Brand[] }) {
     return () => clearInterval(timer);
   }, [loaded, list.length, at, paused, go]);
 
-  if (!loaded) return <section className="mx-auto max-w-page px-4 pt-5" aria-hidden><div className="h-[216px] rounded-2xl bg-[rgb(var(--surface-2))] motion-safe:animate-pulse sm:h-[260px]" /></section>;
+  if (!loaded) return <section className="mx-auto max-w-page px-3 pt-3" aria-hidden><div className="h-[156px] rounded-2xl bg-[rgb(var(--surface-2))] motion-safe:animate-pulse sm:h-[196px]" /></section>;
   if (!list.length) return null;
   return (
-    <section className="mx-auto max-w-page px-4 pt-5" aria-label={t('العروض')}>
+    <section className="mx-auto max-w-page px-3 pt-3" aria-label={t('العروض')}>
       <div ref={track} onPointerDown={() => { touching.current = true; }} onPointerUp={() => { touching.current = false; }} onPointerCancel={() => { touching.current = false; }} onPointerLeave={() => { touching.current = false; }} onScroll={(e) => { const el = e.currentTarget; setAt(Math.min(list.length - 1, Math.round(Math.abs(el.scrollLeft) / (el.clientWidth + 12)))); }} className="flex snap-x snap-mandatory gap-3 overflow-x-auto rounded-2xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {list.map((b) => <div key={b.id} className="w-full flex-none snap-start"><Card b={b} onEnd={drop} /></div>)}
       </div>
