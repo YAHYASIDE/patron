@@ -117,4 +117,18 @@ describe('Supplier top-ups: products that ask for a password stay hidden (Postgr
     expect(await prisma.product.count({ where: { isActive: true } })).toBe(5);
     expect(await prisma.product.findUniqueOrThrow({ where: { id: server.id }, include: { game: true } })).toMatchObject({ isActive: true, game: { isActive: true } });
   });
+
+  it('a new offer of a game that has a logo takes the logo as its image', async () => {
+    const svc = service();
+    await svc.run('manual');
+    const game = await prisma.game.findFirstOrThrow({ where: { nameEn: 'Alpha Quest' } });
+    const logo = 'https://is1-ssl.mzstatic.com/image/thumb/test/alpha.png/512x512bb.jpg';
+    await prisma.game.update({ where: { id: game.id }, data: { logoUrl: logo } });
+    categories['c-plain-1'].offers.push({ id: 'o2', name: 'Alpha Quest 120', price: 9 });
+    await svc.run('manual');
+    const products = await prisma.product.findMany({ where: { gameId: game.id }, orderBy: { createdAt: 'asc' }, select: { imageUrl: true } });
+    expect(products).toHaveLength(2);
+    expect(products[0].imageUrl).toBeNull(); // ما أُنشئ قبل الشعار يبقى كما هو (الترحيل يملؤه)
+    expect(products[1].imageUrl).toBe(logo);
+  });
 });
