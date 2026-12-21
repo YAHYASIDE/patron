@@ -91,11 +91,11 @@ export class PrepaidCardPreviewController {
 
   @Header('Cache-Control', 'no-store')
   @Get()
-  async list() {
-    const preview = publicCardPreview(await this.exporter.savedCardReview());
+  async list(@Query('market') market?: string) {
+    const preview = publicCardPreview(await this.exporter.savedCardReview(), market === 'GLOBAL');
     const active = await this.vouchers?.purchasable().catch(() => new Map<string, string>());
     return { ...preview, cards: preview.cards.map(c => {
-      const productId = c.network === 'Mastercard' && c.faceMax === null ? active?.get(JSON.stringify([c.name, c.face, c.currency])) : undefined;
+      const productId = c.network === 'Mastercard' && c.faceMax === null && (preview.market === 'MR' || (c.mauritania === 'allowed' && c.available)) ? active?.get(JSON.stringify([c.name, c.face, c.currency])) : undefined;
       return { ...c, ...(productId ? { productId } : {}) };
     }) };
   }

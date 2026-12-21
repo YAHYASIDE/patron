@@ -167,22 +167,24 @@ export async function parseCardReview(chunks: AsyncIterable<string>, headers: st
 
 
 /** واجهة الزبون: أسماء وقيم فقط، وليست منتجات جاهزة للبيع. لا تُسرّب المعرّفات أو التكلفة أو الأسعار. */
-export function publicCardPreview(review: CardReview | null) {
+export function publicCardPreview(review: CardReview | null, worldwide = false) {
   const unique = new Map<string, {
     network: CardCandidate['network'];
     name: string;
     face: number;
     faceMax: number | null;
     currency: string;
+    country?: string | null; region?: string | null; mauritania?: CardCandidate['supplierMr']; available?: boolean;
   }>();
   for (const r of review?.rows ?? []) {
     // لا نعرض عرضًا محظورًا أو مجهول الأهلية أو غير متوفر في ملف المورّد.
-    if (!r.available || r.supplierMr !== 'allowed' || !['Visa', 'Mastercard', 'American Express'].includes(r.network) ||
+    if ((!worldwide && (!r.available || r.supplierMr !== 'allowed')) || !['Visa', 'Mastercard', 'American Express'].includes(r.network) ||
       !Number.isFinite(r.face) || r.face <= 0 || !/^[A-Z]{3}$/.test(r.currency)) continue;
-    const card = { network: r.network, name: r.name, face: r.face, faceMax: r.faceMax, currency: r.currency };
+    const card = { network: r.network, name: r.name, face: r.face, faceMax: r.faceMax, currency: r.currency,
+      ...(worldwide ? { country: r.country, region: r.region, mauritania: r.supplierMr, available: r.available } : {}) };
     unique.set(JSON.stringify(card), card);
   }
-  return { status: 'review' as const, market: 'MR' as const, cards: [...unique.values()].sort((a, b) =>
+  return { status: 'review' as const, market: worldwide ? 'GLOBAL' as const : 'MR' as const, cards: [...unique.values()].sort((a, b) =>
     a.network.localeCompare(b.network) || a.currency.localeCompare(b.currency) || a.face - b.face || a.name.localeCompare(b.name)) };
 }
 
