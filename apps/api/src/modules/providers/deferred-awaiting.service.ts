@@ -4,7 +4,10 @@ import { OrderStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { StaffNotificationsService } from '../staff-notifications/staff-notifications.service';
 import { purchaseCap } from './purchase-cap';
-import { balanceVerdict, funded } from './supplier-balance';
+import { balanceVerdict, purchaseFunded, TRIAL_BALANCE_SHARE } from './supplier-balance';
+import { TrialModeService } from '../catalog/trial-mode.service';
+import { trialOpens } from '../catalog/trial-mode';
+import { balanceGap, parseBalanceFailure } from './balance-failure';
 
 /** حالات طلب مدفوع ما زال ينتظر التسليم (كما في المحرّك). */
 export const AWAITING_ORDER_STATUSES: OrderStatus[] = ['PAID', 'PROCESSING', 'PARTIALLY_COMPLETED', 'FAILED'];
@@ -79,6 +82,8 @@ export interface AwaitingBatch {
   items: AwaitingItem[];
   saleUsd: number;
   needUsd: number;
+  /** رصيد البداية اللازم مع الحد الاحترازي إذا كان سارياً. */
+  requiredBalanceUsd?: number;
   /** أقل مبلغ شحن يكفي كل بنود الدفعة، مقرّبًا لأعلى إلى دولار كامل (0 = يكفي الآن). */
   shortUsd: number;
   firstDeadline: Date | null;
@@ -114,6 +119,7 @@ export class DeferredAwaitingService {
   constructor(
     private prisma: PrismaService,
     @Optional() private staff?: StaffNotificationsService,
+    @Optional() private trial?: TrialModeService,
   ) {}
 
   async batches(now = Date.now()): Promise<AwaitingBatch[]> {
@@ -122,6 +128,7 @@ export class DeferredAwaitingService {
       select: {
         id: true, orderId: true, productId: true, productNameAr: true, quantity: true, unitPrice: true, lineTotal: true,
         deferredDeadline: true, awaitingBalanceAt: true,
+        product: { select: { isActive: true, metadata: true } },
         order: { select: { orderNumber: true, fxRate: true, fxMarkup: true, wholesaleMinMarginPercent: true } },
       },
       orderBy: [{ deferredDeadline: 'asc' }, { createdAt: 'asc' }],
@@ -137,17 +144,18 @@ export class DeferredAwaitingService {
     const refundedOrders = await staffRefundOrders(this.prisma, [...new Set(items.map((i) => i.orderId))]);
     // ما بقي من رصيد كل مورّد معروف الرصيد بعد ما خُصّص لبنود أسبق
     const remaining = new Map<string, number>();
-    const fundable = (own: LinkRow[], quantity: number) => {
+    const trial = (await this.trial?.enabled()) ?? false;
+    const fundable = (own: LinkRow[], quantity: number, half: boolean) => {
       for (const l of [...own].sort((a, b) => Number(a.providerCost) - Number(b.providerCost))) {
         const need = Number(l.providerCost) * quantity;
         const verdict = balanceVerdict(l.provider, 0, now);
         if (verdict === 'unknown') {
           // رصيد مجهول عند مورّد غير صارم يُعدّ كافيًا (supplier-balance.ts)، بلا تخصيص
-          if (funded(l.provider, need, now)) return true;
+          if (purchaseFunded(l.provider, need, now, half)) return true;
           continue;
         }
         const left = remaining.get(l.providerId) ?? Number(l.provider.balance);
-        if (need <= left + 1e-9) {
+        if (need <= left * (half ? TRIAL_BALANCE_SHARE : 1) + 1e-9) {
           remaining.set(l.providerId, left - need);
           return true;
         }
@@ -159,6 +167,7 @@ export class DeferredAwaitingService {
     for (const i of items) {
       const own = byProduct.get(i.productId) ?? [];
       const chosen = chooseSupplier(own);
+      const half = trial || (!!i.product && !i.product.isActive && trialOpens(i.product.metadata));
       const rate = Number(i.order.fxRate);
       const row: AwaitingItem = {
         id: i.id, orderId: i.orderId, orderNumber: i.order.orderNumber, productId: i.productId, productNameAr: i.productNameAr,
@@ -171,7 +180,7 @@ export class DeferredAwaitingService {
         providerId: chosen?.providerId ?? null,
       };
       // بند يتولاه الموظف لا يُخصَّص له رصيد ولا يُحسب في المبلغ الناقص
-      if (!row.staffRefund) row.fundedNow = fundable(own, i.quantity);
+      if (!row.staffRefund) row.fundedNow = fundable(own, i.quantity, half);
       else row.needUsd = 0;
       const key = chosen?.providerId ?? 'none';
       let g = groups.get(key);
@@ -186,6 +195,7 @@ export class DeferredAwaitingService {
       }
       g.items.push(row);
       g.saleUsd += row.saleUsd;
+      g.requiredBalanceUsd = Math.max(g.requiredBalanceUsd ?? 0, g.needUsd + row.needUsd / (half ? TRIAL_BALANCE_SHARE : 1));
       g.needUsd += row.needUsd;
       if (row.deadline && (!g.firstDeadline || row.deadline < g.firstDeadline)) g.firstDeadline = row.deadline;
     }
@@ -193,8 +203,35 @@ export class DeferredAwaitingService {
       ...g,
       saleUsd: round2(g.saleUsd),
       needUsd: round2(g.needUsd),
-      shortUsd: g.providerId ? shortfall(g.needUsd, g.balanceUsd) : 0,
+      shortUsd: g.providerId ? shortfall(g.requiredBalanceUsd ?? g.needUsd, g.balanceUsd) : 0,
     }));
+  }
+
+  /** طلبات مدفوعة فشلت بسبب حارس الرصيد ولم تتغير حالتها. للعرض فقط، لا إعادة شراء أو استرجاع. */
+  async balanceFailures(now = Date.now()) {
+    const items = await this.prisma.orderItem.findMany({
+      where: { status: 'FAILED', deferredRefundId: null,
+        lastError: { startsWith: 'all_providers_failed: balance_' },
+        order: { is: { paidAt: { not: null }, status: { in: AWAITING_ORDER_STATUSES } } } },
+      select: { id: true, orderId: true, productNameAr: true, lastError: true,
+        order: { select: { orderNumber: true } } },
+      orderBy: { createdAt: 'desc' }, take: 100,
+    });
+    const rows = items.flatMap(i => { const failure = parseBalanceFailure(i.lastError); return failure ? [{ i, failure }] : []; });
+    if (!rows.length) return [];
+    const providers = await this.prisma.provider.findMany({
+      where: { code: { in: [...new Set(rows.map(r => r.failure.code))] } },
+      select: { id: true, name: true, code: true, balance: true, balanceCurrency: true, balanceAt: true },
+    });
+    const refunded = await staffRefundOrders(this.prisma, [...new Set(rows.map(r => r.i.orderId))]);
+    return rows.filter(({ i }) => !refunded.has(i.orderId)).map(({ i, failure }) => {
+      const p = providers.find(x => x.code === failure.code);
+      const balance = p && balanceVerdict(p, 0, now) !== 'unknown' ? Number(p.balance) : null;
+      return { id: i.id, orderId: i.orderId, orderNumber: i.order.orderNumber, productNameAr: i.productNameAr,
+        providerId: p?.id ?? null, name: p?.name ?? failure.code, code: failure.code,
+        requiredUsd: failure.requiredUsd, share: failure.share, previousShortUsd: failure.shortUsd,
+        balanceUsd: balance, shortUsd: balance !== null && failure.requiredUsd !== null ? balanceGap(failure.requiredUsd, balance) : null };
+    });
   }
 
   /**
@@ -215,6 +252,7 @@ export class DeferredAwaitingService {
           title: `طلبات بانتظار الرصيد: ${fmt(b.saleUsd)}$ — اشحن ${name} بـ ${b.shortUsd}$ على الأقل${minutes !== null ? ` خلال ${minutes} دقيقة` : ''}`,
           body:
             `${b.items.length} ${b.items.length === 1 ? 'بند مدفوع ينتظر' : 'بنود مدفوعة تنتظر'} رصيد ${name}: يلزم ${fmt(b.needUsd)}$ لشرائها ` +
+            (b.requiredBalanceUsd && b.requiredBalanceUsd > b.needUsd ? `والرصيد المطلوب مع حد الشراء ${fmt(b.requiredBalanceUsd)}$، ` : '') +
             `والرصيد الآن ${b.balanceUsd === null ? 'غير معروف' : `${fmt(b.balanceUsd)}$`}. حسبنا المبلغ على ${name} لأنه الأرخص لهذه المنتجات. ` +
             'بعد الشحن تُسلَّم وحدها خلال دقيقة؛ وإن انتهت المهلة قبل ذلك يعود ثمنها إلى محافظ الزبائن تلقائيًا.',
           link: '/suppliers#awaiting',

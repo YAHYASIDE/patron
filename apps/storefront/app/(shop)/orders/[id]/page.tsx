@@ -249,7 +249,7 @@ export default function OrderDetailPage({ params }: { params: Promise<{ id: stri
       )}
 
       <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-        {order.status !== 'PENDING_PAYMENT' && (
+        {['COMPLETED', 'REFUNDED', 'CANCELLED'].includes(order.status) && (
           <button
             onClick={buyAgain}
             disabled={again.busy}

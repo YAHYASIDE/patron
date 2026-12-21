@@ -99,6 +99,8 @@ export class DeferredDeliveryService {
     return { settings, load, batches, now: new Date().toISOString() };
   }
 
+  balanceFailures() { return this.awaiting.balanceFailures(); }
+
   /** «سلّم الآن»: فقط لبند ينتظر الرصيد وله الآن مورّد مموّل (المحرّك يعيد فحص الرصيد ولا يسأل أي مورّد إن لم يكفِ). */
   async deliverNow(itemId: string, actorId: string) {
     const item = await this.awaitingItem(itemId);

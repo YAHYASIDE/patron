@@ -338,7 +338,7 @@ export class ProductsService {
     // 20 products meant ~41 queries to render one page.
     const ctx = await this.pricing.pricingContext(currency);
     // ما فتحه وضع التجربة يُحسب توفّره كمنتج ظاهر، إلا النافد عند المورّد فيبقى «غير متوفّر»
-    const stock = await availabilityDetails(this.prisma, products.map((p) => forAvailability(p, trial)));
+    const stock = await availabilityDetails(this.prisma, products.map((p) => forAvailability(p, trial)), trial);
 
     return Promise.all(
       products.map(async (product) => {
@@ -373,7 +373,7 @@ export class ProductsService {
     if (!product) throw new NotFoundException('Product not found');
 
     const price = await this.pricing.priceProduct(product.id, currency);
-    const stock = await availabilityDetails(this.prisma, [forAvailability(product, trial)]);
+    const stock = await availabilityDetails(this.prisma, [forAvailability(product, trial)], trial);
 
     // قائمة السماح نفسها للقائمة الكاملة: حقل جديد في الجدول لا يصل الزبون إلا بإضافته إلى PUBLIC_FIELDS
     return pickFields(

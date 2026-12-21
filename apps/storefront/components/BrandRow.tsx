@@ -23,7 +23,7 @@ export default function BrandRow({
 }) {
   if (brands.length === 0) return null;
   return (
-    <section className="mx-auto max-w-page px-4 pt-7">
+    <section className="mx-auto max-w-page px-4 pt-4">
       <div className="flex items-center justify-between gap-3">
         <h2 className="flex items-center gap-2 text-xl font-extrabold">
           {icon && <span className="text-teal">{icon}</span>}
@@ -31,7 +31,7 @@ export default function BrandRow({
         </h2>
         {action}
       </div>
-      <div className="-mx-4 mt-4 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="-mx-4 mt-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div className="flex gap-2.5">
           {brands.slice(0, 8).map((b) => (
             <div

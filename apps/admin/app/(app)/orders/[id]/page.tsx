@@ -102,6 +102,7 @@ function failReason(err: string): string {
   if (e.includes('daily_limit')) return 'وصل المورّد إلى حد الصرف اليومي. سلّمه يدويًا أو ارفع الحد من صفحة «المورّدون».';
   if (e.includes('below_sale_price')) return 'سعر المورّد أعلى مما دفعه الزبون في هذا الطلب، فلم يُشترَ شيء. سلّمه يدويًا أو استرجع المبلغ.';
   if (e.includes('price_above_cost')) return 'سعر المورّد صار أعلى من التكلفة القصوى المسموحة، فلم يُشترَ شيء.';
+  if (e.includes('balance_guard')) return 'رصيد المورّد لا يحقق حد الشراء الآمن. راجع المورّد والمبلغ المطلوب؛ لا تطلب من الزبون دفعًا جديدًا.';
   if (/insufficient|not_enough|balance/.test(e)) return 'رصيدك عند المورّد لا يكفي. اشحن رصيدك ثم سلّمه يدويًا.';
   if (e.includes('invalid_player')) return 'المورّد رفض رقم الحساب الذي كتبه الزبون. تأكد منه مع الزبون.';
   if (e.includes('missing_player_id') || e.includes('missing_server')) return 'ينقص الطلب رقم حساب يقبله المورّد.';
@@ -944,6 +945,7 @@ function ItemCard({
           <p className="mt-1 break-all text-xs text-muted" dir="ltr">
             {item.lastError}
           </p>
+          {/balance_guard|balance_short/.test(item.lastError) && <Link href="/suppliers#balance-failures" className="mt-2 inline-block font-bold text-teal">عرض المورّد والمبلغ المطلوب</Link>}
         </div>
       )}
 

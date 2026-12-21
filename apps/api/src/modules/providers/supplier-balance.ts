@@ -43,6 +43,17 @@ export function funded(p: BalanceSnapshot | null | undefined, need: number, now 
   return v === 'covers' || (v === 'unknown' && !strict && !BALANCE_STRICT_CODES.has(p.code));
 }
 
+/**
+ * حدّ الرصيد نفسه الذي يستخدمه الشراء في وضع التجربة. الرصيد المجهول لا يجيز
+ * تسليمًا فوريًا في هذا الوضع؛ تبقى القراءة الحية في المحرّك حارسًا أخيرًا.
+ */
+export const TRIAL_BALANCE_SHARE = 0.5;
+export function purchaseFunded(p: BalanceSnapshot | null | undefined, need: number, now: number, half: boolean, strict = false): boolean {
+  return half
+    ? !!p && balanceVerdict(p, need / TRIAL_BALANCE_SHARE, now) === 'covers'
+    : funded(p, need, now, strict);
+}
+
 /** هل لهذا المنتج رابط واحد على الأقل عند مورّد رصيده يكفي؟ */
 export function anyFunded(
   links: Array<{ providerCost: { toString(): string } | number | string; provider?: BalanceSnapshot | null }>,

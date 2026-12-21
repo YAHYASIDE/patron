@@ -117,6 +117,9 @@ export default function CheckoutPage() {
 
   // build a quote from the cart on load (and when a coupon is applied)
   async function buildQuote(couponCode?: string, attempt = 0): Promise<void> {
+    setQuote(null);
+    setError(null);
+    setFixLink(null);
     const items = cart.items();
     if (items.length === 0) {
       setStep('empty');
@@ -180,7 +183,7 @@ export default function CheckoutPage() {
           takeRemovedNotice(); // told here, not again on the next page
           setFixes((f) => [
             ...f,
-            line.reason === 'deferred_cap' ? tNow(DEFERRED_CAP_FIX, { name }) : tNow('{name} لم يعد متوفرًا، فأزلناه من سلّتك.', { name }),
+            line.reason === 'deferred_cap' ? tNow(DEFERRED_CAP_FIX, { name }) : line.reason === 'supplier_balance' ? tNow('{name}: التسليم غير متاح مؤقتًا بسبب رصيد التوريد. أزلناه من سلّتك.', { name }) : tNow('{name} لم يعد متوفرًا، فأزلناه من سلّتك.', { name }),
           ]);
           return buildQuote(couponCode, attempt + 1);
         }
@@ -271,7 +274,7 @@ export default function CheckoutPage() {
   }, [usable, gateway]);
 
   async function placeAndPay() {
-    if (!quote) return;
+    if (!quote || step !== 'review' || !usable?.includes(gateway)) return;
     setStep('working');
     setError(null);
     let created: Order | null = null;
@@ -348,8 +351,13 @@ export default function CheckoutPage() {
   if (step === 'empty') {
     return (
       <div className="mx-auto max-w-page px-4 py-20 text-center">
-        <h1 className="text-xl font-extrabold">{t('لا يوجد ما يُدفع')}</h1>
-        <p className="mt-2 text-muted">{t('سلّتك فارغة.')}</p>
+        <h1 className="text-xl font-extrabold">{fixes.length ? t('المنتجات غير متاحة للدفع الآن') : t('سلّتك فارغة')}</h1>
+        {fixes.length > 0 ? (
+          <div role="status" className="mx-auto mt-3 max-w-lg rounded-xl border border-warn/30 bg-warn/10 p-4 text-start text-sm text-warn">
+            {fixes.map((fix, i) => <p key={i}>{fix}</p>)}
+            <p className="mt-2 font-bold">{t('لم يُخصم أي مبلغ في هذه المحاولة.')}</p>
+          </div>
+        ) : <p className="mt-2 text-muted">{t('سلّتك فارغة.')}</p>}
         <Link href="/products" className="btn-brand mt-6 inline-block rounded-xl px-6 py-3 font-bold">
           {t('تصفّح المنتجات')}
         </Link>
@@ -483,7 +491,7 @@ export default function CheckoutPage() {
               {t('لا توجد وسيلة دفع متاحة حاليًا. تواصل مع المتجر.')}
             </p>
           )}
-          {methods.length > 0 && (
+          {quote && methods.length > 0 && (
             <div className="surface mt-4 rounded-2xl p-5 shadow-card">
               <h2 className="text-base font-bold">{t('وسيلة الدفع')}</h2>
               <div className="mt-3 flex flex-col gap-2">
@@ -613,17 +621,17 @@ export default function CheckoutPage() {
             {error && step === 'review' && (
               <div role="alert" className="mt-4 rounded-xl border border-bad/30 bg-bad/10 px-3.5 py-2.5 text-sm text-bad">
                 <p>{error}</p>
-                {fixLink && (
+                {fixLink ? (
                   <Link href={fixLink} className="mt-2 inline-block font-bold underline">
                     {t('افتح السلّة')}
                   </Link>
-                )}
+                ) : <button type="button" onClick={() => void buildQuote(applied ?? undefined)} className="mt-2 font-bold underline">{t('إعادة المحاولة')}</button>}
               </div>
             )}
 
             <button
               onClick={placeAndPay}
-              disabled={!quote || step === 'working' || !gateway}
+              disabled={!quote || step !== 'review' || !gateway || !usable?.includes(gateway)}
               className="btn-brand mt-5 w-full rounded-xl py-3.5 text-[15px] font-bold disabled:opacity-60"
             >
               {step === 'working' ? t('جارٍ المعالجة…') : gateway === 'MANUAL' ? t('متابعة إلى التحويل') : t('ادفع الآن')}

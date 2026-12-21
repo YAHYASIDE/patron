@@ -27,26 +27,26 @@ export const PAYMENT_WINDOW_MIN = 30;
 export const DEFERRED_METHODS = ['WALLET', 'MANUAL'];
 
 export function useUsableMethods(amount: number | null, currency: string | null, walletOnly = false, deferred = false) {
-  const [methods, setMethods] = useState<string[] | null>(null);
+  const key = amount === null || !currency ? null : JSON.stringify([amount, currency, walletOnly, deferred]);
+  const [result, setResult] = useState<{ key: string; methods: string[] } | null>(null);
 
   useEffect(() => {
-    if (amount === null || !currency) return;
+    if (amount === null || !currency || !key) { setResult(null); return; }
     let alive = true;
     Promise.all([shop.paymentMethods().catch(() => [] as string[]), shop.wallet().catch(() => [])]).then(
       ([codes, wallets]) => {
         if (!alive) return;
         const balance = Number(wallets.find((w) => w.currencyCode === currency)?.balance ?? 0);
-        setMethods(
-          codes
+        setResult({ key, methods: codes
             .filter((c) => !deferred || DEFERRED_METHODS.includes(c))
             .filter((c) => (c !== 'WALLET' ? !walletOnly : balance >= amount)),
-        );
+        });
       },
     );
     return () => {
       alive = false;
     };
-  }, [amount, currency, walletOnly, deferred]);
+  }, [amount, currency, walletOnly, deferred, key]);
 
-  return methods;
+  return result && key !== null && result.key === key ? result.methods : null;
 }

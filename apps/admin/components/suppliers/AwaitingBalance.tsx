@@ -32,7 +32,13 @@ type Batch = {
   saleUsd: number;
   needUsd: number;
   shortUsd: number;
+  requiredBalanceUsd?: number;
   firstDeadline: string | null;
+};
+type BalanceFailureRow = {
+  id: string; orderId: string; orderNumber: string; productNameAr: string;
+  providerId: string | null; name: string; code: string; requiredUsd: number | null;
+  share: number; previousShortUsd: number | null; balanceUsd: number | null; shortUsd: number | null;
 };
 type Overview = {
   settings: DeferredSettings;
@@ -54,6 +60,7 @@ function minutesLeft(iso: string | null, now: number): number | null {
  */
 export function AwaitingBalance() {
   const { data, error, reload } = useFetch<Overview>('/admin/deferred', { live: 30_000 });
+  const failures = useFetch<BalanceFailureRow[]>('/admin/deferred/balance-failures', { live: 30_000 });
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -101,6 +108,28 @@ export function AwaitingBalance() {
         )}
       </div>
 
+      <div id="balance-failures" className="rounded-xl border border-bad/30 p-3">
+        <h3 className="font-extrabold text-bad">طلبات مدفوعة فشلت بسبب رصيد المورّد {failures.data?.length ? `(${num(failures.data.length)})` : ''}</h3>
+        {failures.error && <Notice text={failures.error} />}
+        {!failures.data && !failures.error && <p className="mt-2 text-sm text-muted">جارٍ التحقق…</p>}
+        {failures.data?.length === 0 && <p className="mt-2 text-sm text-muted">لا توجد طلبات مدفوعة فاشلة بسبب الرصيد.</p>}
+        {failures.data?.map(f => (
+          <div key={f.id} className="mt-3 rounded-lg border border-bad/20 p-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-extrabold">{f.name}</span>
+              {f.providerId && <Link href={`/suppliers/${f.providerId}`} className="font-bold text-teal">فتح المورّد</Link>}
+            </div>
+            <p className="mt-1">{f.productNameAr} · <Link className="font-bold text-teal" href={`/orders/${f.orderId}`}><span dir="ltr">{f.orderNumber}</span></Link></p>
+            <p className="mt-1 text-muted">
+              {f.share < 1 ? `حد الشراء ${num(f.share * 100)}% من الرصيد. ` : ''}
+              {f.requiredUsd !== null && `الرصيد المطلوب: ${money(f.requiredUsd)}. `}
+              {f.balanceUsd !== null ? `الرصيد الحالي: ${money(f.balanceUsd)}.` : 'الرصيد الحالي غير مؤكّد.'}
+            </p>
+            {f.shortUsd !== null ? <p className="mt-1 font-bold text-bad">{f.shortUsd > 0 ? `الناقص: ${money(f.shortUsd)}` : 'الرصيد يكفي الآن وفق المبلغ المطلوب عند الفشل'}</p> : f.previousShortUsd !== null && <p className="mt-1 font-bold text-bad">كان ينقص {money(f.previousShortUsd)} عند الفشل.</p>}
+            <p className="mt-1 text-xs text-muted">طلب فاشل، راجعه من صفحة الطلب قبل أي إعادة محاولة أو استرجاع.</p>
+          </div>
+        ))}
+      </div>
       {error && <Notice text={error} />}
       {msg && <Notice text={msg.text} tone={msg.ok ? 'ok' : 'bad'} />}
       {data && batches.length === 0 && <Empty>لا شيء ينتظر الرصيد الآن.</Empty>}
@@ -117,6 +146,7 @@ export function AwaitingBalance() {
                     ? `الرصيد الآن ${b.balanceUsd === null ? 'غير معروف' : money(b.balanceUsd)} · يلزم ${money(b.needUsd)} لشراء ${num(b.items.length)} بند (الأرخص لهذه المنتجات)`
                     : 'لا رابط مفعّل عند مورّد نشط لهذه البنود: تُسترجع عند الموعد ما لم تُفعّل الرابط.'}
                 </p>
+                {b.requiredBalanceUsd !== undefined && b.requiredBalanceUsd > b.needUsd && <p className="mt-1 text-xs font-bold text-warn">الرصيد المطلوب مع حد الشراء: {money(b.requiredBalanceUsd)}</p>}
               </div>
               {b.providerId && b.shortUsd > 0 && (
                 <span className="rounded-full bg-bad/10 px-3 py-1 text-sm font-extrabold text-bad">
