@@ -12,9 +12,40 @@ type Props = ArtItem & {
   alt?: string;
 };
 
-// Exact catalogue identifiers only. These are last-resort candidates, after owner,
-// supplier and bundled artwork. No search requests or remote URL interpolation.
+// صور احتياطية بمعرّفات محددة بعد صور المالك والمورّد والصور المضمّنة.
 const extraImages = new Map<string, string>([
+  ['g-bf-solo-leveling-arise-login', 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/47/54/82/4754826b-8b2a-a252-f0e9-241323445f8f/AppIcon-0-0-1x_U007emarketing-0-7-0-85-220.png/1200x630wa.png'],
+  ['g-bf-pixel-gun-3d', 'https://is2-ssl.mzstatic.com/image/thumb/Purple128/v4/2d/95/c4/2d95c42e-f92c-f850-23f8-34027ba8b5aa/AppIcon-1x_U007emarketing-0-0-GLES2_U002c0-512MB-sRGB-0-0-0-85-220-0-0-0-7.png/1200x630bb.jpg'],
+  ['g-bf-blood-strike', 'https://assets.games.gg/blood_strike_cover_cover_ada471fb55.webp'],
+  ['g-bf-blood-strike-mena', 'https://assets.games.gg/blood_strike_cover_cover_ada471fb55.webp'],
+  ['g-bf-bigo-live', 'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/2f/52/db/2f52dbba-d55d-1687-776b-d2bea576f1db/AppIcon-0-0-1x_U007epad-0-1-0-0-85-220.png/1024x1024bb.png'],
+  ['g-bf-arknight-endfield-login', 'https://images.microcms-assets.io/assets/4c5df033d8b1428b97e3eda293903724/e7dd02ddf53a444c98b05d308e7ada8d/arknights-icon.webp?fit=max&fm=webp&q=50&w=640'],
+  ['g-bf-zepeto', 'https://prcdn.freetls.fastly.net/release_image/103047/71/103047-71-ea050fde8517c91c79390b1fed8cbadc-1025x1025.png?auto=webp&bg-color=fff&fit=bounds&format=jpeg&height=1350&quality=85%2C65&width=1950'],
+  ['g-bf-arena-breakout', 'https://cdn.donatov.net/cover/good-98-1767946182.webp'],
+  ['g-bf-badlanders', 'https://cdn.ourplay.net/xspace/news/1603506016406187.png'],
+  ['g-bf-8-ball-pool', 'https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/8d/55/b1/8d55b127-786b-af5b-dff1-bff08fb977f8/Placeholder.mill/1024x1024wd.png'],
+  ['g-bf-neverness-to-everness-login', 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/4a/e4/db/4ae4dba1-7a74-b0dc-329e-c6d0c6af93a5/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/0x0ss-85.png'],
+  ['g-bf-tower-of-fantasy-login', 'https://is1-ssl.mzstatic.com/image/thumb/Purple126/v4/02/0a/f3/020af346-8f4d-930f-2054-ec99e7e897f2/AppIcon-0-0-1x_U007emarketing-0-0-0-7-0-0-sRGB-0-0-0-GLES2_U002c0-512MB-85-220-0-0.png/512x512bb.jpg'],
+  ['g-bf-qq-coin-qb-direct', 'https://www.lotkeys.com/uploads/urunler/qqcoinslogolotkeys-GXI6.png.webp'],
+  ['g-bf-sausage-man', 'https://website.xdcdn.net/poster/212769/sausageman-website/SS14/yinniyu/EL8i7oFO.png'],
+  ['g-bf-point-blank-id', 'https://seeklogo.com/images/P/point-blank-logo-E00127533A-seeklogo.com.png'],
+  ['g-bf-mu-ascension', 'https://cdn-www.bluestacks.com/bs-images/com.tszj_.nowgg_.png'],
+  ['g-bf-mongil-star-dive', 'https://cdn1.epicgames.com/spt-assets/ba63e2527a8c4b768845919c0d6c788e/mongil-star-dive-1me03.jpg'],
+  ['g-bf-eafc-mobile-id', 'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/1e/f6/c1/1ef6c173-2e6f-a89a-f17f-79c750497fcf/AppIcon-1x_U007emarketing-0-8-0-85-220-0.png/1024x1024wd.png'],
+  ['g-bf-eafc-mobile-kh', 'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/1e/f6/c1/1ef6c173-2e6f-a89a-f17f-79c750497fcf/AppIcon-1x_U007emarketing-0-8-0-85-220-0.png/1024x1024wd.png'],
+  ['g-bf-eafc-mobile-my', 'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/1e/f6/c1/1ef6c173-2e6f-a89a-f17f-79c750497fcf/AppIcon-1x_U007emarketing-0-8-0-85-220-0.png/1024x1024wd.png'],
+  ['g-bf-eafc-mobile-sg', 'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/1e/f6/c1/1ef6c173-2e6f-a89a-f17f-79c750497fcf/AppIcon-1x_U007emarketing-0-8-0-85-220-0.png/1024x1024wd.png'],
+  ['gd-46133', 'https://cdn.rewarble.com/uploads/Blog-image-rewarblegiftcard.png'],
+  ['gd-87311', 'https://cdn.rewarble.com/uploads/Blog-image-rewarblegiftcard.png'],
+  ['gd-71766', 'https://cdn.rewarble.com/uploads/Blog-image-rewarblegiftcard.png'],
+  ['super-rewarble', 'https://cdn.rewarble.com/uploads/Blog-image-rewarblegiftcard.png'],
+  ['steam-rewarble', 'https://cdn.rewarble.com/uploads/Blog-image-rewarblegiftcard.png'],
+  ['buy-me-a-coffee-rewarble', 'https://cdn.rewarble.com/uploads/Blog-image-rewarblegiftcard.png'],
+  ['g-bf-hyper-front', 'https://prod.assets.earlygamecdn.com/images/Hyper-front-banner-5.jpg?mtime=1670153538'],
+  ['g-bf-clash-of-plants', 'https://seagm-media.seagmcdn.com/material/3173.jpg'],
+  ['g-bf-sword-of-fire-and-ice', 'https://kurohikotopup.com/assets/images/games/1759393216_8663641c98620ba3aa5e.webp'],
+  ['g-bf-love-and-deepspace-login', 'https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/d8/27/92/d82792d3-e894-b061-1473-b9e805b35a25/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/512x512bb.jpg'],
+  ['g-bf-super-sus', 'https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/c6/0a/6a/c60a6a39-76d6-6359-3b77-f34bb75f9852/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/512x512bb.jpg'],
   ['chewy', 'https://image.chewy.com/catalog/general/images/chewy-egift-card-chewy-pet-lovers-50/img-397971._AC_SL1200_QL100_V1_.jpg'],
   ['kohls', 'https://media.kohlsimg.com/is/image/kohls/7272790'],
   ['athleta', 'https://athleta.gap.com/webcontent/0056/318/859/cn56318859.jpg'],
@@ -92,6 +123,66 @@ const extraImages = new Map<string, string>([
   ['just-cause-4', 'https://cdn.akamai.steamstatic.com/steam/apps/517630/header.jpg'],
 ]);
 
+// ربط الاسم الكامل بالمعرّف، مع فصل وصف قيمة الشحن عن اسم اللعبة.
+const titleImages = new Map<string, string>([
+  ['mecha break', 'g-bf-mecha-break'],
+  ['dream and lethe record', 'g-bf-dream-and-lethe-record'],
+  ['super sus', 'g-bf-super-sus'],
+  ['dazz live', 'g-bf-dazz-live'],
+  ['snowbreak: containment zone', 'g-bf-snowbreak-containment-zone'],
+  ['blood strike', 'g-bf-blood-strike'],
+  ['kuroko street rivals', 'g-bf-kuroko-street-rivals'],
+  ['the lord of the rings: rise to war', 'g-bf-the-lord-of-the-rings-rise-to-war'],
+  ['blood strike (mena)', 'g-bf-blood-strike-mena'],
+  ['livu coins', 'g-bf-livu'],
+  ['arknight: endfield (auto via login)', 'g-bf-arknight-endfield-login'],
+  ['mu ascension', 'g-bf-mu-ascension'],
+  ['tower of fantasy (auto via login)', 'g-bf-tower-of-fantasy-login'],
+  ['qq coin q币直充', 'g-bf-qq-coin-qb-direct'],
+  ['warborne above ashes', 'g-bf-warborne-above-ashes'],
+  ['hyper front', 'g-bf-hyper-front'],
+  ['civilization: eras & allies', 'g-bf-civilization-eras-and-allies'],
+  ['starfall fantasy: neverland', 'g-bf-starfall-fantasy-neverland'],
+  ['sword of fire and ice', 'g-bf-sword-of-fire-and-ice'],
+  ['solo leveling: arise (auto via login)', 'g-bf-solo-leveling-arise-login'],
+  ['bigo live', 'g-bf-bigo-live'],
+  ['badlanders', 'g-bf-badlanders'],
+  ['crystalfall', 'g-bf-crystalfall'],
+  ['fashion dream', 'g-bf-fashion-dream'],
+  ['revelation: infinite journey', 'g-bf-revelation-infinite-journey'],
+  ['mongil: star dive (auto via login)', 'g-bf-mongil-star-dive'],
+  ['black clover m (asia)', 'g-bf-black-clover-m'],
+  ['ragnarok crush', 'g-bf-ragnarok-crush'],
+  ['journey renewed: fate fantasy', 'g-bf-journey-renewed-fate-fantasy'],
+  ['arena breakout', 'g-bf-arena-breakout'],
+  ['eafc mobile (sg)', 'g-bf-eafc-mobile-sg'],
+  ['ragnarok tactics', 'g-bf-ragnarok-tactics'],
+  ['eafc mobile (id)', 'g-bf-eafc-mobile-id'],
+  ['yalla', 'g-bf-yalla'],
+  ['rainbow six mobile (global)', 'g-bf-r6-mobile-global'],
+  ['marvel rivals', 'g-bf-marvel-rivals'],
+  ['moonlight blade m', 'g-bf-moonlight-blade-m'],
+  ['clash of plants', 'g-bf-clash-of-plants'],
+  ['rememento: white shadows', 'g-bf-rememento-white-shadows'],
+  ['chamet', 'g-bf-chamet'],
+  ['idol party', 'g-bf-idol-party'],
+  ['8 ball pool', 'g-bf-8-ball-pool'],
+  ['zepeto', 'g-bf-zepeto'],
+  ['blade x: odyssey of heroes', 'g-bf-blade-x-odyssey-of-heroes'],
+  ['extraordinary ones', 'g-bf-extraordinary-ones'],
+  ['astral guardians: cyber fantasy', 'g-bf-astral-guardians-cyber-fantasy'],
+  ['ragnarok: the lost memories', 'g-bf-ragnarok-the-lost-memories'],
+  ['point blank (id)', 'g-bf-point-blank-id'],
+  ['sausage man', 'g-bf-sausage-man'],
+  ['love and deepspace (auto via login)', 'g-bf-love-and-deepspace-login'],
+  ['eafc mobile (kh)', 'g-bf-eafc-mobile-kh'],
+  ['omega legends', 'g-bf-omega-legends'],
+  ['pixel gun 3d', 'g-bf-pixel-gun-3d'],
+  ['eafc mobile (my)', 'g-bf-eafc-mobile-my'],
+  ['isekai feast: tales of recipes', 'g-bf-isekai-feast-tales-of-recipes'],
+  ['neverness to everness (auto via login)', 'g-bf-neverness-to-everness-login'],
+]);
+
 function extraImage(key: string, kind: string, title: string) {
   if (kind === 'keys' || kind === 'pc-keys') {
     const slug = key || title.toLowerCase().replace(/[™®]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -102,11 +193,18 @@ function extraImage(key: string, kind: string, title: string) {
     return 'https://gamesdrop.io/uploads/Freefire_8a9e25494a.png';
   }
   if (key.startsWith('g-bf-')) return extraImages.get(key);
+  if (key.startsWith('g-gd-')) return extraImages.get(key.slice(2));
+  if (key.startsWith('gd-')) return extraImages.get(key);
+  if (!key) {
+    const name = title.split(' top-up – ')[0].trim().toLowerCase();
+    const exact = titleImages.get(name);
+    if (exact) return extraImages.get(exact);
+    if (/^rewarble (super|steam|buy me a coffee) [0-9]/.test(name)) return extraImages.get('super-rewarble');
+  }
   return kind === 'cards' || kind === 'intl-cards' ? extraImages.get(key) : undefined;
 }
 
-// No markup, URLs or user-supplied styles in the SVG. Keep multilingual
-// titles in an HTML overlay so the browser handles Arabic shaping and bidi.
+// يُعرض العنوان خارج الرسم لسلامة النص العربي واتجاه الكتابة.
 function drawnCover(name: string, game: boolean) {
   const seed = Array.from(name).reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 17);
   const hue = [211, 264, 175, 341, 18, 230, 151, 193][seed % 8];
