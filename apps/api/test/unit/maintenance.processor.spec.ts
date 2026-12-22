@@ -1,3 +1,4 @@
+import { patronRepeatStrategy } from '../../src/modules/queues/processors/patron-repeat';
 import { MaintenanceProcessor } from '../../src/modules/queues/processors/maintenance.processor';
 import { JOBS } from '../../src/modules/queues/queue.constants';
 import {
@@ -198,7 +199,7 @@ describe('SupplierCatalogProcessor (طابور مهام المورّد الطو�
 
   it('runs one job at a time, in its own queue, with a lock long enough for a catalog read', () => {
     expect(Reflect.getMetadata('bullmq:processor_metadata', SupplierCatalogProcessor)).toEqual({ name: SUPPLIER_QUEUE });
-    expect(Reflect.getMetadata('bullmq:worker_metadata', SupplierCatalogProcessor)).toEqual({ concurrency: 1, lockDuration: 300_000 });
+    expect(Reflect.getMetadata('bullmq:worker_metadata', SupplierCatalogProcessor)).toEqual({ concurrency: 1, lockDuration: 300_000, settings: { repeatStrategy: patronRepeatStrategy } });
   });
 
   it('moves the old maintenance schedules to the supplier queue, keeping the times', async () => {
@@ -217,5 +218,17 @@ describe('SupplierCatalogProcessor (طابور مهام المورّد الطو�
     expect(supplier.add).toHaveBeenCalledWith(JOBS.INTL_AIRTIME, {}, expect.objectContaining({ repeat: { pattern: '13 4 * * *' } }));
     expect(supplier.add).toHaveBeenCalledWith(JOBS.INTL_AIRTIME_GATE, {}, expect.objectContaining({ repeat: { pattern: '7,37 * * * *' } }));
     expect(supplier.add).toHaveBeenCalledWith(JOBS.RELOADLY_GIFTCARDS, {}, expect.objectContaining({ repeat: { pattern: '53 4 * * *' } }));
+  });
+});
+
+describe('جدولة المهام بعد تحديث محلل المواعيد', () => {
+  it('يحافظ على مواعيد التسليم والاسترجاع والنسخ الاحتياطي بتوقيت غرينتش', () => {
+    const start = Date.UTC(2026, 11, 31, 23, 59, 50);
+    const midnight = Date.UTC(2027, 0, 1);
+    expect(patronRepeatStrategy(start, { pattern: '* * * * *', tz: 'UTC' })).toBe(midnight);
+    expect(patronRepeatStrategy(start, { pattern: '7,22,37,52 * * * *', tz: 'UTC' })).toBe(midnight + 420000);
+    expect(patronRepeatStrategy(start, { pattern: '0 4 * * *', tz: 'UTC' })).toBe(midnight + 14400000);
+    expect(patronRepeatStrategy(start, { every: 60000 })).toBe(midnight);
+    expect(patronRepeatStrategy(start, { pattern: '* * * * *', endDate: start - 1 })).toBeUndefined();
   });
 });

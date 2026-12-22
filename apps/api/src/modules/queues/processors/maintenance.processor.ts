@@ -1,3 +1,4 @@
+import { patronRepeatStrategy } from './patron-repeat';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
@@ -22,7 +23,7 @@ import { JOBS, QUEUES } from '../queue.constants';
  * Concurrency 2: these are I/O-heavy sweeps and running them in parallel with
  * each other buys nothing while competing with live traffic for the database.
  */
-@Processor(QUEUES.MAINTENANCE, { concurrency: 2 })
+@Processor(QUEUES.MAINTENANCE, { settings: { repeatStrategy: patronRepeatStrategy }, concurrency: 2 })
 export class MaintenanceProcessor extends WorkerHost {
   private readonly logger = new Logger(MaintenanceProcessor.name);
 

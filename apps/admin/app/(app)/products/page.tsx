@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useFetch } from '@/lib/hooks';
 import { num, money, moneyIn } from '@/lib/format';
-import { isPriceLocked, lockedStopOf, priceJumpStopOf, type AdminProduct } from '@/lib/api';
+import { uploadUrl, isPriceLocked, lockedStopOf, priceJumpStopOf, type AdminProduct } from '@/lib/api';
 import BulkPrice from '@/components/BulkPrice';
 import QuickEdit from '@/components/QuickEdit';
 import { localListPrice, usePriceSetup } from '@/components/PriceFields';
@@ -33,6 +33,7 @@ export default function ProductsPage() {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [saved, setSaved] = useState(false);
+  const [images, setImages] = useState(false);
   const [bulk, setBulk] = useState(false);
   // ticked rows for the bulk price tool, kept across pages
   const [picked, setPicked] = useState<Map<string, string>>(new Map());
@@ -114,6 +115,10 @@ export default function ProductsPage() {
           <button className="rounded-xl border border-[rgb(var(--line))] px-4 py-2 text-sm font-bold">
             بحث
           </button>
+          <button type="button" aria-expanded={images} onClick={() => setImages((v) => !v)}
+            className="surface-2 hairline rounded-xl border px-4 py-2 text-sm font-bold">
+            {images ? 'إغلاق فحص الصور' : 'إدارة صور المنتجات'}
+          </button>
           <Link
             href="/products/new"
             className="rounded-xl bg-teal px-4 py-2 text-sm font-bold text-white hover:bg-teal-deep"
@@ -131,6 +136,7 @@ export default function ProductsPage() {
           )}
         </form>
       </div>
+      {images && rows && <ProductImages key={JSON.stringify([page, query])} rows={rows} />}
 
       {bulk && (
         <BulkPrice
@@ -381,5 +387,57 @@ function StatusChips({ p, out }: { p: Product; out: boolean }) {
         </span>
       )}
     </div>
+  );
+}
+
+type PictureStatus = 'ok' | 'broken' | 'empty' | 'pending';
+
+function ProductImages({ rows }: { rows: Product[] }) {
+  const [checked, setChecked] = useState<Record<string, PictureStatus>>({});
+  const [issues, setIssues] = useState(false);
+  const [round, setRound] = useState(0);
+  const pictures = rows.map((p) => {
+    const raw = p.imageUrl?.trim() || '';
+    const src = raw.startsWith('/uploads/') ? uploadUrl(raw) : /^https:\/\//i.test(raw) ? raw : '';
+    const key = JSON.stringify([round, p.id, src]);
+    const status: PictureStatus = !raw ? 'empty' : !src ? 'broken' : checked[key] ?? 'pending';
+    return { p, src, key, status };
+  });
+  const labels = { ok: 'تعمل', broken: 'تعذّر عرضها', empty: 'بلا رابط مباشر', pending: 'قيد الفحص' };
+  const mark = (key: string, value: PictureStatus) =>
+    setChecked((old) => old[key] === value ? old : { ...old, [key]: value });
+  return (
+    <section className="surface hairline rounded-2xl border p-4" aria-label="إدارة صور المنتجات">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-extrabold">صور المنتجات في هذه الصفحة</h2>
+        <button type="button" className="text-sm font-bold text-teal" onClick={() => { setChecked({}); setRound((r) => r + 1); }}>إعادة الفحص</button>
+      </div>
+      <p className="my-2 text-sm text-muted">الفحص يخص رابط المنتج المباشر. قد يعرض المتجر صورة المجموعة أو غلافًا بديلًا. افتح المنتج لتعديل رابط الصورة وحفظه.</p>
+      <div className="mb-4 flex flex-wrap items-center gap-3 text-sm">
+        {(['ok', 'broken', 'empty', 'pending'] as const).map((s) =>
+          <span key={s} className="surface-2 rounded-xl px-3 py-2">{labels[s]} · {num(pictures.filter((item) => item.status === s).length)}</span>)}
+        <label className="flex items-center gap-2"><input type="checkbox" checked={issues} onChange={(e) => setIssues(e.target.checked)} />إخفاء الصور السليمة</label>
+      </div>
+      <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {pictures.map(({ p, key, src, status }) => (
+          <li key={key} hidden={issues && status === 'ok'}>
+            <Link prefetch={false} href={`/products/${encodeURIComponent(p.id)}`} className="surface-2 flex items-center gap-3 rounded-xl p-2 hover:underline">
+              <span className="flex h-14 w-20 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white text-slate-500">
+                {src && status !== 'broken' ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img alt="" referrerPolicy="no-referrer" className="h-full w-full object-contain" src={src}
+                    onLoad={() => mark(key, 'ok')} onError={() => mark(key, 'broken')} />
+                ) : '—'}
+              </span>
+              <span className="min-w-0">
+                <bdi className="block truncate text-sm font-bold">{p.nameAr || p.nameEn}</bdi>
+                <bdi className="block truncate text-xs text-muted">{p.sku}</bdi>
+                <span className="text-xs">{labels[status]} · تعديل</span>
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

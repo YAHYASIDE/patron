@@ -1,3 +1,4 @@
+import { patronRepeatStrategy } from './patron-repeat';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job, Queue } from 'bullmq';
 
@@ -57,7 +58,7 @@ export async function moveSupplierSchedules(maintenance: Queue, supplier: Queue)
  * تزامن 1: مهمة واحدة في كل وقت. مهلة القفل 5 دقائق: قراءة الكتالوج تشغل المعالج طويلًا على 0.2 vCPU،
  * وبالمهلة الافتراضية (30 ثانية) قد يُعدّ العمل معلّقًا فيُعاد وهو ما زال يجري. كلتاهما آمنة لإعادة التشغيل.
  */
-@Processor(SUPPLIER_QUEUE, { concurrency: 1, lockDuration: 5 * 60_000 })
+@Processor(SUPPLIER_QUEUE, { settings: { repeatStrategy: patronRepeatStrategy }, concurrency: 1, lockDuration: 5 * 60_000 })
 export class SupplierCatalogProcessor extends WorkerHost {
   constructor(
     private readonly priceWatch: PriceWatchService,

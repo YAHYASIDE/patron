@@ -379,9 +379,13 @@ jobs:
 
       - name: Dependency audit (api)
         # Moderate and above fails. Anything lower is triaged weekly, not
-        # allowed to block every PR.
+        # allowed to block every PR. الاستثناءات المؤقتة الموثّقة في .github/audit-allowlist.json فقط.
         working-directory: apps/api
-        run: npm ci && npm audit --audit-level=moderate
+        run: |
+          npm ci
+          npm audit || true
+          npm audit --json > "$RUNNER_TEMP/audit-api.json" || true
+          node ../../.github/scripts/audit-gate.mjs ../../.github/audit-allowlist.json moderate < "$RUNNER_TEMP/audit-api.json"
 
       - name: Dependency audit (admin, storefront, root — production only)
         # لكل واجهة ملف قفل خاص تُبنى منه صورتها؛ يكفي فحص الملف دون تثبيت.
