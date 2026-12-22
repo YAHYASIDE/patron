@@ -584,7 +584,253 @@ const otherCards = new Map<string, string>([
   ["steam-walle", "https://p01--patron-store--z68dcsf5my2d.code.run/art/sup-steam-wallet.svg"],
   ["bol-com-rewarble", "https://cdn.rewarble.com/uploads/Blog-image-rewarblegiftcard.png"],
   ["cashtocode-rewarble", "https://cdn.rewarble.com/uploads/Blog-image-rewarblegiftcard.png"],
+  ["a", "https://gamesdrop.io/uploads/catalog/products/3551f837575ae26f/e636836a36b606d2b1afdf1c.png"],
+  ["a-bon", "https://gamesdrop.io/uploads/catalog/products/203aea48bc3bb33c/b7c9f8648aa9097a30adee7e.png"],
+  ["ace", "https://www.yello.ae/img/ae/z/1503823658-71-al-futtaim-ace.jpg"],
+  ["air", "https://www.aircanada.com/content/dam/aircanada/loyalty-content/images/redeem-gift-card-tile.jpg"],
+  ["airalo", "https://www.datocms-assets.com/57243/1734109447-airalo.jpg"],
+  ["aircash", "https://gamesdrop.io/uploads/catalog/products/897a13d92c7ae20b/ce0c65b21ced7b92d23a8a19.png"],
+  ["al-futtaim-automall", "https://www.dib.ae/images/default-source/offers/auto-offers/al-futtaim-motorsautomall-540-x-540.jpg?sfvrsn=978e2838_6%3B"],
+  ["almosafer", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b949788-300w-326ppi.png"],
+  ["altex", "https://gamesdrop.io/uploads/catalog/products/efe7dc5cd9e6ff72/84f4deda55a9603ccbcfef4c.jpg"],
+  ["americanas", "https://dundle.com/resources/images/products/product-google-search/americanas-1x1.png"],
+  ["arabica", "https://images.squarespace-cdn.com/content/v1/5cf7ddba98c8ee000167e0a5/1570367569794-7A38Y0DWIXXX20O4JNUF/%25arabica-06.jpg"],
+  ["aramis", "https://elephant-file-storage.nyc3.digitaloceanspaces.com/public/files/Shopping_Eldorado/Arquivos-Wise-It/Lojas-logos/50034/ARAMIS.png"],
+  ["audioteka", "https://atkcdn.audioteka.com/cc/6b/vydane-pod-znackou-audioteka/13181.jpg?auto=format&w=1000"],
+  ["baby-walz", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b455678-300w-326ppi.png"],
+  ["bestcare", "https://cdn.reloadly.com/giftcards/3dd90e18-efae-462a-a299-daed783c6be9.jpeg"],
+  ["big-point", "https://satinalma.com.tr/images/hizmet/hizmet-bigpoint-9_69b137005caff.jpg"],
+  ["bijou-brigitte", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b591355-300w-326ppi.png"],
+  ["bill-s-bar-burger", "https://images.getbento.com/accounts/fb707fea4db9f8bd2a3c03af160d32b5/media/images/18348logo-sticker.png"],
+  ["bitcard", "https://gamesdrop.io/uploads/catalog/products/bc658d661a38c08d/e17038ba744ff0ccd00a4d29.jpg"],
+  ["bitfy", "https://pbs.twimg.com/profile_images/1625117364483248129/1Juy37np_400x400.jpg"],
+  ["bitsa", "https://static.rapido.com/cms/sites/21/2024/07/02113432/bitsa-ll.png"],
+  ["blu", "https://cdn.bitrefill.com/content/cn/b_rgb%3AFFFFFF%2Cc_pad%2Ch_800%2Cw_800/v1714556803/bluvoucher.webp"],
+  ["blue", "https://gamesdrop.io/uploads/catalog/products/6e5fb8fa581f637a/59727ab1cc1a9f55f0f986f0.png"],
+  ["blue-rewards", "https://cdn.merchant-console.yougotagift.com/media/brands/image/7d2ffb18-465f-4673-9f91-27d5b6d77522.png"],
+  ["bol-com", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b080037-300w-326ppi.png"],
+  ["bonoboplanet", "https://beneficiaires.gifties-fr.com/cdn/shop/files/Bonobo.png?v=1685950992"],
+  ["booklive", "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/75/5f/e8/755fe834-29a8-5221-b2cf-a79bd99cf002/AppIcon-0-1x_U007emarketing-0-0-0-8-0-0-85-220-0.png/1200x630wa.png"],
+  ["bouygues-telecom", "https://imtc.qccdn.fr/test/operateurs-de-telephonie-mobile/zoom/bouygues-telecom_001.jpg"],
+  ["build-a-bear-workshop", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b649423-300w-326ppi.png"],
+  ["buono-enilive-digitale", "https://gamesdrop.io/uploads/catalog/products/5630094292bcaa68/985b35392912a3b1f2fcfa44.jpg"],
+  ["bytom", "https://cdn.cpi-europe.com/uploads/production/5e21a7dddee6e56db91bce1c/bytom_logo.png"],
+  ["caribou-coffee", "https://cdn.bitrefill.com/content/cn/b_rgb%3AFFFFFF%2Cc_pad%2Ch_720%2Cw_1280/v1655822786/caribou-coffee.webp"],
+  ["carolina-bauernhaus-brewery-winery", "https://assets.untappd.com/site/brewery_logos_hd/brewery-127605_5f510_hd.jpeg"],
+  ["cashlib", "https://www.datocms-assets.com/103962/1768898232-cashlib-1x1.png"],
+  ["celcom", "https://cdn.bitrefill.com/content/cn/b_rgb%3A0474bc%2Cc_pad%2Ch_800%2Cw_800/v1688568535/celcom-malaysia-malaysia.webp"],
+  ["center-parcs", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b813416-300w-326ppi.png"],
+  ["cervera", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b576975-300w-326ppi.png"],
+  ["cgv", "https://iguov8nhvyobj.vcdn.cloud/media/cinemas/cms/t/e/tet2026.jpg"],
+  ["charitychoice", "https://i5.walmartimages.com/seo/Charity-Choice-100-eGift-Card_1c9846da-5b97-4f48-a17e-9928853367e2.0a02a26f962d26df30f32504ce09a07a.jpeg?odnBg=FFFFFF&odnHeight=768&odnWidth=768"],
+  ["club-indoor-golf", "https://cashvers.com/assets/cache/covers/8a6da0c9d82901c64ecc3b367f65a530ea9fb064-400.webp"],
+  ["conad", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b871060-300w-326ppi.png"],
+  ["corello", "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/f0/f8/5e/f0f85e11-8c7b-e55d-f5cf-5896c1a414ba/AppIcon-0-0-1x_U007emarketing-0-7-0-85-220.png/1200x630wa.jpg"],
+  ["cote-brasserie", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b048564-300w-326ppi.png"],
+  ["courts-evoucher", "https://www.capitaland.com/sg/malls/funan/en/stores/courts/_jcr_content.coreimg.85.600.jpeg/content/dam/capitaland-tenants/imported/en/-/media/cma-malls/websites/logos_560/c/courts_courts%20logo_8d41d508-0827-4c3f-bcdb-b7f094e32696_560x462.jpg"],
+  ["crate-kids", "https://assets.coincards.com/wp-content/uploads/sites/2/2020/07/27091619/CBK-US.png"],
+  ["cubus", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b614083-300w-326ppi.png"],
+  ["cult", "https://gamesdrop.io/uploads/catalog/products/e681a521fdcc380b/3150b387e14234bc1cf60c44.png"],
+  ["daraz", "https://pk-live-21.slatic.net/kf/S2e7ff673dde04744b692c7a8bb375185Y.jpg"],
+  ["dehner", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b801577-300w-326ppi.png"],
+  ["dgo", "https://dtvgo-cms-prd.s3.amazonaws.com/DTVGO_DEVELOPMENT/dtvgologo.png"],
+  ["didi-taxi", "https://img0.didiglobal.com/static/dpubimg/d260911a-b305-4a88-b0d5-f741a8a13dbe.png"],
+  ["direct-tv-go", "https://gamesdrop.io/uploads/catalog/products/038652bd5f2edcd5/cd702310e9869e9e982056e1.jpg"],
+  ["dreamland-family", "https://www.dreamland.be/media/cache/resolve/default_cb_large/upload/media/default/53/00eea04c3c4a7aad7617e9bb7fda4a06ec2f9d0e.png"],
+  ["dsw", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b626145-300w-326ppi.png"],
+  ["dufry", "https://dshop.com.br/sas2012/v2/uploads/produtos/ws12573g.jpg"],
+  ["duka", "https://static.rabato.com/pl/thumb/400x/s/duka/logo.png"],
+  ["dukes-refresher", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b669491-300w-326ppi.png"],
+  ["eldorado", "https://brandwiki.ru/up/brands/product/190216_4126.webp"],
+  ["eleven", "https://flasingapore.org/uploads/company_logo/30_c0838a2893ed7d05f887d9f8ef87cd569de6335a_248847001691373582.png"],
+  ["engbers", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b529643-300w-326ppi.png"],
+  ["enter", "https://stat.ameba.jp/user_images/20180922/13/mee-hoo/f9/a6/j/o1080081014270593029.jpg"],
+  ["ernsting-s-family-de", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b112735-300w-326ppi.png"],
+  ["essalunga", "https://gamesdrop.io/uploads/catalog/products/f04b2245d429454d/07a9ee9d3bc94051581bbeb4.png"],
+  ["everyman-cinemas", "https://everyman.co/cdn/shop/products/Gift_Cardcopy_grande.png?v=1703284356"],
+  ["fairprice", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b990566-300w-326ppi.png"],
+  ["fanatics-mlbshop-com", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b250463-300w-326ppi.png"],
+  ["fauchon", "https://images.seeklogo.com/logo-png/61/1/fauchon-paris-logo-png_seeklogo-611001.png"],
+  ["fidira", "https://gamesdrop.io/uploads/catalog/products/944d2caeb0d9ef31/da4f0f8d7dcbaac759a1f824.png"],
+  ["fmx-supermarket", "https://gamesdrop.io/uploads/catalog/products/29e8dc42b9dfd536/044226ae963ba544ae0a601d.png"],
+  ["fnac-billetterie", "https://cloudfront-eu-central-1.images.arcpublishing.com/lpguideshopping/ZTN2DHLJK5H25G2OZF36J5VY6U.jpg"],
+  ["fogo-de-chao", "https://static.wixstatic.com/media/1707a8_c4020bc78b3a412184222c5f17d6ebef~mv2.png/v1/fill/w_800%2Ch_800%2Cal_c/1707a8_c4020bc78b3a412184222c5f17d6ebef~mv2.png"],
+  ["foodmart-supermarket", "https://cardsrelay.com/brand-image/foodmart-supermarket?v=5uxx3y"],
+  ["footasylum", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b119447-300w-326ppi.png"],
+  ["forever", "https://www.delsol.com.py/uploads/marcas/logo_a_coolor_F21.png"],
+  ["fox", "https://gamesdrop.io/uploads/catalog/products/5f015594d302413a/6241c5f4a3b2dd45430e366f.jpg"],
+  ["frasers-property", "https://www.frasersexperience.com/content/dam/frasersexperience/core/frx-site/giftcards-physical.png"],
+  ["french-lick-resort", "https://vectorseek.com/wp-content/uploads/2023/11/French-Lick-Resort-white-Logo-Vector.svg-.png"],
+  ["gamestop", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b768241-300w-326ppi.png"],
+  ["gate-io", "https://images.seeklogo.com/logo-png/62/1/gate-io-logo-png_seeklogo-621255.png"],
+  ["gate-pay", "https://cryptologos.zenobank.io/library/gate-pay-icon-light.png"],
+  ["gcash", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b097841-300w-326ppi.png"],
+  ["geant", "https://wl-img-prd.s3-accelerate.amazonaws.com/5c44d090-f14c-4588-b545-e1263558f999-h.jpeg"],
+  ["getfresh", "https://www.jobbkk.com/upload/employer/0C/F2C/039F2C/images/237356.png"],
+  ["gethemall", "https://teramobiel.com/wp-content/uploads/2026/11/86fe477fdbe87fbca3584526ddbfbc194a3c91a9fc3815a7a76cc548e9f4738d-300x194.jpg"],
+  ["giant", "https://www.capitaland.com/content/dam/capitaland-sites/singapore/shop/malls/imm/tenants/giant%20new%20logo.jpg.transform/cap-midres/image.jpg"],
+  ["giant-eagle-express", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b837782-300w-326ppi.png"],
+  ["giftcardmallexchange", "https://cashvers.com/assets/cache/covers/513826c9f600f0e599b3c554a0376891c82f4ece-400.webp"],
+  ["golden-village", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b336510-300w-326ppi.png"],
+  ["grandvision", "https://media.essilorluxottica.com/cms/caas/v1/media/124130/data/759ad0293e1d225e40d0fb668c3c4c70/finpub-brandgv.png"],
+  ["gs", "https://cdn.bitrefill.com/content/cn/b_rgb%3AFFFFFF%2Cc_pad%2Ch_800%2Cw_800/v1572453288/gs25.webp"],
+  ["guardian", "https://gamesdrop.io/uploads/catalog/products/c4026006ca7d805f/b0cae64e85835451db7d1dc4.jpg"],
+  ["habbo", "https://triviapw.com.br/images/b2b/products/i/Habbo-Hotel.webp"],
+  ["harry-rosen-inc", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b892379-300w-326ppi.png"],
+  ["harvey-nichols", "https://images.daymade.co.uk/prize-assets/b2b82cdb-8a8f-41a6-aa18-eed4896a9ba6.jpg?height=1344&width=1920"],
+  ["hediyen-kart", "https://cdn.bynogame.com/logo/1736938851525.webp"],
+  ["hepsiburada", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b313838-300w-326ppi.png"],
+  ["hewlett-packard", "https://cdn.cookielaw.org/logos/4abb22ef-0e20-458e-be93-e351ad21c465/0196877d-c1aa-7ebe-9b30-9046c5307566/dcfd50d8-c0d6-4946-ad1f-2eb6ee288fd8/logo_HP_Electric_Blue_keyline.png"],
+  ["honda", "https://www.liblogo.com/img-logo/ho414hea8-honda-logo-honda-logo-free-icon-of-brands-and-logos.png"],
+  ["hotelgift", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b176307-300w-326ppi.png"],
+  ["huawei", "https://ar-pay.com/blog/article-covers/huawei-gift-cards-benefits__en.webp"],
+  ["hudson-s-bay", "https://content.blackhawknetwork.com/gcmimages/product/xxlarge/90030.png"],
+  ["hyfresh-supermarket", "https://uvproduction.oss-ap-southeast-5.aliyuncs.com/mdm/assets/images/2025-12-09T07%3A04%3A53.618Zgroup.jpeg"],
+  ["inno", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b035355-300w-326ppi.png"],
+  ["inspired-dining", "https://i5.walmartimages.ca/images/Enlarge/670/762/6000206670762.jpg"],
+  ["ip-fuel", "https://cdn.bitrefill.com/content/cn/b_rgb%3AFFFFFF%2Cc_pad%2Ch_600%2Cw_800/v1724690240/2024_logos/ip-svg.webp"],
+  ["itemkasa", "https://gamesdrop.io/uploads/catalog/products/6d58cefbf1b815a0/c0aa97b8b385016a36264931.jpg"],
+  ["jacque-s-wein-depot", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b056925-300w-326ppi.png"],
+  ["jasons", "https://obs.line-scdn.net/0hqC7GwXnkLmwKPji9Av5ROzNoIh05WjtqZEZiCCtqcl0kDnU-PwhiFio3cA87Bm0zNUQ0WC9sdgglWmxtYV8"],
+  ["jd-com", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b483218-300w-326ppi.png"],
+  ["joann-fabrics", "https://img.cdn4dd.com/cdn-cgi/image/fit%3Dcontain%2Cwidth%3D1200%2Cheight%3D672%2Cformat%3Dauto/https%3A/doordash-static.s3.amazonaws.com/media/photosV2/6e9fe7a6-f3eb-41f7-8b69-0b5510b5b935-retina-large.jpg"],
+  ["journeys-journeys-kidz", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b663109-300w-326ppi.png"],
+  ["kadonation", "https://storage.googleapis.com/kdn-com-assets-production/Kadonation-logo-dark-6.png"],
+  ["kalyan-jewellers-diamond", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b319021-300w-326ppi.png"],
+  ["kalyan-jewellers-gold-coin", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b319021-300w-326ppi.png"],
+  ["kaup", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b649814-300w-326ppi.png"],
+  ["kingpin", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b101394-300w-326ppi.png"],
+  ["landmark-cinemas", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b665548-300w-326ppi.png"],
+  ["lensa", "https://www.promenada.ro/uploads/lensa_logo_64bfd38db0.png"],
+  ["lexus", "https://cdn.freebiesupply.com/logos/large/2x/lexus-2-logo-png-transparent.png"],
+  ["look-optical", "https://imagecdn.dpon.gift/thumbnails/brands/%EB%A3%A9%EC%98%B5%ED%8B%B0%EC%BB%AC_%EB%A1%9C%EA%B3%A0.jpg"],
+  ["looke", "https://rihappy.vtexassets.com/arquivos/ids/709997/cartao-conteudo-digital-look-encripta-7898625912708_Frente.jpg?v=637336391120570000"],
+  ["lotte-department", "https://media.bunjang.co.kr/product/320613070_1_1747743196_w840.jpg"],
+  ["lotus-s", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b931835-300w-326ppi.png"],
+  ["louis", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b263722-300w-326ppi.png"],
+  ["lovely-s-fifty-fifty", "https://pub-ba1a74be17d7442a9f2541946eb9510e.r2.dev/shops/58a451cf-7d14-4a35-b3fa-765695c364d2/4.jpg"],
+  ["lulu", "https://cdn.bitrefill.com/content/cn/b_rgb%3AFFFFFF%2Cc_pad%2Ch_800%2Cw_800/v1642539487/lulu.webp"],
+  ["lulumelon", "https://cdn.reloadly.com/giftcards/3f09ca25-91b0-41b4-8d0b-e0a80eb33704.png"],
+  ["lv", "https://cdn.cryptorefills.com/logos_v2/220-lv.webp"],
+  ["maf-mall", "https://smbu.mafcms.com/images/default-source/default-album/mall-gift-card_1.webp"],
+  ["main-event", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b097098-300w-326ppi.png"],
+  ["market-place", "https://obs.line-scdn.net/0hqC7GwXnkLmwKPji9Av5ROzNoIh05WjtqZEZiCCtqcl0kDnU-PwhiFio3cA87Bm0zNUQ0WC9sdgglWmxtYV8"],
+  ["maxicard", "https://gamesdrop.io/uploads/catalog/products/be5526976246a0d3/689a71cbb20ddf0d25d21058.png"],
+  ["maya-ewallet", "https://assets.flowerstore.ph/public/tenantPH/app/assets/images/variant/600_EFoPHHFUcX7NwSNsiG1g66pY0.webp"],
+  ["md-supermarkets", "https://cashvers.com/assets/cache/covers/19f8d01cab6521ebfc78e889524165281f3997ee-400.webp"],
+  ["meso-maya-restaurant", "https://resizer.otstatic.com/v2/photos/xlarge/1/53372934.webp"],
+  ["metro", "https://mir-s3-cdn-cf.behance.net/project_modules/fs/a93a40204764165.66aeb97018539.png"],
+  ["migros", "https://seagm-media.seagmcdn.com/material/3296.jpg?x-oss-process=image%2Fresize%2Cs_1%2Fresize%2Cw_1200%2Climit_0%2Fcrop%2Ch_630%2Fwatermark%2Cimage_YXJ0L3Y2L29nL2l0ZW1fb2dfYmcucG5n%2Cg_center%2Fwatermark%2Cimage_aXRlbV80ODAvMzI5Ni5wbmc_eC1vc3MtcHJvY2Vzcz1pbWFnZS9yZXNpemUsbF80ODAsbGltaXRfMA%3D%3D%2Cg_center"],
+  ["milk-organics", "https://keylist.gg/img/460/b92eed383c3621fa43e7/aHR0cHM6Ly9zdGF0aWMua2luZ3Vpbi5uZXQvbWVkaWEvaW1hZ2VzL3Byb2R1Y3RzL19taWxrb3JnYW5pYzgwMC01MHVzZC5qcGc.webp"],
+  ["modivo", "https://giftcard.modivo.com/images/cards/151.jpg"],
+  ["mos", "https://ec.mos.jp/cdn/shop/files/e__SP.jpg?v=1775002583"],
+  ["muse", "https://cdn.merchant-console.yougotagift.com/media/brands/image/21712fd1-7d94-41f0-84aa-29ba5a1f138a.png"],
+  ["national-express", "https://static.standard.co.uk/s3fs-public/thumbnails/image/2015/12/07/14/nationalexpress0712a.jpg?width=1200"],
+  ["nba-stores", "https://fanatics.frgimages.com/nba-store-egift-card-%2410-%24500_pi3650000_ff_3650429-8e6820677790772f5578_full.jpg?_hv=2"],
+  ["neocash", "https://seagm-media.seagmcdn.com/item_480/509.png"],
+  ["neopets", "https://images.neopets.com/solitairesoiree/images/app_icon_ios.png"],
+  ["nesto-hypermarket", "https://upload.wikimedia.org/wikipedia/commons/8/88/NESTO_LOGO.jpg"],
+  ["netdragon", "https://media.pocketgamer.biz/images/121591/81360/netdragonnew_l890.jpg"],
+  ["ninety-nine-restaurants", "https://www.accolad.com/cdn/shop/files/Card_Template_1600x1056-ninety-nine_1600x1056.jpg?v=1761839486"],
+  ["nysaa", "https://mdsprodcdn.azureedge.net/mds/uploads/store/logo/67446b2e7f3e4.jpg"],
+  ["o-charley-s", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b778535-300w-326ppi.png"],
+  ["office-depot", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b222157-300w-326ppi.png"],
+  ["oisix", "https://images.giftee.com/brand/742/icon_image/d357dfb5a92108d53ba2a9ac67b950ca.jpeg"],
+  ["openai-chatgpt", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b025279-300w-326ppi.png"],
+  ["painting-with-a-twist", "https://6f5295793b132e9764f4-3f2730cf5c1e4ad5dfe76e6d27af2964.ssl.cf5.rackcdn.com/franchise-430.jpg"],
+  ["palm-beach-grill", "https://hrgiftcards.myshopify.com/cdn/shop/files/PalmBeachGrill-front_1024x1024.png?v=1694818516"],
+  ["panda-grocery", "https://cdn.merchant-console.yougotagift.com/media/brands/image/5a9bc4fc-a547-4b3f-8a21-5a598092e6b0.jpg"],
+  ["patina-restaurant-group", "https://www.nickandstefsnyc.com/~/media/images/multi-unit/2025-holiday-gift-card/del-16751_giftcard_mobile_768x580_nsnyc.jpg"],
+  ["petro", "https://is1-ssl.mzstatic.com/image/thumb/PurpleSource221/v4/54/df/c1/54dfc12f-6f23-4b07-d736-bc5774385903/Placeholder.mill/1200x630wa.jpg"],
+  ["petrol-ofisi", "https://cdn.bynogame.com/product/1734464341975.webp"],
+  ["photobox", "https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/4e/fd/e1/4efde1d1-8cbe-64d3-f83d-ff99a1f269b5/AppIconPhotobox-0-0-1x_U007epad-0-1-0-sRGB-85-220.png/1200x630wa.png"],
+  ["pigu-it", "https://images.seeklogo.com/logo-png/37/1/pigu-lt-logo-png_seeklogo-370119.png"],
+  ["pinkberry", "https://images.seeklogo.com/logo-png/22/1/pinkberry-logo-png_seeklogo-228262.png"],
+  ["piraja", "https://static.wixstatic.com/media/ee3e54_9cce0cb855004ea6a90955a9c56463a1~mv2.png/v1/fill/w_960%2Ch_960%2Cal_c/PIRAJA.png"],
+  ["pirate", "https://seagm-media.seagmcdn.com/material/506.jpg?x-oss-process=image%2Fresize%2Cs_1%2Fresize%2Cw_1200%2Climit_0%2Fcrop%2Ch_630%2Fwatermark%2Cimage_YXJ0L3Y2L29nL2l0ZW1fb2dfYmcucG5n%2Cg_center%2Fwatermark%2Cimage_aXRlbV80ODAvNTA2LnBuZz94LW9zcy1wcm9jZXNzPWltYWdlL3Jlc2l6ZSxsXzQ4MCxsaW1pdF8w%2Cg_center"],
+  ["pln", "https://awards.brandingforum.org/wp-content/uploads/2019/11/Pict-01-Company-Logo-1024x768.jpg"],
+  ["plus", "https://prezentidealny.com/204-large_default/elektroniczne-doladowanie-telefonu-plus-3000-zl.jpg"],
+  ["porter-airlines", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b881760-300w-326ppi.png"],
+  ["primo-supermarket", "https://uvproduction.oss-ap-southeast-5.aliyuncs.com/mdm/assets/images/2025-12-09T08%3A41%3A37.290Zgroup.jpeg"],
+  ["princess-cruises", "https://wbiprod-assets.storedvalue.com/wbir/public/static/media/GiftCard.180fe4e979cfb7308bc8.png"],
+  ["pt-pln", "https://awards.brandingforum.org/wp-content/uploads/2019/11/Pict-01-Company-Logo-1024x768.jpg"],
+  ["pubg-new-state", "https://seagm-media.seagmcdn.com/material/1202.jpg?x-oss-process=image%2Fresize%2Cw_480"],
+  ["pvr-cinemas", "https://d1o7uku192uawx.cloudfront.net/mobile/media/catalog/product/5/0/500x400gc_1.jpg"],
+  ["q", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b823000-300w-326ppi.png"],
+  ["qanz", "https://cdn.merchant-console.yougotagift.com/media/brands/image/9e82029a-fcd9-4dcb-862d-10c68ae1dbfb.png"],
+  ["qoo", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b601311-300w-326ppi.png"],
+  ["r-games", "https://www.inomart.id/_next/image?q=100&url=https%3A%2F%2Fclient-cdn.bangjeff.com%2Fvygaming.id%2Fproduct%2FBanner2-ezgif.com-png-to-webp-converter+%282%29.webp&w=3840"],
+  ["raffles-hotels-resorts", "https://images.seeklogo.com/logo-png/34/1/raffles-hotels-and-resorts-logo-png_seeklogo-345117.png"],
+  ["ravensburger", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b282919-300w-326ppi.png"],
+  ["razer", "https://cdn.bitrefill.com/content/cn/b_rgb%3A000000%2Cc_pad%2Ch_800%2Cw_800/v1570138065/razer.webp"],
+  ["recochoku", "https://images.giftee.com/brand/517/icon_image/8ad0e32c61e397e73d5693c7adda844c.jpeg"],
+  ["reifen-com", "https://about.reifen.com/app/uploads/resized/2024/10/store-2000x1500-c-center.jpg"],
+  ["remax", "https://berjayatimessquarekl.com/storage/2022/04/remax.jpg"],
+  ["rhoody-roots", "https://gamesdrop.io/uploads/catalog/products/d17619a090b2dd70/552ec19bfc4d38ab4bdbc945.jpg"],
+  ["robinsons", "https://www.streamcastasia.com/cdn/shop/articles/robinson.jpg?v=1629279164&width=1100"],
+  ["salute-semplice", "https://i.vimeocdn.com/video/1379033396-dcd749946f190a19d746022bdad8ea3fd3e621cc3b1a7d9f2d25540952788975-d?f=webp"],
+  ["santa-luzia", "https://central.incentivale.com.br/storangefiles/images/F27DA6BD844043A5A14246B5BB23E469/9E4679AC94234A00809F96DF7BB99245.JPG"],
+  ["schutz", "https://cdn.todoincomm.com.br/w7k6klwxh9jp64hunaibhwlwwr3k"],
+  ["scoop-wholefoods", "https://v.icbc.com.cn/userfiles/resources/icbc/haiwai/singapore/photo/2023/scoopwholefoodslogo.jpg"],
+  ["secret-escapes", "https://mp.secretescapes.com/business-update/_assets/img/thumbnail/social.jpg"],
+  ["sheng-siong", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b908579-300w-326ppi.png"],
+  ["shophive-com", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b949083-300w-326ppi.png"],
+  ["shopping-prepaids", "https://gamesdrop.io/uploads/catalog/products/735edf0c60e5c1cf/b6fbf70c14559f07996fb56f.png"],
+  ["sixt", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b765573-300w-326ppi.png"],
+  ["sixt-gmbh-co-autovermietung", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b765573-300w-326ppi.png"],
+  ["sky-wow", "https://is1-ssl.mzstatic.com/image/thumb/Purple126/v4/a7/86/33/a7863367-c182-7bf4-dbf6-2a9caa1fd71f/AppIcon-DE-1x_U007emarketing-0-7-0-85-220.png/1200x630wa.png"],
+  ["sm", "https://mysony.sony-asia.com/web/images/rewards/PH/large_image_SM.jpg"],
+  ["smartbox", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b859800-300w-326ppi.png"],
+  ["space", "https://gamesdrop.io/uploads/catalog/products/92794611cfa1595e/0039d2618071961dde772da3.png"],
+  ["spirito-santo", "https://www.jornaldocomercio.com/_midias/jpg/2022/08/14/spirito_santo_em_gramado__foto_miron_neto___1_-9722623.jpg"],
+  ["star-restaurant-group", "https://gamesdrop.io/uploads/catalog/products/65419d0856b24d02/f35b3b2b9a4d442111da47bb.jpg"],
+  ["superbuy-my", "https://cdn.bitrefill.com/content/cn/b_rgb%3AFFFFFF%2Cc_pad%2Ch_800%2Cw_800/v1647960333/superbuy-malaysia.webp"],
+  ["swissotel-hotels-resorts", "https://logowik.com/content/uploads/images/swissotel-hotels-resorts3100.jpg"],
+  ["syma", "https://cdn.bitrefill.com/content/cn/b_rgb%3Aea2027%2Cc_pad%2Ch_800%2Cw_800/v1561983307/syma.webp"],
+  ["takeaway-com", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b557840-300w-326ppi.png"],
+  ["tangs", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b184626-300w-326ppi.png"],
+  ["tgv-cinemas", "https://cdn.aeonmallmy.com/web-cms/tenant-listings/Ms47mnQB8TirL8ftCQPDbTvTf0BN7fJ13mfXs7QK.png"],
+  ["the-bow-tie-club", "https://cdn.shopify.com/s/files/1/0899/3206/files/bowtieclublogoURLTurbo.png?height=628&pad_color=ffffff&v=1613528158&width=1200"],
+  ["the-global-experiences", "https://cloud.shopback.com/shopback/image/fetch/c_scale%2Cc_auto%2Cq_70%2Cf_webp/https%3A/cloud.shopback.com/image/upload/v1731567753/app-assets/AU/giftcards/globalexperiences/globalexperiences_giftcard_600x400_v2.png"],
+  ["the-ultimate-dining", "https://images.giftpack.ai/product_provider_products/95f2f830-e610-4631-97fa-ad70a31aa9f8/gift_images/9d6456ff-eb7a-49c8-82ae-9c9e20a8c23e/cover.png"],
+  ["tip-top", "https://elephant-file-storage.nyc3.digitaloceanspaces.com/public/images/mos/tiptop___zsjyahmBfn6VDJtjJY0Nh.jpg"],
+  ["tmall-com", "https://logowik.com/content/uploads/images/tmall9856.logowik.com.webp"],
+  ["tng", "https://cdn.awsli.com.br/800x800/2430/2430819/produto/182812884/2e52cc9ce6.jpg"],
+  ["toom-baumarkt", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b476757-300w-326ppi.png"],
+  ["tops", "https://www.the1.co.th/master/the1-about/the1-offers/top.png"],
+  ["tops-daily", "https://www.the1.co.th/master/the1-about/the1-offers/top_daily.png"],
+  ["tops-markets", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b892084-300w-326ppi.png"],
+  ["torrid", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b779680-300w-326ppi.png"],
+  ["tory-burch", "https://images.scentregroup.io/image/fetch/q_auto%2Cw_494%2Cf_auto%2Cdpr_auto/https%3A/cam.scentregroup.io/m/7cfd406c6c035ba1"],
+  ["tv-now", "https://www.n-tv.de/img/2939138/1623681208/Img_1_1/1200/1779233.webp"],
+  ["u-next", "https://images.giftee.com/brand/674/icon_image/da377b6eb8414ca163449eae78a1e13c.png"],
+  ["vanguard", "https://seagm-media.seagmcdn.com/item_480/2727.png"],
+  ["virgin-experience-days", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b089352-300w-326ppi.png"],
+  ["vistula", "https://www.bonarka.com.pl/uploads/asdc_c59637be18.jpg"],
+  ["vix-premium", "https://www.vouchersdepot.com/products/320220/68a79276b3c53-400-400.png"],
+  ["volagratis", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b643166-300w-326ppi.png"],
+  ["voucher", "https://pbs.twimg.com/profile_images/1829491119333269505/Fb11bRMD_400x400.jpg"],
+  ["wellcard", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b343361-300w-326ppi.png"],
+  ["windows", "https://pbs.twimg.com/profile_images/1841907755483054080/G_jONJFv_400x400.png"],
+  ["wizard", "https://kingsislestore.com/cdn/shop/collections/W101_Logo-01.png?v=1702574666"],
+  ["wumart", "https://www.3wen.com/userfiles/files/logo/3WUNART.jpg"],
+  ["youchoose-home", "https://media.currys.biz/i/currysprod/10253809_001?%24l-large%24=&fmt=auto"],
+  ["your-choice", "https://gift.runa.io/static/product_assets/YGFTC-US/YGFTC-US-card.png"],
+  ["zattini", "https://d30s7yzk2az89n.cloudfront.net/images/brands/b838450-300w-326ppi.png"],
+  ["zee", "https://res.cloudinary.com/dyyjph6kx/image/upload/gift_vouchers/php34XSzK_bfy9le.png"],
+  ["zift", "https://cdn.prod.website-files.com/6629327d285cc09589d7d1c6/68d30e08624ee67a236a7b70_projeto-design-marca-zift-1.jpg"],
+  ["zinzane", "https://elephant-file-storage.nyc3.digitaloceanspaces.com/public/files/Manauara-Shopping/Arquivos-Wise-It/Lojas-logos/1084401227/692784.png"],
 ]);
+const brandArea = new Map<string, string>();
+for (const key of 'a a-bon aircash bitcard cult direct-tv-go essalunga fmx-supermarket giftcardmallexchange shopping-prepaids star-restaurant-group'.split(' ')) {
+  brandArea.set(key, 'inset(24% 0 0)');
+}
+for (const key of 'altex blue buono-enilive-digitale fidira guardian md-supermarkets space'.split(' ')) {
+  brandArea.set(key, 'inset(0 0 27%)');
+}
+brandArea.set('fox', 'inset(0 0 35%)');
+brandArea.set('itemkasa', 'inset(0 0 60%)');
+brandArea.set('maxicard', 'inset(0 0 65%)');
 function giftImage(key: string) {
   const id = merchantImages.get(key);
   return id ? 'https://api.tremendous.com/product_images/' + id + '/card' : otherCards.get(key);
@@ -797,25 +1043,33 @@ export default function CatalogArt({ title, subtitle, kind, brandKey, src, class
   const oldSteam = [primary, extra].find((url) => url?.includes('steamstatic.com/steam/apps/'));
   const steamId = oldSteam?.match(/\/steam\/apps\/(\d+)\//)?.[1];
   const identity = keySection ? JSON.stringify([brandKey, steamId]) : '';
-  const [resolved, setResolved] = useState<{ identity: string; url?: string; family: boolean }>();
+  const [resolved, setResolved] = useState<{ identity: string; url?: string; family: boolean; original?: { url: string; family: boolean } }>();
   useEffect(() => {
     if (!identity) return;
     let active = true;
-    import('./SteamArtIndex').then(({ steamArt, familyCover }) => {
-      if (active) setResolved({ identity, url: steamArt(brandKey || '', steamId), family: !steamId && familyCover(brandKey || '') });
+    Promise.all([import('./SteamArtIndex'), import('./OriginalIndex')]).then(([{ steamArt, familyCover }, { originalCover }]) => {
+      if (active) setResolved({ identity, original: originalCover(brandKey || ''), url: steamArt(brandKey || '', steamId), family: !steamId && familyCover(brandKey || '') });
     }).catch(() => { /* the bundled cover remains available offline */ });
     return () => { active = false; };
   }, [identity, brandKey, steamId]);
   const steam = resolved && resolved.identity === identity ? resolved.url : undefined;
+  const original = resolved?.identity === identity ? resolved.original : undefined;
+  const replacement = original?.url;
+  const mirror = replacement?.startsWith('https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/')
+    ? replacement.replace('https://shared.akamai.steamstatic.com/store_item_assets/', 'https://cdn.akamai.steamstatic.com/') : undefined;
   const alternate = steam?.startsWith('https://shared.fastly.steamstatic.com/')
     ? steam.replace('https://shared.fastly.steamstatic.com/', 'https://shared.akamai.steamstatic.com/') : undefined;
   const sources = keySection
-    ? [primary, extra, steam, alternate, logo, image]
+    ? [primary, extra, replacement, mirror, steam, alternate, logo, image]
     : [primary, logo, image, cardArtwork(brandKey ?? ''), gameArtwork(subtitle || title), extra, merchant];
   const source = sources.find((url): url is string => !!url && !failed.includes(url));
   const operator = art === 1 && source === logo;
   const localBrand = source?.startsWith('/art/brand/');
-  const contain = (!!source && (source === extra || source === merchant || source === alternate || source === steam)) || operator || source?.includes('steamstatic.com/steam/apps/') || (fit === 'contain' && !localBrand);
+  const contain = (!!source && (source === replacement || source === mirror || source === extra || source === merchant || source === alternate || source === steam)) || operator || source?.includes('steamstatic.com/steam/apps/') || (fit === 'contain' && !localBrand);
+  const baseCover = source === replacement || source === mirror ? original?.family
+    : (source === steam || source === alternate) && resolved?.family;
+  // Some provider images show one denomination. Display only the brand area across values.
+  const crop = source && source === merchant && brandKey ? brandArea.get(brandKey) : undefined;
   const color = hues[Array.from(brandKey || title).reduce((n, c) => (n * 31 + c.charCodeAt(0)) & 255, 0) % hues.length];
   return (
     <span
@@ -825,7 +1079,7 @@ export default function CatalogArt({ title, subtitle, kind, brandKey, src, class
       aria-label={alt || undefined}
       style={{ containerType: 'inline-size', backgroundColor: operator ? '#fff' : source ? 'rgb(var(--surface-2))' : color }}
     >
-      {source && (source === steam || source === alternate) && resolved?.family && (
+      {source && baseCover && (
         <span className="absolute bottom-1 start-1 z-10 rounded bg-black/80 px-2 py-1 text-xs text-white">صورة اللعبة الأساسية</span>
       )}
       {source ? (
@@ -839,7 +1093,10 @@ export default function CatalogArt({ title, subtitle, kind, brandKey, src, class
           referrerPolicy="no-referrer"
           onError={() => setFailed((previous) => previous.includes(source) ? previous : [...previous, source])}
           className={`h-full w-full ${contain ? 'object-contain' : 'object-cover'}`}
-          style={{ padding: contain ? '5%' : 0 }}
+          style={crop ? {
+            position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%,-50%)',
+            width: 'auto', height: 'auto', maxWidth: '96%', maxHeight: '96%', clipPath: crop,
+          } : { padding: contain ? '5%' : 0 }}
         />
       ) : badge ? (
         <span
