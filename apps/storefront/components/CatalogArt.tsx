@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import gameScenes from './patron-games.webp';
+import shopScenes from './patron-shopping.webp';
 import { BASE } from '@/lib/api';
 import { cardArtwork, gameArtwork } from '@/lib/brand-artwork';
 import { catalogSource, coverFor, localArtwork, type ArtItem } from '@/lib/catalog-art';
@@ -495,6 +497,7 @@ const merchantImages = new Map<string, string>([
   ["zomato", "9G1E117HNKDK"],
 ]);
 const otherCards = new Map<string, string>([
+  ['need-for-speed-unbound', 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1846380/header.jpg'],
   ["abercrombie-fitch", "https://centrosantafe.com.mx/cdn/shop/files/314.png?v=15469952945855026204"],
   ["aeon", "https://assets.ongoody.com/store/products/image/_-BUhvotE-gyM1kbBpByHXM379s9MP8N.png?format=webp&width=800"],
   ["albert-heijn", "https://imagedelivery.net/Pk8Ky-xDyeK8TLUvfplArQ/1/d6d11cde-d509-419a-a614-e1be2b45b017-Albert_heijn1.jpg/public"],
@@ -609,19 +612,174 @@ function extraImage(key: string, kind: string, title: string) {
   return kind === 'cards' || kind === 'intl-cards' ? extraImages.get(key) : undefined;
 }
 
-// يُعرض العنوان خارج الرسم لسلامة النص العربي واتجاه الكتابة.
-function drawnCover(name: string, game: boolean) {
-  const seed = Array.from(name).reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 17);
-  const hue = [211, 264, 175, 341, 18, 230, 151, 193][seed % 8];
-  const art = game
-    ? '<path d="M-50-29Q-73-29-80 1L-92 48Q-95 77-67 65L-38 39H38L67 65Q95 77 92 48L80 1Q73-29 50-29Z"/><path d="M-56 6h32m-16-16v32"/><circle cx="37" cy="14" r="5"/><circle cx="56" cy="-3" r="5"/>'
-    : '<rect x="-86" y="-42" width="172" height="109" rx="15"/><path d="M-86-7H86M-21-42V67M-21-42C-107-51-43-111-21-42C12-116 64-48-21-42Z"/><path d="M28 42H62"/>';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360">
-<defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="hsl(${hue},66%,44%)"/><stop offset="1" stop-color="#09152b"/></linearGradient></defs>
-<rect width="480" height="360" fill="url(#bg)"/>
-<g fill="none" stroke="#fff" opacity=".1" stroke-width="24"><circle cx="440" cy="-15" r="155"/><circle cx="440" cy="-15" r="207"/><circle cx="0" cy="380" r="156"/></g>
-<g transform="translate(240 130) rotate(-9)" stroke="white" stroke-width="8" fill="none" stroke-linecap="round" stroke-linejoin="round">${art}</g></svg>`;
-  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+const iconDomains = new Map<string, string>([
+  ['aircash', 'aircash.eu'],
+  ['americanas', 'americanas.com.br'],
+  ['audioteka', 'audioteka.com'],
+  ['baby-walz', 'baby-walz.de'],
+  ['big-point', 'bigpoint.com'],
+  ['bijou-brigitte', 'bijou-brigitte.com'],
+  ['bitfy', 'bitfy.app'],
+  ['bitsa', 'bitsacard.com'],
+  ['bol-com', 'bol.com'],
+  ['booklive', 'booklive.jp'],
+  ['bouygues-telecom', 'bouyguestelecom.fr'],
+  ['build-a-bear-workshop', 'buildabear.com'],
+  ['buono-enilive-digitale', 'enilive.it'],
+  ['caribou-coffee', 'cariboucoffee.com'],
+  ['cashlib', 'cashlib.com'],
+  ['celcom', 'celcomdigi.com'],
+  ['center-parcs', 'centerparcs.com'],
+  ['cgv', 'cgv.co.kr'],
+  ['conad', 'conad.it'],
+  ['corello', 'corello.com.br'],
+  ['courts-evoucher', 'courts.com.sg'],
+  ['crate-kids', 'crateandbarrel.com'],
+  ['cubus', 'cubus.com'],
+  ['daraz', 'daraz.com'],
+  ['dehner', 'dehner.de'],
+  ['dreamland-family', 'dreamland.be'],
+  ['dufry', 'dufry.com'],
+  ['eldorado', 'eldorado.ru'],
+  ['engbers', 'engbers.com'],
+  ['ernsting-s-family-de', 'ernstings-family.de'],
+  ['fauchon', 'fauchon.com'],
+  ['fnac-billetterie', 'fnacspectacles.com'],
+  ['fogo-de-chao', 'fogodechao.com'],
+  ['footasylum', 'footasylum.com'],
+  ['french-lick-resort', 'frenchlick.com'],
+  ['gamestop', 'gamestop.com'],
+  ['gcash', 'gcash.com'],
+  ['giant-eagle-express', 'gianteagle.com'],
+  ['harry-rosen-inc', 'harryrosen.com'],
+  ['hotelgift', 'hotelgift.com'],
+  ['huawei', 'huawei.com'],
+  ['hudson-s-bay', 'thebay.com'],
+  ['jacque-s-wein-depot', 'jacques.de'],
+  ['journeys-journeys-kidz', 'journeys.com'],
+  ['kadonation', 'kadonation.com'],
+  ['kingpin', 'kingpinplay.com'],
+  ['landmark-cinemas', 'landmarkcinemas.com'],
+  ['lexus', 'lexus.com'],
+  ['looke', 'looke.com.br'],
+  ['lotte-department', 'lotteshopping.com'],
+  ['lotus-s', 'lotuss.com'],
+  ['louis', 'louis.de'],
+  ['main-event', 'mainevent.com'],
+  ['md-supermarkets', 'mdspa.it'],
+  ['meso-maya-restaurant', 'mesomaya.com'],
+  ['migros', 'migros.ch'],
+  ['modivo', 'modivo.pl'],
+  ['national-express', 'nationalexpress.com'],
+  ['nesto-hypermarket', 'nestogroup.com'],
+  ['ninety-nine-restaurants', '99restaurants.com'],
+  ['nysaa', 'nysaa.com'],
+  ['office-depot', 'officedepot.com'],
+  ['oisix', 'oisix.com'],
+  ['openai-chatgpt', 'openai.com'],
+  ['painting-with-a-twist', 'paintingwithatwist.com'],
+  ['palm-beach-grill', 'palmbeachgrill.com'],
+  ['panda-grocery', 'panda.com.sa'],
+  ['patina-restaurant-group', 'patinagroup.com'],
+  ['petrol-ofisi', 'petrolofisi.com.tr'],
+  ['photobox', 'photobox.co.uk'],
+  ['pigu-it', 'pigu.lt'],
+  ['porter-airlines', 'flyporter.com'],
+  ['princess-cruises', 'princess.com'],
+  ['pvr-cinemas', 'pvrcinemas.com'],
+  ['raffles-hotels-resorts', 'raffles.com'],
+  ['ravensburger', 'ravensburger.com'],
+  ['razer', 'razer.com'],
+  ['recochoku', 'recochoku.jp'],
+  ['reifen-com', 'reifen.com'],
+  ['scoop-wholefoods', 'scoopwholefoods.com'],
+  ['secret-escapes', 'secretescapes.com'],
+  ['sheng-siong', 'shengsiong.com.sg'],
+  ['sixt', 'sixt.com'],
+  ['sixt-gmbh-co-autovermietung', 'sixt.com'],
+  ['sky-wow', 'wowtv.de'],
+  ['smartbox', 'smartbox.com'],
+  ['swissotel-hotels-resorts', 'swissotel.com'],
+  ['syma', 'symamobile.com'],
+  ['takeaway-com', 'takeaway.com'],
+  ['tgv-cinemas', 'tgv.com.my'],
+  ['tip-top', 'tiptop.ca'],
+  ['toom-baumarkt', 'toom.de'],
+  ['tops-markets', 'topsmarkets.com'],
+  ['tory-burch', 'toryburch.com'],
+  ['u-next', 'unext.jp'],
+  ['virgin-experience-days', 'virginexperiencedays.co.uk'],
+  ['zattini', 'zattini.com.br'],
+]);
+// The artwork is original PATRON illustration, never a claim about a particular edition.
+const games = [
+  /racing|racer|forza|need for speed|rally|motorsport|drift|grand prix|nascar|f1 |asphalt/,
+  /dragon|castle|fantasy|magic|knight|kingdom|medieval|skyrim|dungeon|sword|wizard|witcher|warcraft|eld(en|er)/,
+  /galaxy|galactic|galaxi|cosmic|alien|space|star trek|star wars|halo|orbital|planet|stellar|astro|moon/,
+  /football|soccer|fifa|sports fc|efootball|pes 20/,
+  /horror|nightmare|undead|haunt|witch|mystery|murder|haunted|resident evil|zombie|ghost|vampire|darkness/,
+  /tank|battlefield|military|world war|sniper|squad|army|call of duty|commander|panzer|warfare|frontline/,
+  /cyber|city|urban|streets|grand theft|watch dogs|mafia|neon|tokyo|punk/,
+  /farm|harvest|garden|village|ranch|valley|meadow|forest|country|cottage/,
+  /mountain|snow|winter|alpine|glacier|tomb raider|alps|arctic|expedition|peak|skiing/,
+  /pirate|sailing|naval|ships|ocean|sea of|voyage|sailor|nautical|harbor/,
+  /volcano|hell|diablo|doom|inferno|firestorm|apocalypse|magma|lava/,
+  /minecraft|pixel|roblox|craft|voxel|builder|sandbox|blocks/,
+  /tetris|puzzle|match 3|logic|sudoku|tiles|brick|chess|board game|mahjong/,
+  /airport|aviation|flight|airplane|ace combat|aeroplane|aircraft|pilot/,
+  /basketball|nba|hoops/,
+  /retro|synth|soundtrack|music|rhythm|arcade/
+];
+const shopping = [
+  /mall|shopping|lulu|department|buy|fashion|marketplace|store|boutique|modivo|zattini|torrid|vest|shopping|shophive|inno|tangs|tory burch/,
+  /burger|restaurant|barbeque|pizza|brasserie|takeaway|grill|dining|bar and|meso maya|fogo|dukes|حلو|مطعم/,
+  /airlines|express|travel|trip|cruise|flight|airalo|volagratis|airways|tour|escapes/,
+  /music|audioteka|gaming|game|xbox|playstation|razer|pubg|legends|habbo|neopets|netdragon|neocash/,
+  /beauty|perfum|cosmetic|nysaa|salon|spa |lensa|skin care/,
+  /jewel|diamond|bijou|jewellery|necklace|kalyan|gold coin/,
+  /coffee|cafe|arabica|caribou|espresso/,
+  /supermarket|grocer|food|conad|fairprice|lotus|sheng siong|migros|essalunga|panda|scoop wholefoods|giant eagle/,
+  /telecom|telco|mobile|huawei|phone|maya|celcom|syma|aircash|gate io|chatgpt|windows|gcash|electro|cashlib|netflix|sim card|play store/,
+  /cinema|movie|theat|cgv|film|vix|ticket|watch|tgv|looke|tv now|tubi|u next|hulu/,
+  /auto|lexus|didi|drive|honda|taxi|sixt|car rental|petrol|fuel|gas station|reifen/,
+  /shoe|sneaker|sport|foot|nike|dsw|adidas|journeys|fitness|nba/,
+  /hotel|resort|french lick|swissotel|holiday|center parcs|raffles|booking/
+];
+function studioTile(key: string, game: boolean) {
+  const words = key.toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ');
+  const theme = (game ? games : shopping).findIndex(pattern => pattern.test(words));
+  const seed = Array.from(key).reduce((n, c) => (Math.imul(n, 31) + c.charCodeAt(0)) >>> 0, 17);
+  const scenes = [1, 2, 6, 7, 8, 9, 10, 11, 12, 15];
+  const tile = theme >= 0 ? theme : game ? scenes[seed % scenes.length] ?? 15 : 13 + seed % 3;
+  return { tile, hue: (seed % 25) - 12 };
+}
+
+function StoreIllustration({ title, label, game, icon }: { icon?: string; title: string; label: string; game: boolean }) {
+  const { tile, hue } = studioTile(label, game);
+  const [hidden, setHidden] = useState<string>();
+  const sheet = game ? gameScenes : shopScenes;
+  return (
+    <span data-art="patron" className="absolute inset-0 block overflow-hidden">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={sheet.src} alt="" loading="lazy" decoding="async" className="absolute"
+        style={{ width: '408%', height: '408%', maxWidth: 'none', maxHeight: 'none',
+          left: -(tile % 4) * 102 - 1 + '%', top: -Math.floor(tile / 4) * 102 - 1 + '%',
+          filter: 'hue-rotate(' + hue + 'deg)' }} />
+      <span className="absolute inset-0" style={{ background: 'linear-gradient(180deg,#0002,transparent 35%,#02091933 49%,#02091aef 100%)' }} />
+      <span dir="ltr" className="absolute start-[5%] top-[5%] rounded bg-black/60 px-1.5 py-0.5 font-bold tracking-wide text-white"
+        style={{ fontSize: 'clamp(7px,5.3cqw,12px)' }}>PATRON · تصميم المتجر</span>
+      {icon && hidden !== icon && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img alt="" referrerPolicy="no-referrer" loading="lazy" decoding="async"
+          src={'https://www.google.com/s2/favicons?domain=' + icon + '&sz=128'}
+          className="absolute rounded-xl bg-white object-contain shadow-lg"
+          style={{ width: '28%', height: '36%', padding: '2%', left: '36%', top: '26%' }}
+          onError={() => setHidden(icon)} />
+      )}
+      <bdi className="absolute inset-x-[5%] bottom-[7%] line-clamp-2 text-center font-extrabold leading-tight text-white"
+        style={{ fontSize: 'clamp(9px, 7.4cqw, 22px)', overflowWrap: 'anywhere', textShadow: '0 1px 5px #061126' }}>{title}</bdi>
+    </span>
+  );
 }
 
 const hues = ['#244277', '#145a64', '#64488a', '#91493d', '#255879', '#264830', '#973e70', '#4e497e'];
@@ -649,13 +807,15 @@ export default function CatalogArt({ title, subtitle, kind, brandKey, src, class
     return () => { active = false; };
   }, [identity, brandKey, steamId]);
   const steam = resolved && resolved.identity === identity ? resolved.url : undefined;
+  const alternate = steam?.startsWith('https://shared.fastly.steamstatic.com/')
+    ? steam.replace('https://shared.fastly.steamstatic.com/', 'https://shared.akamai.steamstatic.com/') : undefined;
   const sources = keySection
-    ? [primary, extra, steam, logo, image]
+    ? [primary, extra, steam, alternate, logo, image]
     : [primary, logo, image, cardArtwork(brandKey ?? ''), gameArtwork(subtitle || title), extra, merchant];
   const source = sources.find((url): url is string => !!url && !failed.includes(url));
   const operator = art === 1 && source === logo;
   const localBrand = source?.startsWith('/art/brand/');
-  const contain = (!!source && (source === extra || source === merchant || source === steam)) || operator || source?.includes('steamstatic.com/steam/apps/') || (fit === 'contain' && !localBrand);
+  const contain = (!!source && (source === extra || source === merchant || source === alternate || source === steam)) || operator || source?.includes('steamstatic.com/steam/apps/') || (fit === 'contain' && !localBrand);
   const color = hues[Array.from(brandKey || title).reduce((n, c) => (n * 31 + c.charCodeAt(0)) & 255, 0) % hues.length];
   return (
     <span
@@ -665,7 +825,7 @@ export default function CatalogArt({ title, subtitle, kind, brandKey, src, class
       aria-label={alt || undefined}
       style={{ containerType: 'inline-size', backgroundColor: operator ? '#fff' : source ? 'rgb(var(--surface-2))' : color }}
     >
-      {source && source === steam && resolved?.family && (
+      {source && (source === steam || source === alternate) && resolved?.family && (
         <span className="absolute bottom-1 start-1 z-10 rounded bg-black/80 px-2 py-1 text-xs text-white">صورة اللعبة الأساسية</span>
       )}
       {source ? (
@@ -697,19 +857,9 @@ export default function CatalogArt({ title, subtitle, kind, brandKey, src, class
           />
         </span>
       ) : (
-        <>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={drawnCover(brandKey || subtitle || title, art === 0 || kind === 'keys' || kind === 'pc-keys')}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            className="absolute inset-0 h-full w-full object-fill"
-          />
-          <bdi className="absolute inset-x-[5%] bottom-[7%] line-clamp-2 text-center font-extrabold leading-tight text-white"
-            style={{ fontSize: 'clamp(0px, 7cqw, 22px)', overflowWrap: 'anywhere', textShadow: '0 1px 4px #061126' }}
-          >{title}</bdi>
-        </>
+        <StoreIllustration title={title} label={(brandKey || '') + ' ' + (subtitle || title)}
+          icon={cardSection ? iconDomains.get(brandKey || '') : undefined}
+          game={keySection || kind === 'games' || (!cardSection && art === 0)} />
       )}
     </span>
   );
