@@ -1,3 +1,4 @@
+import { patronRepeatStrategy } from './patron-repeat';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
@@ -6,7 +7,7 @@ import { NotificationsService } from '../../notifications/notifications.service'
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { JOBS, QUEUES } from '../queue.constants';
 
-@Processor(QUEUES.NOTIFICATIONS, { concurrency: 20 })
+@Processor(QUEUES.NOTIFICATIONS, { settings: { repeatStrategy: patronRepeatStrategy }, concurrency: 20 })
 export class NotificationsProcessor extends WorkerHost {
   private readonly logger = new Logger(NotificationsProcessor.name);
 

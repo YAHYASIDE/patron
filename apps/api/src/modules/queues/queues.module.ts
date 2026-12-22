@@ -1,3 +1,4 @@
+import { patronRepeatStrategy } from './processors/patron-repeat';
 import { Module, OnModuleInit } from '@nestjs/common';
 import { BullModule, InjectQueue } from '@nestjs/bullmq';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -39,6 +40,7 @@ import { DeferredModule } from '../deferred/deferred.module';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
+        settings: { repeatStrategy: patronRepeatStrategy },
         connection: {
           host: config.get('redis.host'),
           port: config.get('redis.port'),

@@ -1,3 +1,4 @@
+import { patronRepeatStrategy } from './patron-repeat';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 
@@ -15,7 +16,7 @@ export const BACKUP_TICK_JOB = 'backup-tick';
  * BackupRunsService.tick). Concurrency 1: two copies of the shop at once only
  * double the load. Safe to re-run: a slot with a good copy is skipped.
  */
-@Processor(BACKUPS_QUEUE, { concurrency: 1 })
+@Processor(BACKUPS_QUEUE, { settings: { repeatStrategy: patronRepeatStrategy }, concurrency: 1 })
 export class BackupProcessor extends WorkerHost {
   constructor(private readonly runs: BackupRunsService) {
     super();
