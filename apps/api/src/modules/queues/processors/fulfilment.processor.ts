@@ -1,3 +1,4 @@
+import { patronRepeatStrategy } from './patron-repeat';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
@@ -18,7 +19,7 @@ import { DeferredDeliveryService } from '../../deferred/deferred-delivery.servic
  * Concurrency is deliberately modest: each job may spend real money, and
  * providers rate-limit.
  */
-@Processor(QUEUES.FULFILMENT, { concurrency: 5 })
+@Processor(QUEUES.FULFILMENT, { settings: { repeatStrategy: patronRepeatStrategy }, concurrency: 5 })
 export class FulfilmentProcessor extends WorkerHost {
   private readonly logger = new Logger(FulfilmentProcessor.name);
 

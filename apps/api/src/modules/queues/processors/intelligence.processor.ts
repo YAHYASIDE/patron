@@ -1,3 +1,4 @@
+import { patronRepeatStrategy } from './patron-repeat';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 
@@ -14,7 +15,7 @@ export const INTEL_SCAN_PATTERN = '17 3 * * *';
  * not run for 2 days). Concurrency 1; safe to re-run, since discoveries are
  * upserted by fingerprint and a second pass only bumps `seenCount`.
  */
-@Processor(INTELLIGENCE_QUEUE, { concurrency: 1 })
+@Processor(INTELLIGENCE_QUEUE, { settings: { repeatStrategy: patronRepeatStrategy }, concurrency: 1 })
 export class IntelligenceProcessor extends WorkerHost {
   constructor(private readonly scanners: ScannersService) {
     super();

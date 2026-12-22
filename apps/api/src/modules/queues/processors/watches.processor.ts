@@ -1,3 +1,4 @@
+import { patronRepeatStrategy } from './patron-repeat';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 
@@ -12,7 +13,7 @@ export const WATCHES_QUEUE = 'watches';
 export const CHECK_WATCHES_JOB = 'check-watches';
 
 /** The hourly price-drop / back-in-stock sweep (#11, #12). Safe to re-run. */
-@Processor(WATCHES_QUEUE, { concurrency: 1 })
+@Processor(WATCHES_QUEUE, { settings: { repeatStrategy: patronRepeatStrategy }, concurrency: 1 })
 export class WatchesProcessor extends WorkerHost {
   constructor(private readonly watches: WatchesService) {
     super();
