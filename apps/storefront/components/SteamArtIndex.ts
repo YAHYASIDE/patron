@@ -18,6 +18,8 @@ export function familyCover(key: string) {
 export function steamArt(key: string, knownId?: string) {
   const id = knownId || titles.get(key)?.replace(/^~/, '');
   if (!id || !/^\d{1,10}$/.test(id)) return undefined;
+  if (id === '2483190') return 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/2483190/4b9a052f98890bffe6af6ae6b60eab8e382a49b5/header_alt_assets_7.jpg';
+  if (id === '3768760') return 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/3768760/02b4d5a10e71ab41ed0258064800f9414852e90d/header_alt_assets_6.jpg';
   const hash = hashes.get(id);
   return 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' + id + '/' + (hash ? hash + '/' : '') + 'header.jpg';
 }
