@@ -272,14 +272,14 @@ export class VerificationsAdminController {
   constructor(private auth: AuthService) {}
 
   @ApiOperation({ summary: 'Codes waiting to be sent, with the customer and the code (staff accounts: owner only)' })
-  @RequirePermissions('users.write')
+  @RequirePermissions('verifications.relay')
   @Get('pending')
   pending(@CurrentUser() actor: AuthUser) {
     return this.auth.listRelayPending(actor);
   }
 
   @ApiOperation({ summary: 'Record that the owner sent this code' })
-  @RequirePermissions('users.write')
+  @RequirePermissions('verifications.relay')
   @HttpCode(200)
   @Post(':id/sent')
   sent(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() actor: AuthUser) {

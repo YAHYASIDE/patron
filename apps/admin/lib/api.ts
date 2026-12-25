@@ -61,7 +61,7 @@ export class ApiError extends Error {
 export const NOT_READY = 'غير متاح بعد';
 export const isNotReady = (e: unknown) => e instanceof ApiError && e.message === NOT_READY;
 
-type Opts = { method?: string; body?: unknown; auth?: boolean; retry?: boolean };
+type Opts = { method?: string; body?: unknown; auth?: boolean; retry?: boolean; idempotencyKey?: string };
 
 /*
  * Cold starts: on the free hosting tier the API sleeps after ~15 idle minutes
@@ -105,8 +105,10 @@ async function fetchWaking(url: string, init: RequestInit, retryable: boolean): 
 }
 
 async function raw<T>(path: string, opts: Opts = {}): Promise<T> {
-  const { method = 'GET', body, auth = true, retry = true } = opts;
+  const { method = 'GET', body, auth = true, retry = true, idempotencyKey } = opts;
   const headers: Record<string, string> = { Accept: 'application/json' };
+  // عمليات المال: المفتاح نفسه لا يُنفَّذ مرتين على الخادم
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   // a file goes as multipart; the browser sets the boundary itself
   const form = typeof FormData !== 'undefined' && body instanceof FormData;
   if (body !== undefined && !form) headers['Content-Type'] = 'application/json';
@@ -204,7 +206,7 @@ function sessionEnded() {
 
 export const api = {
   get: <T>(path: string) => raw<T>(path, { method: 'GET' }),
-  post: <T>(path: string, body?: unknown) => raw<T>(path, { method: 'POST', body }),
+  post: <T>(path: string, body?: unknown, o?: { idempotencyKey?: string }) => raw<T>(path, { method: 'POST', body, ...o }),
   patch: <T>(path: string, body?: unknown) => raw<T>(path, { method: 'PATCH', body }),
   put: <T>(path: string, body?: unknown) => raw<T>(path, { method: 'PUT', body }),
   del: <T>(path: string) => raw<T>(path, { method: 'DELETE' }),

@@ -81,7 +81,15 @@ describe('Money flows (e2e)', () => {
       update: {},
       create: { userId: customerId, currencyCode: 'MRU' },
     });
-    await as(owner).post('/wallet/adjust', { userId: customerId, currency: 'MRU', amount: 100, reason: 'رصيد الاختبار' }).expect(200);
+    const adjust = { userId: customerId, currency: 'MRU', amount: 100, reason: 'رصيد الاختبار' };
+    // تعديل الرصيد يتطلب مفتاحًا: إعادة الطلب نفسه لا تضيف المبلغ مرتين
+    await as(owner).post('/wallet/adjust', adjust).expect(400);
+    const key = randomUUID();
+    const credit = () => http().post('/wallet/adjust').set('authorization', `Bearer ${owner}`).set('Idempotency-Key', key).send(adjust);
+    await credit().expect(200);
+    await credit().expect(200);
+    const credited = await prisma.wallet.findUniqueOrThrow({ where: { userId_currencyCode: { userId: customerId, currencyCode: 'MRU' } } });
+    expect(credited.balance.toString()).toBe('100');
     const order = await newOrder();
 
     const pay = () => http().post('/payments').set('authorization', `Bearer ${customer}`)

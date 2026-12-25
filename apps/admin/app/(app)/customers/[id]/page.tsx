@@ -1,6 +1,6 @@
 'use client';
 
-import { use, useEffect, useState } from 'react';
+import { use, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { api, ApiError } from '@/lib/api';
 import { useFetch } from '@/lib/hooks';
@@ -243,6 +243,8 @@ function Wallet({ c, onSaved }: { c: Customer; onSaved: () => void }) {
   const [text, setText] = useState('');
   const [reason, setReason] = useState('');
   const [confirming, setConfirming] = useState(false);
+  // مفتاح واحد لكل تعديل: إعادة الإرسال أو النقر المزدوج لا يضيف المبلغ مرتين
+  const adjustKey = useRef(crypto.randomUUID());
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -257,6 +259,7 @@ function Wallet({ c, onSaved }: { c: Customer; onSaved: () => void }) {
   /** Any change to the form cancels a pending confirmation. */
   function edit(fn: () => void) {
     fn();
+    adjustKey.current = crypto.randomUUID();
     setConfirming(false);
     setMsg(null);
   }
@@ -266,12 +269,12 @@ function Wallet({ c, onSaved }: { c: Customer; onSaved: () => void }) {
     setBusy(true);
     setMsg(null);
     try {
-      const r = await api.post<{ balanceAfter: string }>('/wallet/adjust', {
-        userId: c.id,
-        currency,
-        amount: signed,
-        reason: reason.trim(),
-      });
+      const r = await api.post<{ balanceAfter: string }>(
+        '/wallet/adjust',
+        { userId: c.id, currency, amount: signed, reason: reason.trim() },
+        { idempotencyKey: adjustKey.current },
+      );
+      adjustKey.current = crypto.randomUUID();
       setConfirming(false);
       setText('');
       setReason('');
@@ -284,7 +287,9 @@ function Wallet({ c, onSaved }: { c: Customer; onSaved: () => void }) {
         text:
           e instanceof ApiError
             ? e.status === 403
-              ? 'ليست لديك صلاحية تعديل المحفظة.'
+              ? e.message.includes('محفظتك')
+                ? e.message
+                : 'ليست لديك صلاحية تعديل المحفظة.'
               : e.message
             : 'تعذّر تعديل الرصيد.',
       });

@@ -30,8 +30,9 @@ describe('WalletController', () => {
 
   it('adjusts a wallet with the acting operator recorded as actor', async () => {
     const dto = { userId: 'target', currency: 'USD', amount: 25, reason: 'goodwill' } as any;
-    const res = await controller.adjust(dto, 'admin-1');
-    expect(wallet.adjust).toHaveBeenCalledWith('target', 'USD', 25, 'goodwill', 'admin-1');
+    const actor = { id: 'admin-1', roles: ['finance'] } as any;
+    const res = await controller.adjust(dto, actor);
+    expect(wallet.adjust).toHaveBeenCalledWith('target', 'USD', 25, 'goodwill', 'admin-1', actor);
     expect(res).toEqual({ balanceAfter: '125' });
   });
 });

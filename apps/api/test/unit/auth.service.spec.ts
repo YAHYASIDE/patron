@@ -466,6 +466,19 @@ describe('AuthService · WhatsApp number sign-in', () => {
       expect(row).not.toHaveProperty('codeEnc');
     });
 
+    it('audits every read by staff other than the owner (the count, never the codes)', async () => {
+      prisma.verificationToken.findMany.mockResolvedValue([
+        { id: 't1', purpose: 'PHONE_VERIFY', codeEnc: 'enc:482913', user: { fullName: 'Sidi', phone: PHONE } },
+      ]);
+      await service.listRelayPending({ id: 'staff-1', roles: ['admin'] });
+      expect(prisma.auditLog.create).toHaveBeenCalledWith({
+        data: { userId: 'staff-1', action: 'auth.codes_viewed', entityType: 'VerificationToken', after: { count: 1 } },
+      });
+      prisma.auditLog.create.mockClear();
+      await service.listRelayPending({ id: 'owner-1', roles: ['super_admin'] });
+      expect(prisma.auditLog.create).not.toHaveBeenCalled();
+    });
+
     it('shows the number a pending code goes to, even before it is on the account', async () => {
       prisma.verificationToken.findMany.mockResolvedValue([
         { id: 't2', purpose: 'PHONE_VERIFY', codeEnc: 'enc:482913', destination: '+22233000111', user: { fullName: 'Sidi', phone: null } },

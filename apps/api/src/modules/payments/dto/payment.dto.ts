@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsIn, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Min, ValidateNested,
+  ArrayMaxSize, IsArray, IsBoolean, IsEnum, IsIn, IsNumber, IsOptional, IsString, IsUUID, Length, Matches, Max, Min, NotEquals, ValidateNested,
 } from 'class-validator';
 import { PaymentGateway, RefundStatus } from '@prisma/client';
 
@@ -33,7 +33,8 @@ export class RefundsQueryDto {
 export class AdjustWalletDto {
   @IsUUID() userId!: string;
   @IsString() @Length(3, 3) currency!: string;
-  @IsNumber({ maxDecimalPlaces: 4 }) amount!: number;
+  // لا صفر، وسقف معقول يمنع خطأ كتابة رقم ضخم (المليون يكفي لأي تعديل يدوي)
+  @IsNumber({ maxDecimalPlaces: 4 }) @NotEquals(0) @Min(-1_000_000) @Max(1_000_000) amount!: number;
   @IsString() @Length(3, 500) reason!: string;
 }
 

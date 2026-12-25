@@ -169,6 +169,20 @@ describe('WalletService', () => {
       expect(audit.userId).toBe('admin-1');
       expect(audit.entityId).toBe('u1');
     });
+
+    it('refuses a staff member adjusting their own wallet', async () => {
+      await expect(service.adjust('fin-1', 'MRU', 500, 'self', 'fin-1', { roles: ['finance'] })).rejects.toMatchObject({
+        response: { error: 'SELF_ADJUST_FORBIDDEN' },
+      });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('lets the owner adjust their own wallet', async () => {
+      const tx = makeTx();
+      prisma.$transaction.mockImplementation((fn: any) => fn(tx));
+      await service.adjust('owner-1', 'USD', 25, 'test', 'owner-1', { roles: ['super_admin'] });
+      expect(tx.walletTransaction.create).toHaveBeenCalled();
+    });
   });
 
   describe('findDrift / findDriftFull', () => {
