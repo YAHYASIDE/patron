@@ -6,6 +6,7 @@ import { PrismaService } from '../../common/prisma/prisma.service';
 import { CryptoService } from '../../common/crypto/crypto.service';
 import { MetricsService } from '../../common/metrics/metrics.service';
 import { describeDevice } from './device';
+import { isStaffAccount } from './account-roles';
 
 export interface TokenPair {
   accessToken: string;
@@ -20,6 +21,8 @@ export interface SessionMeta {
   ip?: string;
   /** Kept across rotations; a new sign-in starts a new one. */
   sessionId?: string;
+  /** سقف الجلسة المطلق، يُحمل عبر التجديدات (null: بلا سقف). */
+  sessionExpiresAt?: Date | null;
 }
 
 export interface SessionView {
@@ -62,6 +65,8 @@ export class TokenService {
   }
 
   private async issueRow(userId: string, email: string | null, meta: SessionMeta, db: Pick<PrismaService, 'refreshToken'> = this.prisma) {
+    // دخول جديد يحدد سقف الجلسة (للموظفين فقط)؛ التجديد يحمل سقف الجلسة نفسها
+    const sessionExpiresAt = meta.sessionId ? (meta.sessionExpiresAt ?? null) : await this.staffSessionDeadline(userId);
     const sessionId = meta.sessionId ?? randomUUID();
     const accessToken = await this.jwt.signAsync(
       { sub: userId, email, type: 'access', sid: sessionId },
@@ -77,7 +82,8 @@ export class TokenService {
         deviceInfo: (meta.deviceInfo?.trim() || describeDevice(meta.userAgent))?.slice(0, 120),
         ipAddress: meta.ip,
         lastUsedAt: new Date(),
-        expiresAt: this.refreshExpiry(),
+        sessionExpiresAt,
+        expiresAt: sessionExpiresAt && sessionExpiresAt < this.refreshExpiry() ? sessionExpiresAt : this.refreshExpiry(),
       },
     });
 
@@ -127,6 +133,7 @@ export class TokenService {
         deviceInfo: stored.deviceInfo ?? meta.deviceInfo,
         userAgent: meta.userAgent,
         sessionId: stored.sessionId ?? randomUUID(),
+        sessionExpiresAt: stored.sessionExpiresAt,
       }, tx);
       await tx.refreshToken.update({ where: { id: stored.id }, data: { replacedBy: issued.row.id } });
       return issued.pair;
@@ -150,6 +157,7 @@ export class TokenService {
     stored: {
       id: string; userId: string; sessionId: string | null; replacedBy: string | null;
       deviceInfo: string | null; ipAddress: string | null; user: { email: string | null };
+      sessionExpiresAt?: Date | null;
     },
     meta: SessionMeta,
   ): Promise<TokenPair> {
@@ -175,6 +183,7 @@ export class TokenService {
         deviceInfo: stored.deviceInfo ?? meta.deviceInfo,
         userAgent: meta.userAgent,
         sessionId: successor.sessionId ?? stored.sessionId ?? undefined,
+        sessionExpiresAt: stored.sessionExpiresAt ?? null,
       }, tx);
       return issued.pair;
     });
@@ -283,6 +292,14 @@ export class TokenService {
     if (!match) return 900;
     const mult = { s: 1, m: 60, h: 3600, d: 86400 }[match[2] as 's' | 'm' | 'h' | 'd'];
     return parseInt(match[1], 10) * mult;
+  }
+
+  /** سقف جلسة الموظف: أي دور غير الزبون والمندوب. الزبون بلا سقف (null). */
+  private async staffSessionDeadline(userId: string): Promise<Date | null> {
+    const roles = await this.prisma.userRole.findMany({ where: { userId }, select: { role: { select: { name: true } } } });
+    if (!isStaffAccount(roles.map((r) => r.role.name))) return null;
+    const days = Number(this.config.get('security.staffSessionDays')) || 14;
+    return new Date(Date.now() + days * 86_400_000);
   }
 
   private refreshExpiry(): Date {

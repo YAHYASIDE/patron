@@ -24,7 +24,7 @@ function fakeDb() {
       return Promise.resolve({ count: hit.length });
     },
   };
-  const prisma: any = { refreshToken };
+  const prisma: any = { refreshToken, userRole: { findMany: () => Promise.resolve([]) } };
   prisma.$transaction = (fn: any) => fn(prisma);
   return { prisma, rows };
 }

@@ -38,7 +38,7 @@ export default function Guide({
     <div className={`rounded-2xl border p-4 ${tone === 'ok' ? 'border-ok/25 bg-ok/5' : 'border-teal/20 bg-teal/5'}`}>
       <div className="text-sm font-extrabold">{t(title)}</div>
       {warning && (
-        <p className="mt-2 flex items-start gap-2 rounded-xl bg-warn/10 px-3 py-2 text-xs font-semibold leading-relaxed text-warn">
+        <p className="mt-2 flex items-start gap-2 rounded-xl bg-warn/10 px-3 py-2 text-xs font-semibold leading-relaxed text-amber-800 dark:text-warn">
           <ShieldIcon size={14} className="mt-0.5 flex-none" />
           {pick(warning, lang)}
         </p>

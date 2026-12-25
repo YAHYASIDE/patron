@@ -63,8 +63,9 @@ export default function BrandTile({ brand, size = 'md' }: { brand: Brand; size?:
             </span>
           )}
         </div>
-        <div className={`px-0.5 ${allOut ? 'opacity-60' : ''}`}>
-          <div className={`line-clamp-2 min-h-[2.5em] font-bold [overflow-wrap:anywhere] leading-[1.25] ${s.name}`}>{brand.title}</div>
+        {/* الشفافية على الاسم وحده: «غير متوفّر» يبقى مقروءًا بتباين كافٍ */}
+        <div className="px-0.5">
+          <div className={`line-clamp-2 min-h-[2.5em] font-bold [overflow-wrap:anywhere] leading-[1.25] ${s.name} ${allOut ? 'opacity-60' : ''}`}>{brand.title}</div>
           <div className={`mt-0.5 text-muted ${s.price}`}>
             {allOut ? (
               t('غير متوفّر')

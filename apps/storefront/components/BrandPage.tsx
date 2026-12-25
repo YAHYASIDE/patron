@@ -38,7 +38,7 @@ function MarketNotice({ brandKey }: { brandKey: string }) {
     <div className="mx-auto max-w-page px-4 pt-4">
       <p
         role="note"
-        className="flex items-start gap-2 rounded-xl bg-warn/10 px-3 py-2 text-sm font-semibold leading-relaxed text-warn"
+        className="flex items-start gap-2 rounded-xl bg-warn/10 px-3 py-2 text-sm font-semibold leading-relaxed text-amber-800 dark:text-warn"
       >
         <ShieldIcon size={16} className="mt-0.5 flex-none" />
         {t(NOTICE[restriction])}

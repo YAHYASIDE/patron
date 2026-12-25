@@ -254,18 +254,20 @@ model RolePermission {
 
 // Refresh-token rotation; one row per active session
 model RefreshToken {
-  id         String    @id @default(uuid()) @db.Uuid
-  userId     String    @db.Uuid
-  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tokenHash  String    @unique // SHA-256 of the token, never the raw value
-  deviceInfo String?
-  ipAddress  String?
-  expiresAt  DateTime
-  revokedAt  DateTime?
-  replacedBy String?   @db.Uuid
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @db.Uuid
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash        String    @unique // SHA-256 of the token, never the raw value
+  deviceInfo       String?
+  ipAddress        String?
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  replacedBy       String?   @db.Uuid
   /// One id per signed-in device, kept across rotations, so a session can be listed and signed out.
-  sessionId  String?   @db.Uuid
-  lastUsedAt DateTime?
+  sessionId        String?   @db.Uuid
+  lastUsedAt       DateTime?
+  /// سقف مطلق لجلسة الموظف (من أول دخول)، يُحمل عبر التجديدات؛ null للزبائن.
+  sessionExpiresAt DateTime?
 
   createdAt DateTime @default(now())
 

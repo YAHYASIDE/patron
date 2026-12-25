@@ -42,7 +42,7 @@ describe('configuration', () => {
     expect(c.otel.sampleRatio).toBe(0.1);
     expect(c.otel.serviceName).toBe('patron-api');
     expect(c.security).toEqual({
-      maxLoginAttempts: 5, lockoutMinutes: 15, maxIpFailures: 30, otpTtlSeconds: 300, emailOtpTtlSeconds: 900,
+      maxLoginAttempts: 5, lockoutMinutes: 15, maxIpFailures: 30, staffSessionDays: 14, otpTtlSeconds: 300, emailOtpTtlSeconds: 900,
       smsOtpTtlSeconds: 600, relayedOtpTtlSeconds: 1800, maxCodeAttempts: 5, resendCooldownSeconds: 60,
       // سقف الرموز لكل حساب (الأمر 003)
       codeBudget: {
