@@ -198,6 +198,8 @@ describe('supplier top-ups: game inputs', () => {
       baseSlug: 'bf-mlbb-id', nameAr: 'موبايل ليجندز (إندونيسيا)', nameEn: 'Mobile Legends (Indonesia)', artSlug: 'sup-mobile-legends',
     });
     expect(gameSpec('8_ball_pool', '8 Ball Pool')).toMatchObject({ baseSlug: 'bf-8-ball-pool', nameAr: '8 Ball Pool', brand: null, artSlug: null });
+    // قوس داخل البقية لا يُقطع («Activision (IN» كان يظهر في المتجر)
+    expect(gameSpec('codm_activision_in', 'Call of Duty Mobile - Activision (IN)').nameAr).toMatch(/\(IN\)$/);
   });
 
   it('names products «شحن <اللعبة> – <القيمة>», Arabic first', () => {

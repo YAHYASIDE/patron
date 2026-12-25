@@ -3,7 +3,7 @@
 import { useMemo } from 'react';
 import Link from 'next/link';
 import { isAuthed } from '@/lib/api';
-import { groupBrands, useCatalog } from '@/lib/brands';
+import { findBrand, groupBrands, useCatalog } from '@/lib/brands';
 import { useCurrency } from '@/lib/currency';
 import { useFavorites, useFavoritesReady } from '@/lib/favorites';
 import { useT } from '@/lib/i18n';
@@ -25,8 +25,9 @@ export default function FavoritesPage() {
 
   const brands = useMemo(() => {
     if (!products) return [];
-    const byKey = new Map(groupBrands(products).map((b) => [b.key, b]));
-    return keys.map((k) => byKey.get(k)).filter((b) => b !== undefined);
+    const all = groupBrands(products);
+    // مفتاح قديم دُمج في علامة أخرى: تظهر العلامة مرة واحدة
+    return [...new Set(keys.map((k) => findBrand(all, k)).filter((b) => b !== undefined))];
   }, [products, keys]);
 
   const busy = loading || !ready;

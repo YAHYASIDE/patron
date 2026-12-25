@@ -27,6 +27,8 @@ export type Brand = {
   featured: boolean;
   /** Largest discount among its denominations (0 when none). */
   maxDiscount: number;
+  /** مفاتيح أخرى دُمجت فيها (لعبة المورّد «g-bf-…» المكررة للعبة المتجر): الروابط والمفضّلة القديمة تجدها بها. */
+  aliases?: string[];
 };
 
 const ALIASES: Record<string, string> = aliases;
@@ -72,23 +74,45 @@ export function denominationLabel(p: Product, brand: Brand): string {
 // Pack art lives at <storefront>/art/<sku>.svg; its brand-level card sits at /art/brand/<key>.svg.
 const PACK_ART = /\/art\/[a-z0-9-]+\.svg$/;
 
-export function groupBrands(products: Product[]): Brand[] {
+/** لعبة المورّد («g-bf-bigo-live» أو «g-sup-…») تكرر لعبة المتجر بالاسم نفسه («g-bigo-live»). */
+const SUPPLIER_COPY = /^g-(?:bf|sup)-(.+)$/;
+
+/** المفتاح الذي تُعرض به المجموعة: لعبة المورّد المكررة تُضم إلى لعبة المتجر إن وُجدت في القائمة نفسها. */
+function mergedKey(key: string, keys: Set<string>): string {
+  const own = key.match(SUPPLIER_COPY)?.[1];
+  return own && keys.has(`g-${own}`) ? `g-${own}` : key;
+}
+
+/** العلامة بمفتاحها، أو بمفتاح قديم دُمج فيها. */
+export function findBrand(brands: Brand[], key: string | undefined): Brand | undefined {
+  if (!key) return undefined;
+  return brands.find((b) => b.key === key) ?? brands.find((b) => b.aliases?.includes(key));
+}
+
+/** known: مفاتيح الكتالوج كله، لمن يجمّع جزءًا منه (صفحة من «كل المنتجات») فيدمج كما يدمج الكتالوج. */
+export function groupBrands(products: Product[], known?: Iterable<string>): Brand[] {
+  const raw = products.map((p) => brandKey(p));
+  const keys = new Set([...raw, ...(known ?? [])]);
   const map = new Map<string, Product[]>();
-  for (const p of products) {
-    const k = brandKey(p);
+  const merged = new Map<string, Set<string>>();
+  products.forEach((p, i) => {
+    const k = mergedKey(raw[i], keys);
     map.set(k, [...(map.get(k) ?? []), p]);
-  }
+    if (k !== raw[i]) merged.set(k, (merged.get(k) ?? new Set()).add(raw[i]));
+  });
   const brands: Brand[] = [];
   for (const [key, list] of map) {
     list.sort((a, b) => parseFloat(a.sellPrice) - parseFloat(b.sellPrice));
-    const first = list[0];
+    // الاسم والقسم من لعبة المتجر، لا من نسخة المورّد المدموجة فيها
+    const first = list.find((x) => brandKey(x) === key) ?? list[0];
     const names = list.map((x) => x.nameAr || x.nameEn);
     const { head } = commonEdges(names);
     const title = first.game?.nameAr || (head.length ? head.join(' ') : names[0]);
     const withImage = list.find((x) => x.imageUrl);
     // منتجات الأقسام الكبيرة (مفاتيح الألعاب، بطاقات الدول الأخرى) لا بطاقة علامة لها في /art/brand: تبقى صورتها كما هي
     const image = withImage?.imageUrl
-      ? PACK_ART.test(withImage.imageUrl) && !bulkOf(first.category?.slug)
+      ? // ألعاب المورّد «g-bf-…» لا بطاقة لها في /art/brand (كانت ترجع 404): تبقى صورة اللعبة الأصلية
+        PACK_ART.test(withImage.imageUrl) && !bulkOf(first.category?.slug) && !key.startsWith('g-bf-')
         ? withImage.imageUrl.replace(PACK_ART, `/art/brand/${key}.svg`)
         : withImage.imageUrl
       : gameArtwork(first.game?.nameEn) ?? gameArtwork(first.nameEn);
@@ -102,6 +126,7 @@ export function groupBrands(products: Product[]): Brand[] {
       products: list,
       featured: list.some((x) => x.isFeatured),
       maxDiscount: Math.max(0, ...list.map((x) => x.discountPercent ?? 0)),
+      ...(merged.has(key) && { aliases: [...merged.get(key)!] }),
     });
   }
   return brands;

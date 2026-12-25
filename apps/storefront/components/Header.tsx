@@ -48,7 +48,8 @@ const isHere = (pathname: string, href: string) =>
 
 // icon buttons shrink a little under 360px so the bar fits a 320px phone
 const ICON =
-  'grid h-9 w-9 min-[360px]:h-10 min-[360px]:w-10 place-items-center rounded-xl text-muted transition hover:bg-[rgb(var(--surface-2))] hover:text-[rgb(var(--text))]';
+  // shrink-0: على شاشة 360px كان الرأس يضغط السلة والقائمة إلى عرض 23px
+  'grid h-9 w-9 shrink-0 min-[360px]:h-10 min-[360px]:w-10 place-items-center rounded-xl text-muted transition hover:bg-[rgb(var(--surface-2))] hover:text-[rgb(var(--text))]';
 const ITEM =
   'flex min-h-11 items-center gap-3 rounded-xl px-2.5 text-[15px] font-semibold text-muted transition hover:bg-[rgb(var(--surface-2))] hover:text-[rgb(var(--text))]';
 const HERE = 'bg-teal/10 !text-teal';

@@ -10,6 +10,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCurrency } from '@/lib/currency';
 import { groupBrands, useCatalog, type Brand } from '@/lib/brands';
+import { collapseFamilies, familyId } from '@/lib/families';
 import { useLang, useT, type Lang } from '@/lib/i18n';
 import { SECTIONS, topBrands } from '@/lib/sections';
 import { noteCatalog } from '@/lib/fresh';
@@ -74,6 +75,9 @@ function ProductsInner() {
   const { products, error, loading, reload } = useCatalog(currency);
   const brands = useMemo(() => (products ? groupBrands(products) : []), [products]);
   const shown = arrange(filterBrands(brands, sectionId, search), sort, offers, lang);
+  // نتائج البحث الأولى: بطاقة لكل لعبة (نسخها Auto وReserve والمناطق في صفحتها)، ولا تتكرر في «كل المنتجات» تحتها
+  const top = useMemo(() => collapseFamilies(shown).slice(0, 12), [shown]);
+  const topFamilies = useMemo(() => new Set(top.map(familyId)), [top]);
   const remote = useBulkHits(search);
   const query = search.trim().replace(/\s+/g, ' ').slice(0, 100);
   const pending = query.length > 1 && remote.query !== query;
@@ -225,8 +229,8 @@ function ProductsInner() {
       {!search.trim() && !offers && <BulkLinks ids={bulkFor(sectionId)} className="mt-2" />}
 
       <div className="mt-4">
-        <BrandGrid brands={fullSearch ? shown.slice(0, 12) : shown} loading={loading} />
-        {fullSearch && <ProductFeed search={query} eager />}
+        <BrandGrid brands={fullSearch ? top : shown} loading={loading} />
+        {fullSearch && <ProductFeed search={query} eager hide={topFamilies} />}
       </div>
 
       {empty && (

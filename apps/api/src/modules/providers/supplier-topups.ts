@@ -293,9 +293,11 @@ export function gameSpec(categoryId: string, categoryName: string): GameSpec {
   const rest = clean.slice(brand.match.length).replace(/^[\s:/—–-]+/, '')
     .replace(/[([]?\b(global|glb|worldwide|ww)\b[)\]]?/gi, ' ').replace(/\s+/g, ' ').trim();
   if (!rest) return { baseSlug: `sup-${brand.slug}`, nameAr: brand.ar, nameEn: brand.en, brand, artSlug: `sup-${brand.slug}` };
-  const inner = rest.replace(/^[([]\s*|\s*[)\]]$/g, '');
+  // القوسان يُنزعان فقط إذا أحاطا بالبقية كلها: «Activision (IN)» تبقى كما هي (كان قوسها الأخير يسقط)
+  const enclosed = /^[([][^()[\]]*[)\]]$/.test(rest);
+  const inner = enclosed ? rest.slice(1, -1).trim() : rest;
   const restAr = regionAr(inner) ?? inner;
-  const wrapped = /^[([]/.test(rest) ? `(${restAr})` : restAr;
+  const wrapped = enclosed ? `(${restAr})` : restAr;
   return {
     baseSlug: `bf-${slugify(categoryId)}`, nameAr: `${brand.ar} ${wrapped}`.trim(), nameEn: `${brand.en} ${rest}`.trim(),
     brand, artSlug: `sup-${brand.slug}`,

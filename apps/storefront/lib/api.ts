@@ -34,12 +34,30 @@ export type CardBrand = { key: string; nameAr: string; nameEn: string; imageUrl:
 export type Area = { code: string; nameAr: string; nameEn: string; count: number };
 export type BrandAreas = { key: string; nameAr: string | null; nameEn: string | null; areas: Area[] };
 
+/** الكلمات العامة في أسماء الموردين الإنجليزية بالفرنسية («Google Play gift card 10 EUR» ← «carte cadeau»). */
+const FR_WORDS: [RegExp, string][] = [
+  [/\bgift cards?\b/gi, 'carte cadeau'],
+  [/\bMobile top-up\b/g, 'Recharge mobile'],
+  [/\btop-up\b/gi, 'recharge'],
+  [/\bSteam key\b/g, 'clé Steam'],
+  [/\bXbox key\b/g, 'clé Xbox'],
+  [/\bsubscription\b/gi, 'abonnement'],
+  [/\b(\d+) Months?\b/g, '$1 mois'],
+  [/\bDiamonds\b/g, 'diamants'],
+  [/\bCoins\b/g, 'pièces'],
+];
+
+function frenchName(name: string): string {
+  return FR_WORDS.reduce((s, [re, to]) => s.replace(re, to), name);
+}
+
 function localizeProduct(p: Product): Product {
   if (getLang() === 'ar') return p;
+  const shown = p.nameEn || p.nameAr;
   return {
     ...p,
     sourceNameAr: p.nameAr,
-    nameAr: p.nameEn || p.nameAr,
+    nameAr: getLang() === 'fr' ? frenchName(shown) : shown,
     category: p.category && { ...p.category, nameAr: p.category.nameEn || p.category.nameAr },
     game: p.game && { ...p.game, nameAr: p.game.nameEn || p.game.nameAr },
   };

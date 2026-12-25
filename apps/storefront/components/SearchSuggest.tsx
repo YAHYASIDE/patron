@@ -8,6 +8,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { catalog } from '@/lib/api';
 import type { Brand } from '@/lib/brands';
+import { collapseFamilies } from '@/lib/families';
 import { BULK_SECTIONS, type BulkSection } from '@/lib/bulk';
 import { useCurrency } from '@/lib/currency';
 import { money } from '@/lib/format';
@@ -103,7 +104,7 @@ export default function SearchSuggest({
   const typing = value.trim().length > 0;
   const typed = value.trim().replace(/\s+/g, ' ').slice(0, 100);
   const brandList = useMemo(
-    () => (typing ? filterBrands(brands, null, value).slice(0, MAX) : popular.slice(0, MAX)),
+    () => (typing ? collapseFamilies(filterBrands(brands, null, value)).slice(0, MAX) : popular.slice(0, MAX)),
     [brands, value, typing, popular],
   );
   const fallback = useBulkHits(!results && typing ? typed : '');
@@ -185,7 +186,7 @@ export default function SearchSuggest({
         enterKeyHint="search"
         autoComplete="off"
         maxLength={100}
-        className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
+        className="min-h-11 min-w-0 flex-1 self-stretch bg-transparent text-[15px] outline-none"
       />
       {value && (
         <button
