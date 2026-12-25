@@ -45,8 +45,8 @@ class SessionController extends ChangeNotifier {
     _set(await _lockAvailable() ? SessionState.locked : SessionState.signedIn);
   }
 
-  Future<void> login(String email, String password) async {
-    await _api.login(email, password, deviceInfo: 'Patron admin app');
+  Future<void> login(String email, String password, {String? totp}) async {
+    await _api.login(email, password, deviceInfo: 'Patron admin app', totp: totp);
     expired = false;
     _set(SessionState.signedIn);
   }
@@ -99,6 +99,8 @@ class SessionController extends ChangeNotifier {
 String loginErrorText(Object e) {
   if (e is ApiException) {
     if (e.isNetwork) return 'تعذر الوصول إلى الخادم. تحقق من الاتصال وحاول مجددا.';
+    if (e.code == 'TOTP_REQUIRED') return 'أدخل رمز التحقق من تطبيق المصادقة.';
+    if (e.code == 'TOTP_INVALID') return 'رمز التحقق غير صحيح.';
     if (e.status == 401) return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
     if (e.status == 403) return 'الحساب موقوف أو تجاوز عدد المحاولات. حاول لاحقا.';
     if (e.status == 429) return 'محاولات كثيرة. انتظر دقيقة ثم حاول مجددا.';

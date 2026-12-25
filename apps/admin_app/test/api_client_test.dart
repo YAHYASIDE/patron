@@ -166,6 +166,31 @@ void main() {
       expect((await tokens.read())!.accessToken, access);
     });
 
+    test('login sends the two-step code only when there is one', () async {
+      final api = client((req) async {
+        requests.add(req);
+        return json({'accessToken': fakeToken('access'), 'refreshToken': fakeToken('refresh'), 'expiresIn': 900});
+      });
+
+      await api.login('owner@shop.test', 'x');
+      await api.login('owner@shop.test', 'x', totp: '123456');
+
+      expect((jsonDecode(requests.first.body) as Map).containsKey('totp'), isFalse);
+      expect(jsonDecode(requests.last.body)['totp'], '123456');
+    });
+
+    test('a two-step account without a code: 401 with the TOTP_REQUIRED code', () async {
+      final api = client((req) async =>
+          json({'statusCode': 401, 'error': 'TOTP_REQUIRED', 'message': 'أدخل رمز التحقق من تطبيق المصادقة'}, 401));
+      await expectLater(
+        api.login('owner@shop.test', 'x'),
+        throwsA(isA<ApiException>()
+            .having((e) => e.status, 'status', 401)
+            .having((e) => e.code, 'code', 'TOTP_REQUIRED')),
+      );
+      expect(await tokens.read(), isNull);
+    });
+
     test('maps the error envelope', () async {
       final api = client((req) async => json({'statusCode': 401, 'error': 'INVALID_CREDENTIALS', 'message': 'nope'}, 401));
       await expectLater(
