@@ -154,7 +154,8 @@ function publicWhere(query: PublicFilter, trial: boolean): Prisma.ProductWhereIn
 
 /** بطاقات علامة واحدة: مرتبة بالاسم (الدولة والفئة فيه) ثم السعر. */
 function publicOrder(query: Pick<PublicFilter, 'brand'>): Prisma.ProductOrderByWithRelationInput[] {
-  return query.brand ? [{ nameAr: 'asc' }, { sellPrice: 'asc' }, { id: 'asc' }] : [{ sortOrder: 'asc' }, { nameEn: 'asc' }, { id: 'asc' }];
+  // فئات العلامة الواحدة بالسعر (1 ثم 2 ثم 10 ثم 100 يورو)، لا بالاسم الذي يضع 100 قبل 10
+  return query.brand ? [{ sellPrice: 'asc' }, { nameAr: 'asc' }, { id: 'asc' }] : [{ sortOrder: 'asc' }, { nameEn: 'asc' }, { id: 'asc' }];
 }
 
 @Injectable()
