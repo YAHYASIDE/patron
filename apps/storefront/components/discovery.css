@@ -11,9 +11,10 @@
 }
 
 /* ───────── opening screen (components/Splash.tsx) ─────────
- * Timeline (1.8 s): icons swing in on a ring 0–0.35 s, orbit a little, fly
- * into the mark 0.75–1.2 s; the mark pulses as they land (1.02 s); the
- * wordmark rises from 0.45 s; the whole screen fades out 1.4–1.8 s.
+ * Timeline (1 s): icons swing in on a ring 0–0.2 s, orbit a little, fly
+ * into the mark 0.4–0.62 s; the mark pulses as they land (0.56 s); the
+ * wordmark rises from 0.25 s; the whole screen fades out 0.75–1 s.
+ * (كانت 1.8 ثانية وتؤخر ظهور الرئيسية على الهاتف؛ قصّرها المالك.)
  * Only transform and opacity animate, so it stays on the compositor.
  */
 
@@ -30,7 +31,7 @@
   overflow: hidden;
   color: #fff;
   background: linear-gradient(160deg, #07423c 0%, #042f2b 55%, #021c19 100%);
-  animation: splash-out 0.4s cubic-bezier(0.4, 0, 0.2, 1) 1.4s forwards;
+  animation: splash-out 0.25s cubic-bezier(0.4, 0, 0.2, 1) 0.75s forwards;
   -webkit-tap-highlight-color: transparent;
   cursor: pointer;
 }
@@ -85,7 +86,7 @@
     0 10px 24px rgba(0, 0, 0, 0.4),
     0 0 0 1px rgba(255, 255, 255, 0.12);
   opacity: 0;
-  animation: splash-orbit 1.15s cubic-bezier(0.45, 0.05, 0.3, 1) forwards;
+  animation: splash-orbit 0.62s cubic-bezier(0.45, 0.05, 0.3, 1) forwards;
   will-change: transform, opacity;
 }
 .splash-icon img {
@@ -123,8 +124,8 @@
   margin: calc(var(--m) / -2) 0 0 calc(var(--m) / -2);
   opacity: 0;
   animation:
-    splash-mark-in 0.5s cubic-bezier(0.2, 0.9, 0.25, 1.2) 0.05s forwards,
-    splash-pulse 0.4s ease-out 1.02s;
+    splash-mark-in 0.3s cubic-bezier(0.2, 0.9, 0.25, 1.2) 0.03s forwards,
+    splash-pulse 0.25s ease-out 0.56s;
 }
 .splash-mark svg {
   display: block;
@@ -140,7 +141,7 @@
   border-radius: 27%;
   border: 2px solid #e9c45a;
   opacity: 0;
-  animation: splash-ring 0.55s ease-out 1.02s;
+  animation: splash-ring 0.3s ease-out 0.56s;
 }
 @keyframes splash-mark-in {
   from {
@@ -170,7 +171,7 @@
 .splash-tag {
   opacity: 0;
   transform: translateY(10px);
-  animation: splash-rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  animation: splash-rise 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 .splash-word {
   margin-top: 16px;
@@ -178,7 +179,7 @@
   font-weight: 800;
   line-height: 1.1;
   letter-spacing: -0.01em;
-  animation-delay: 0.45s;
+  animation-delay: 0.25s;
 }
 .splash-word b {
   color: #e9c45a;
@@ -188,7 +189,7 @@
   font-size: clamp(13px, 3.6vw, 16px);
   font-weight: 600;
   color: rgba(238, 242, 241, 0.78);
-  animation-delay: 0.6s;
+  animation-delay: 0.33s;
 }
 @keyframes splash-rise {
   to {
@@ -200,7 +201,7 @@
 /* reduced motion: one still frame (icons on the ring, the mark, the name), then a plain fade */
 @media (prefers-reduced-motion: reduce) {
   .splash {
-    animation: splash-out 0.3s linear 1s forwards !important;
+    animation: splash-out 0.2s linear 0.5s forwards !important;
     animation-duration: 0.3s !important;
   }
   .splash-icon,
