@@ -10,7 +10,7 @@ const ICONS = ['g-pubg-mobile', 'gc-apple-us', 'sub-nflx', 'g-free-fire', 'gc-ps
 /**
  * The opening screen: the product icons swing in on a ring around the Patron
  * mark, then fly into it, the mark answers with a small pulse and the page
- * shows through (1.8 s in all). It is drawn over the page, never instead of
+ * shows through (1 s in all; it was 1.8 s and held the home page back on phones). It is drawn over the page, never instead of
  * it: the page renders underneath for screen readers and search engines, the
  * whole thing is aria-hidden, and the timing is pure CSS (components/discovery.css),
  * transforms and opacity only, so it clears itself even without JavaScript.
@@ -28,7 +28,7 @@ export default function Splash() {
     const el = box.current;
     const done = (e: AnimationEvent) => e.target === el && e.animationName === 'splash-out' && setGone(true);
     el?.addEventListener('animationend', done);
-    const fallback = setTimeout(() => setGone(true), 2400);
+    const fallback = setTimeout(() => setGone(true), 1400);
     return () => {
       el?.removeEventListener('animationend', done);
       clearTimeout(fallback);
