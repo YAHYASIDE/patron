@@ -52,6 +52,8 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     public correlationId?: string,
+    /** رمز الخطأ الذي يرسله الخادم (`error`)، مثل TOTP_REQUIRED؛ اختياري. */
+    public code?: string,
   ) {
     super(message);
   }
@@ -143,7 +145,7 @@ async function raw<T>(path: string, opts: Opts = {}): Promise<T> {
       throw new ApiError(404, NOT_READY, data.correlationId);
     }
     const msg = (data && (data.message || data.error)) || `خطأ ${res.status}`;
-    throw new ApiError(res.status, Array.isArray(msg) ? msg.join('، ') : msg, data?.correlationId);
+    throw new ApiError(res.status, Array.isArray(msg) ? msg.join('، ') : msg, data?.correlationId, data?.error);
   }
   return data as T;
 }
@@ -272,10 +274,11 @@ async function fetchAuthed(path: string): Promise<Response> {
 /** Where the API serves public uploads (logos, banner pictures). */
 export const uploadUrl = (path: string) => `${BASE}${path}`;
 
-export async function login(email: string, password: string): Promise<Tokens> {
+/** `totp`: رمز التحقق بخطوتين (6 أرقام) أو رمز احتياطي، لحساب فعّله فقط. */
+export async function login(email: string, password: string, totp?: string): Promise<Tokens> {
   const t = await raw<Tokens>('/auth/login', {
     method: 'POST',
-    body: { email, password },
+    body: totp ? { email, password, totp } : { email, password },
     auth: false,
     retry: false,
   });

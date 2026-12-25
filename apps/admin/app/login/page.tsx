@@ -9,6 +9,9 @@ export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  // التحقق بخطوتين: يظهر الحقل حين يطلبه الخادم (TOTP_REQUIRED) لحساب فعّله
+  const [needTotp, setNeedTotp] = useState(false);
+  const [totp, setTotp] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -22,17 +25,27 @@ export default function LoginPage() {
     e.preventDefault();
     setError(null);
     setBusy(true);
+    // الرمز الاحتياطي يُكتب بأحرف صغيرة دون مسافات كما يتوقعه الخادم
+    const code = totp.replace(/\s+/g, '').toLowerCase();
     try {
-      await login(email.trim(), password);
+      await login(email.trim(), password, needTotp && code ? code : undefined);
       router.replace('/');
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.status === 401
-            ? 'البريد أو كلمة المرور غير صحيحة.'
-            : err.message
-          : 'تعذّر الاتصال بالخادم. تأكد من تشغيل الـ API.',
-      );
+      if (err instanceof ApiError && err.code === 'TOTP_REQUIRED') {
+        // كلمة المرور صحيحة: يبقى طلب الرمز فقط
+        setNeedTotp(true);
+        setError(needTotp ? 'أدخل رمز التحقق.' : null);
+      } else {
+        setError(
+          err instanceof ApiError
+            ? err.code === 'TOTP_INVALID'
+              ? 'رمز التحقق غير صحيح.'
+              : err.status === 401
+                ? 'البريد أو كلمة المرور غير صحيحة.'
+                : err.message
+            : 'تعذّر الاتصال بالخادم. تأكد من تشغيل الـ API.',
+        );
+      }
       setBusy(false);
     }
   }
@@ -77,7 +90,11 @@ export default function LoginPage() {
                 autoComplete="username"
                 required
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  setNeedTotp(false);
+                  setTotp('');
+                }}
                 placeholder="admin@patron.io"
                 dir="ltr"
                 className="surface-2 hairline rounded-xl border px-3.5 py-2.5 text-[15px] text-right outline-none focus:border-teal"
@@ -99,6 +116,31 @@ export default function LoginPage() {
                 className="surface-2 hairline rounded-xl border px-3.5 py-2.5 text-[15px] text-right outline-none focus:border-teal"
               />
             </div>
+
+            {needTotp && (
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="totp" className="text-sm font-semibold">
+                  رمز التحقق
+                </label>
+                <input
+                  id="totp"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  autoFocus
+                  required
+                  maxLength={12}
+                  value={totp}
+                  onChange={(e) => setTotp(e.target.value)}
+                  placeholder="123456"
+                  dir="ltr"
+                  className="surface-2 hairline rounded-xl border px-3.5 py-2.5 text-center text-[18px] tracking-[0.3em] outline-none focus:border-teal"
+                />
+                <p className="text-xs text-muted">
+                  الرمز من 6 أرقام في تطبيق المصادقة، أو أحد الرموز الاحتياطية.
+                </p>
+              </div>
+            )}
 
             {error && (
               <p

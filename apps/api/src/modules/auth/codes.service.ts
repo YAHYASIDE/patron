@@ -214,7 +214,7 @@ export class CodesService {
    * parallel guesses cannot exceed the limit, and only one caller can consume it.
    * كل تخمين قورن بالرمز يُسجّل على الحساب (خطأ أو صواب) لسقف الحساب ومهلته.
    */
-  async consume(userId: string, purpose: VerificationPurpose, code: string, dest?: Destination) {
+  async consume(userId: string, purpose: VerificationPurpose, code: string, dest?: Destination): Promise<{ tokenId: string }> {
     const token = await this.prisma.verificationToken.findFirst({
       where: { userId, purpose, consumedAt: null },
       orderBy: { createdAt: 'desc' },
@@ -256,6 +256,8 @@ export class CodesService {
     });
     if (count !== 1) throw invalidCode();
     await this.recordGuess(userId, purpose, true);
+    // معرّف الرمز المستهلك: إعادة التعيين تعرف به إن كان رمز مخرج الطوارئ للمالك
+    return { tokenId: token.id };
   }
 
   /**

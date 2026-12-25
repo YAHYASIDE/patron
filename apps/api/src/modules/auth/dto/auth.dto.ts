@@ -8,6 +8,8 @@ const PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{10,}$/;
 const PASSWORD_MSG = 'Password needs 10+ chars with upper, lower and a digit';
 const CODE_RULE = /^\d{6}$/;
 const CODE_MSG = 'The code is 6 digits';
+const SECOND_FACTOR_RULE = /^(\d{6}|[a-z0-9]{10})$/;
+const SECOND_FACTOR_MSG = 'The code is 6 digits or a 10-character backup code';
 /** أطول رمز تجديد مقبول (ما نصدره 64 حرفًا base64url). */
 export const REFRESH_TOKEN_MAX = 256;
 
@@ -91,6 +93,23 @@ export class LoginDto {
 
   @ApiPropertyOptional({ example: 'iPhone 15 · Safari', description: 'Free-text device label for the session list' })
   @IsOptional() @IsString() @Length(0, 120) deviceInfo?: string;
+
+  // رمز التحقق بخطوتين لحساب فعّله: 6 أرقام من تطبيق المصادقة أو رمز احتياطي من 10 أحرف
+  @ApiPropertyOptional({ example: '123456', description: 'Two-step code (6 digits) or a backup code (10 chars [a-z0-9])' })
+  @IsOptional() @IsString() @Matches(SECOND_FACTOR_RULE, { message: SECOND_FACTOR_MSG }) totp?: string;
+}
+
+export class EnableTwoFactorDto {
+  @ApiProperty({ example: '123456', description: 'A code from the authenticator app' })
+  @IsString() @Matches(CODE_RULE, { message: CODE_MSG }) code!: string;
+}
+
+export class DisableTwoFactorDto {
+  @ApiProperty({ example: 'Str0ngPass!' })
+  @IsString() @Length(1, 128) password!: string;
+
+  @ApiProperty({ example: '123456', description: 'A code from the authenticator app or a backup code' })
+  @IsString() @Matches(SECOND_FACTOR_RULE, { message: SECOND_FACTOR_MSG }) code!: string;
 }
 
 export class RefreshDto {

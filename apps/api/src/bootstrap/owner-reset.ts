@@ -22,6 +22,10 @@ export type OwnerResetResult =
  * (super_admin) من طرفية الخادم. لا يضع كلمة مرور ولا يطبع شيئًا غير الرمز؛ كلمة المرور
  * الجديدة يختارها المالك بالرمز عبر POST /auth/reset-password كأي زبون.
  * `identifier` (بريد أو رقم) يلزم فقط إن كان للمتجر أكثر من مالك.
+ *
+ * التحقق بخطوتين: المالك الذي فقد هاتفه لا ينفعه رمز إعادة التعيين وحده. معرّف الرمز
+ * الصادر من هنا يُكتب في سجل التدقيق (`after.tokenId`)، وإعادة التعيين الناجحة بهذا الرمز
+ * بعينه تعطّل التحقق بخطوتين للمالك (AuthService.isBreakGlassReset). أي رمز آخر لا يعطّله.
  */
 export async function issueOwnerResetCode(
   prisma: PrismaService,
@@ -42,12 +46,25 @@ export async function issueOwnerResetCode(
   if (owners.length > 1) throw new Error('للمتجر أكثر من مالك: مرّر بريد المالك أو رقمه بعد الأمر.');
   const [owner] = owners;
 
-  const result = await issue(prisma, codes, crypto, owner);
-  // الرمز نفسه لا يدخل سجل التدقيق
+  const { result, tokenId } = await issue(prisma, codes, crypto, owner);
+  // الرمز نفسه لا يدخل سجل التدقيق؛ معرّفه فقط، ليعطّل التحقق بخطوتين عند استعماله
   await prisma.auditLog.create({
-    data: { userId: owner.id, action: 'auth.owner_break_glass', entityType: 'User', entityId: owner.id, after: { channel: result.channel } },
+    data: {
+      userId: owner.id, action: 'auth.owner_break_glass', entityType: 'User', entityId: owner.id,
+      after: { channel: result.channel, tokenId },
+    },
   });
   return result;
+}
+
+/** معرّف الرمز الحيّ الذي صدر للتو (رمز واحد حيّ لكل غرض). */
+async function liveTokenId(prisma: PrismaService, userId: string, purpose: VerificationPurpose) {
+  const row = await prisma.verificationToken.findFirst({
+    where: { userId, purpose, consumedAt: null },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true },
+  });
+  return row?.id ?? null;
 }
 
 async function issue(
@@ -55,27 +72,29 @@ async function issue(
   codes: CodesService,
   crypto: CryptoService,
   owner: { id: string; email: string | null; phone: string | null; locale: string | null },
-): Promise<OwnerResetResult> {
+): Promise<{ result: OwnerResetResult; tokenId: string | null }> {
   const purpose = VerificationPurpose.PASSWORD_RESET;
 
   if (owner.email && codes.emailEnabled) {
     const dest: Destination = { kind: 'email', to: owner.email };
     await codes.issue(owner, purpose, dest, BREAK_GLASS);
-    return { channel: 'sent', to: maskContact(dest) };
+    return { result: { channel: 'sent', to: maskContact(dest) }, tokenId: await liveTokenId(prisma, owner.id, purpose) };
   }
 
   if (owner.phone) {
     const dest: Destination = { kind: 'phone', to: owner.phone };
     await codes.issue(owner, purpose, dest, BREAK_GLASS);
-    if (codes.canDeliverPrivately(dest)) return { channel: 'sent', to: maskContact(dest) };
+    if (codes.canDeliverPrivately(dest)) {
+      return { result: { channel: 'sent', to: maskContact(dest) }, tokenId: await liveTokenId(prisma, owner.id, purpose) };
+    }
     // قناة «المالك يرسل بنفسه»: الرمز محفوظ مشفّرًا لصفحة الرموز، والمالك خارجها الآن
     const row = await prisma.verificationToken.findFirst({
       where: { userId: owner.id, purpose, consumedAt: null, codeEnc: { not: null } },
       orderBy: { createdAt: 'desc' },
-      select: { codeEnc: true },
+      select: { id: true, codeEnc: true },
     });
     if (!row?.codeEnc) throw new Error('تعذّر إصدار الرمز، حاول مجددًا.');
-    return { channel: 'shell', code: crypto.decrypt(row.codeEnc), identifier: owner.phone };
+    return { result: { channel: 'shell', code: crypto.decrypt(row.codeEnc), identifier: owner.phone }, tokenId: row.id };
   }
 
   // بريد بلا خدمة إرسال: رمز يُطبع هنا وحده، برمز واحد حيّ كالعادة
@@ -84,11 +103,11 @@ async function issue(
     where: { userId: owner.id, purpose, consumedAt: null },
     data: { consumedAt: new Date() },
   });
-  await prisma.verificationToken.create({
+  const created = await prisma.verificationToken.create({
     data: {
       userId: owner.id, purpose, codeHash: codes.digest(owner.id, purpose, code), destination: owner.email,
       expiresAt: new Date(Date.now() + SHELL_CODE_TTL_MS),
     },
   });
-  return { channel: 'shell', code, identifier: owner.email as string };
+  return { result: { channel: 'shell', code, identifier: owner.email as string }, tokenId: created.id };
 }

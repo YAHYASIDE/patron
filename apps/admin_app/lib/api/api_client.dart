@@ -53,7 +53,9 @@ class ApiClient {
 
   // ─── Auth ───
 
-  Future<TokenPair> login(String email, String password, {String? deviceInfo}) async {
+  /// [totp]: رمز التحقق بخطوتين (6 أرقام) أو رمز احتياطي، يُرسل فقط إن وُجد.
+  /// حساب فعّل التحقق بخطوتين يُرد بلا رمز بـ 401 ورمز الخطأ `TOTP_REQUIRED`.
+  Future<TokenPair> login(String email, String password, {String? deviceInfo, String? totp}) async {
     final json = await _send(
       'POST',
       '/auth/login',
@@ -61,6 +63,7 @@ class ApiClient {
         'email': email.trim(),
         'password': password,
         'deviceInfo': ?deviceInfo,
+        'totp': ?totp,
       },
       auth: false,
     );

@@ -11,6 +11,7 @@ import Notice from '@/components/Notice';
 import WalletTopupSettings from '@/components/WalletTopupSettings';
 import TrialModeCard from '@/components/TrialModeCard';
 import WholesaleSettingsCard from '@/components/WholesaleSettingsCard';
+import TwoFactorCard from '@/components/TwoFactorCard';
 
 type Me = {
   id: string;
@@ -21,11 +22,13 @@ type Me = {
   createdAt?: string;
   roles?: string[];
   wallets?: Array<{ currencyCode: string; balance: string | number }>;
+  twoFaEnabled?: boolean;
+  twoFaBackupCodesLeft?: number;
 };
 
 
 export default function SettingsPage() {
-  const { data, error, loading } = useFetch<Me>('/auth/me');
+  const { data, error, loading, reload } = useFetch<Me>('/auth/me');
 
   return (
     <div className="flex max-w-2xl flex-col gap-5">
@@ -69,6 +72,10 @@ export default function SettingsPage() {
           </dl>
         )}
       </section>
+
+      {data && (
+        <TwoFactorCard enabled={!!data.twoFaEnabled} backupLeft={data.twoFaBackupCodesLeft} onChanged={reload} />
+      )}
     </div>
   );
 }

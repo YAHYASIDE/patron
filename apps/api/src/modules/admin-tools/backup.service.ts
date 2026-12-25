@@ -136,7 +136,12 @@ const TABLES: TableSpec[] = [
     },
   },
   { model: 'productPrice' },
-  { model: 'user', omit: ['passwordHash', 'twoFaSecretEnc'], deferred: ['referredByAgentId'] },
+  // سر التحقق بخطوتين لا يدخل النسخة، فلا تدخلها حالته ولا رموزه الاحتياطية: الحساب المستعاد يبدأ بلا تحقق بخطوتين
+  {
+    model: 'user',
+    omit: ['passwordHash', 'twoFaSecretEnc', 'twoFaEnabled', 'twoFaBackupHashes', 'twoFaLastStep'],
+    deferred: ['referredByAgentId'],
+  },
   { model: 'userRole', key: ['userId', 'roleId'] },
   // سجل العمليات بعد المستخدمين (يشير إليهم). القيم الحساسة حُجبت عند كتابته؛ تُحجب مرة أخرى هنا احتياطًا
   { model: 'auditLog', map: (row) => ({ ...row, before: redacted(row.before), after: redacted(row.after) }) },

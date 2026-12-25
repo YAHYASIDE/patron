@@ -8,10 +8,11 @@ import { Public } from '../../common/decorators/public.decorator';
 import { AuthUser, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import {
-  ChangePasswordDto, ForgotPasswordDto, LoginDto, PhoneLoginDto, PhoneStartDto, RefreshDto,
-  RegisterDto, RequestPhoneCodeDto, ResetCodeBudgetDto, ResetPasswordDto, SetPasswordDto, VerifyCodeDto,
+  ChangePasswordDto, DisableTwoFactorDto, EnableTwoFactorDto, ForgotPasswordDto, LoginDto, PhoneLoginDto, PhoneStartDto,
+  RefreshDto, RegisterDto, RequestPhoneCodeDto, ResetCodeBudgetDto, ResetPasswordDto, SetPasswordDto, VerifyCodeDto,
 } from './dto/auth.dto';
 import { CodesService } from './codes.service';
+import { TwoFactorService } from './two-factor.service';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -44,7 +45,10 @@ export class AuthController {
       'Failures count per (identifier, IP) and per IP, never against the account everywhere.',
   })
   @ApiResponse({ status: 200, description: 'Authenticated; token pair returned.' })
-  @ApiResponse({ status: 401, description: 'INVALID_CREDENTIALS.' })
+  @ApiResponse({
+    status: 401,
+    description: 'INVALID_CREDENTIALS; TOTP_REQUIRED (two-step on: send `totp`); TOTP_INVALID (wrong or reused code).',
+  })
   @ApiResponse({ status: 403, description: 'Account blocked/inactive, or TOO_MANY_ATTEMPTS (with retryAfter).' })
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
@@ -303,5 +307,69 @@ export class CodeBudgetAdminController {
   @Post(':id/code-budget/reset')
   reset(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ResetCodeBudgetDto, @CurrentUser() actor: AuthUser) {
     return this.codes.reopenBudget(id, actor, dto.group);
+  }
+}
+
+/**
+ * التحقق بخطوتين (TOTP) للمستخدم المسجّل: إعداد، ثم تفعيل برمز من التطبيق، ثم إيقاف
+ * بكلمة المرور ورمز. لحسابات الموظفين والمالك فقط.
+ */
+@ApiBearerAuth()
+@ApiTags('auth')
+@Controller('auth/2fa')
+export class TwoFactorController {
+  constructor(private twoFactor: TwoFactorService) {}
+
+  private meta(req: Request, ip: string) {
+    return { ip, userAgent: req.headers['user-agent'] };
+  }
+
+  @ApiOperation({
+    summary: 'Start two-step setup: a new secret for the authenticator app',
+    description: 'Refused when already on. Returns `{ secret, otpauthUrl }` once; confirm with POST /auth/2fa/enable.',
+  })
+  @ApiResponse({ status: 400, description: 'TWO_FA_ALREADY_ENABLED.' })
+  @ApiResponse({ status: 403, description: 'STAFF_ONLY.' })
+  @Throttle({ default: { limit: 5, ttl: 600_000 } })
+  @HttpCode(200)
+  @Post('setup')
+  setup(@CurrentUser('id') userId: string, @Req() req: Request, @Ip() ip: string) {
+    return this.twoFactor.setup(userId, this.meta(req, ip));
+  }
+
+  @ApiOperation({ summary: 'Turn two-step on with a code from the app', description: 'Returns 8 backup codes, shown this once.' })
+  @ApiResponse({ status: 400, description: 'TOTP_INVALID, TWO_FA_SETUP_REQUIRED or TWO_FA_ALREADY_ENABLED.' })
+  @Throttle({ default: { limit: 10, ttl: 600_000 } })
+  @HttpCode(200)
+  @Post('enable')
+  enable(@CurrentUser('id') userId: string, @Body() dto: EnableTwoFactorDto, @Req() req: Request, @Ip() ip: string) {
+    return this.twoFactor.enable(userId, dto, this.meta(req, ip));
+  }
+
+  @ApiOperation({ summary: 'Turn two-step off', description: 'Needs the password and an app code or a backup code; clears the secret and codes.' })
+  @ApiResponse({ status: 400, description: 'WRONG_PASSWORD, TOTP_INVALID or TWO_FA_NOT_ENABLED.' })
+  @Throttle({ default: { limit: 5, ttl: 600_000 } })
+  @HttpCode(200)
+  @Post('disable')
+  disable(@CurrentUser('id') userId: string, @Body() dto: DisableTwoFactorDto, @Req() req: Request, @Ip() ip: string) {
+    return this.twoFactor.disable(userId, dto, this.meta(req, ip));
+  }
+}
+
+/** المالك وحده يلغي التحقق بخطوتين لموظف فقد هاتفه. */
+@ApiBearerAuth()
+@ApiTags('admin · users')
+@Controller('admin/users')
+export class TwoFactorAdminController {
+  constructor(private twoFactor: TwoFactorService) {}
+
+  @ApiOperation({ summary: "Turn off a staff member's two-step (owner only)", description: 'Audited. Anyone but super_admin: 403 OWNER_ONLY.' })
+  @ApiResponse({ status: 403, description: 'OWNER_ONLY.' })
+  @RequirePermissions('users.write')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @HttpCode(200)
+  @Post(':id/2fa/reset')
+  reset(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() actor: AuthUser, @Req() req: Request, @Ip() ip: string) {
+    return this.twoFactor.adminReset(id, actor, { ip, userAgent: req.headers['user-agent'] });
   }
 }

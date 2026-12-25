@@ -136,28 +136,32 @@ enum DevicePlatform {
 // ═══════════════ USERS & ACCESS CONTROL ═══════════════
 
 model User {
-  id              String    @id @default(uuid()) @db.Uuid
-  email           String?   @unique // null for accounts made with a WhatsApp number only
-  phone           String?   @unique // E.164, e.g. +22222123456
-  passwordHash    String? // null for WhatsApp-number accounts (they sign in by code)
-  fullName        String
-  avatarUrl       String?
-  locale          String    @default("ar")
-  isActive        Boolean   @default(true)
-  isBlocked       Boolean   @default(false)
-  emailVerifiedAt DateTime?
-  phoneVerifiedAt DateTime?
-  twoFaSecretEnc  String?
-  twoFaEnabled    Boolean   @default(false)
-  defaultCurrency String    @default("USD") @db.Char(3)
-  lastLoginAt     DateTime?
-  lastLoginIp     String?
+  id                String    @id @default(uuid()) @db.Uuid
+  email             String?   @unique // null for accounts made with a WhatsApp number only
+  phone             String?   @unique // E.164, e.g. +22222123456
+  passwordHash      String? // null for WhatsApp-number accounts (they sign in by code)
+  fullName          String
+  avatarUrl         String?
+  locale            String    @default("ar")
+  isActive          Boolean   @default(true)
+  isBlocked         Boolean   @default(false)
+  emailVerifiedAt   DateTime?
+  phoneVerifiedAt   DateTime?
+  twoFaSecretEnc    String?
+  twoFaEnabled      Boolean   @default(false)
+  /// بصمات sha256 للرموز الاحتياطية للتحقق بخطوتين؛ كل رمز يُستهلك مرة واحدة.
+  twoFaBackupHashes String[]  @default([])
+  /// آخر خطوة TOTP (كل 30 ثانية) قُبلت: لا يُقبل الرمز نفسه ولا ما قبله مرة أخرى.
+  twoFaLastStep     Int?
+  defaultCurrency   String    @default("USD") @db.Char(3)
+  lastLoginAt       DateTime?
+  lastLoginIp       String?
   /// Where the customer lives (ISO country, city they typed): the owner sees where customers are.
-  country         String?   @db.Char(2)
-  city            String?
+  country           String?   @db.Char(2)
+  city              String?
   /// Only staff see these.
-  adminNote       String?
-  tags            String[]  @default([])
+  adminNote         String?
+  tags              String[]  @default([])
 
   roles              UserRole[]
   orders             Order[]

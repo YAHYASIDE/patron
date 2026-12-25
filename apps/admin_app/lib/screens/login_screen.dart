@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../api/api_client.dart';
 import '../app.dart';
 import '../auth/session.dart';
 import '../theme.dart';
@@ -16,6 +17,9 @@ class _LoginScreenState extends State<LoginScreen> {
   final _form = GlobalKey<FormState>();
   final _email = TextEditingController();
   final _password = TextEditingController();
+  final _totp = TextEditingController();
+  // يظهر حقل رمز التحقق حين يطلبه الخادم (TOTP_REQUIRED) لحساب فعّل التحقق بخطوتين
+  bool _needTotp = false;
   bool _busy = false;
   bool _obscure = true;
   String? _error;
@@ -24,6 +28,7 @@ class _LoginScreenState extends State<LoginScreen> {
   void dispose() {
     _email.dispose();
     _password.dispose();
+    _totp.dispose();
     super.dispose();
   }
 
@@ -33,12 +38,28 @@ class _LoginScreenState extends State<LoginScreen> {
       _busy = true;
       _error = null;
     });
+    // الرمز الاحتياطي يُرسل بأحرف صغيرة دون مسافات كما يتوقعه الخادم
+    final code = _totp.text.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+    var keepPassword = false;
     try {
-      await Services.of(context).session.login(_email.text, _password.text);
+      await Services.of(context).session.login(
+            _email.text,
+            _password.text,
+            totp: _needTotp && code.isNotEmpty ? code : null,
+          );
     } on Object catch (e) {
-      if (mounted) setState(() => _error = loginErrorText(e));
+      // كلمة المرور صحيحة والخادم يطلب الرمز: تبقى كلمة المرور ويظهر حقل الرمز
+      final needsCode = e is ApiException && (e.code == 'TOTP_REQUIRED' || e.code == 'TOTP_INVALID');
+      keepPassword = needsCode;
+      if (mounted) {
+        setState(() {
+          if (needsCode) _needTotp = true;
+          _error = e is ApiException && e.code == 'TOTP_REQUIRED' && code.isEmpty ? null : loginErrorText(e);
+        });
+      }
     } finally {
-      _password.clear();
+      _totp.clear();
+      if (!keepPassword) _password.clear();
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -118,6 +139,24 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                         validator: (v) => (v == null || v.isEmpty) ? 'أدخل كلمة المرور' : null,
                       ),
+                      if (_needTotp) ...[
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _totp,
+                          autofocus: true,
+                          keyboardType: TextInputType.number,
+                          textDirection: TextDirection.ltr,
+                          autofillHints: const [AutofillHints.oneTimeCode],
+                          textInputAction: TextInputAction.done,
+                          onFieldSubmitted: (_) => _busy ? null : _submit(),
+                          decoration: const InputDecoration(
+                            labelText: 'رمز التحقق',
+                            helperText: 'من تطبيق المصادقة، أو أحد الرموز الاحتياطية',
+                            prefixIcon: Icon(Icons.verified_user_outlined),
+                          ),
+                          validator: (v) => (v == null || v.trim().isEmpty) ? 'أدخل رمز التحقق' : null,
+                        ),
+                      ],
                       if (_error != null) ...[
                         const SizedBox(height: 12),
                         Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
