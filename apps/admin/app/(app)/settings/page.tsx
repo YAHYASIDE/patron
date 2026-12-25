@@ -12,6 +12,8 @@ import WalletTopupSettings from '@/components/WalletTopupSettings';
 import TrialModeCard from '@/components/TrialModeCard';
 import WholesaleSettingsCard from '@/components/WholesaleSettingsCard';
 import TwoFactorCard from '@/components/TwoFactorCard';
+import PasskeysCard from '@/components/PasskeysCard';
+import StaffSecurityCard from '@/components/StaffSecurityCard';
 
 type Me = {
   id: string;
@@ -76,6 +78,10 @@ export default function SettingsPage() {
       {data && (
         <TwoFactorCard enabled={!!data.twoFaEnabled} backupLeft={data.twoFaBackupCodesLeft} onChanged={reload} />
       )}
+
+      <PasskeysCard />
+
+      <StaffSecurityCard />
     </div>
   );
 }

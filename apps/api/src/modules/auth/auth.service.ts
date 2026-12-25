@@ -36,6 +36,8 @@ export interface RequestMeta {
   ip: string;
   userAgent?: string;
   deviceInfo?: string;
+  /** أصل الصفحة (المتجر أو لوحة التحكم): يحدد نطاق البصمة. */
+  origin?: string;
 }
 
 export type PhoneStartResult = ({ status: 'SIGNED_IN' } & TokenPair) | { status: 'CODE_REQUIRED' };

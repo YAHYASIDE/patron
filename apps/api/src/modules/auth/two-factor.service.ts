@@ -153,6 +153,26 @@ export class TwoFactorService {
   }
 
   /**
+   * حماية دخول الموظفين، للمالك وحده: كل حساب موظف (أي دور غير الزبون والمندوب) مع حالة
+   * التحقق بخطوتين وعدد البصمات، ليلغي التحقق لمن فقد هاتفه. لا سر ولا رمز في الرد.
+   */
+  async staffSecurity(actor: { roles?: string[] }) {
+    if (!isOwnerActor(actor)) {
+      throw new ForbiddenException({ error: 'OWNER_ONLY', message: 'هذه القائمة للمالك وحده' });
+    }
+    const rows = await this.prisma.user.findMany({
+      where: { deletedAt: null, roles: { some: { role: { name: { notIn: ['customer', 'agent'] } } } } },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true, fullName: true, email: true, phone: true, twoFaEnabled: true, lastLoginAt: true, isBlocked: true,
+        roles: { select: { role: { select: { name: true } } } },
+        _count: { select: { passkeys: true } },
+      },
+    });
+    return rows.map(({ roles, _count, ...r }) => ({ ...r, roles: roleNamesOf(roles), passkeyCount: _count.passkeys }));
+  }
+
+  /**
    * المالك وحده (super_admin) يلغي التحقق بخطوتين لموظف فقد هاتفه. بعدها يدخل الموظف
    * بكلمة المرور ويعيد التفعيل من الإعدادات.
    */

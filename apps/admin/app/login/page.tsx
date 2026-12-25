@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { api, login, ApiError } from '@/lib/api';
+import { api, login, loginWithPasskey, ApiError } from '@/lib/api';
+import { passkeyCancelled, passkeySupported } from '@/lib/passkey';
 import WakeBanner from '@/components/WakeBanner';
 
 export default function LoginPage() {
@@ -14,6 +15,29 @@ export default function LoginPage() {
   const [totp, setTotp] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // زر البصمة يظهر فقط في متصفح يدعمها (بعد التحميل، لا عند البناء على الخادم)
+  const [canPasskey, setCanPasskey] = useState(false);
+  useEffect(() => setCanPasskey(passkeySupported()), []);
+
+  /** الدخول بالبصمة أو بصمة الوجه: لا يُكتب بريد ولا كلمة مرور. */
+  async function onPasskey() {
+    setError(null);
+    setBusy(true);
+    try {
+      await loginWithPasskey();
+      router.replace('/');
+    } catch (err) {
+      setBusy(false);
+      if (passkeyCancelled(err)) return;
+      setError(
+        err instanceof ApiError
+          ? err.status === 401
+            ? 'لم تُقبل البصمة. أضفها أولًا من الإعدادات بعد الدخول بكلمة المرور.'
+            : err.message
+          : 'تعذّر الدخول بالبصمة على هذا الجهاز.',
+      );
+    }
+  }
 
   // Wake the API while the user types: login is a POST, which is never
   // auto-retried, so it would fail against a sleeping free-tier instance.
@@ -159,6 +183,20 @@ export default function LoginPage() {
               {busy ? 'جارٍ الدخول…' : 'دخول'}
             </button>
           </form>
+
+          {canPasskey && (
+            <button
+              type="button"
+              onClick={onPasskey}
+              disabled={busy}
+              className="surface-2 hairline mt-3 flex w-full items-center justify-center gap-2 rounded-xl border py-3 text-[15px] font-bold transition hover:border-teal disabled:opacity-60"
+            >
+              <svg aria-hidden viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                <path d="M12 11v3m-4-3a4 4 0 0 1 8 0v1c0 3-1 6-3 8M6.5 8.5A7 7 0 0 1 19 11v1c0 2-.3 3.6-1 5M4 13v-2a8 8 0 0 1 1.2-4.2M9 21c-1-1.6-1-3.6-1-6v-1" />
+              </svg>
+              الدخول بالبصمة أو بصمة الوجه
+            </button>
+          )}
         </div>
 
         <p className="mt-5 text-center text-xs text-muted">

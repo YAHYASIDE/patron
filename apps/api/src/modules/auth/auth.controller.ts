@@ -363,6 +363,14 @@ export class TwoFactorController {
 export class TwoFactorAdminController {
   constructor(private twoFactor: TwoFactorService) {}
 
+  @ApiOperation({ summary: 'Staff accounts with their two-step status and passkey count (owner only)' })
+  @ApiResponse({ status: 403, description: 'OWNER_ONLY.' })
+  @RequirePermissions('users.write')
+  @Get('staff-security')
+  staffSecurity(@CurrentUser() actor: AuthUser) {
+    return this.twoFactor.staffSecurity(actor);
+  }
+
   @ApiOperation({ summary: "Turn off a staff member's two-step (owner only)", description: 'Audited. Anyone but super_admin: 403 OWNER_ONLY.' })
   @ApiResponse({ status: 403, description: 'OWNER_ONLY.' })
   @RequirePermissions('users.write')
