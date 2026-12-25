@@ -34,6 +34,7 @@ const PERMISSIONS: Array<[string, string, string]> = [
   ['users.write', 'users', 'Create and edit users'],
   ['users.block', 'users', 'Block or unblock a user'],
   ['roles.manage', 'users', 'Manage roles and permissions'],
+  ['verifications.relay', 'users', "Read customers' pending sign-in codes to relay them (owner by default)"],
 
   ['catalog.read', 'catalog', 'View categories, games, products'],
   ['catalog.write', 'catalog', 'Create and edit catalog entries'],

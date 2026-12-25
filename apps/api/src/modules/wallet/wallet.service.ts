@@ -1,10 +1,11 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { Prisma, WalletTxnType } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { TxClient } from '../../common/outbox/outbox.service';
 import { D } from '../../common/money/money';
 import { LockRank, acquireLocks } from '../../common/locking/lock-order';
 import { toAuditJson } from '../../common/audit/audit.service';
+import { isOwnerActor } from '../auth/account-roles';
 
 interface LedgerEntry {
   userId: string;
@@ -127,8 +128,14 @@ export class WalletService {
     return wallet;
   }
 
-  /** Admin adjustment — always audited, never silent. */
-  adjust(userId: string, currency: string, amount: number, reason: string, actorId: string) {
+  /**
+   * Admin adjustment — always audited, never silent.
+   * لا يعدّل موظف رصيد محفظته هو؛ المالك (super_admin) وحده يستطيع ذلك.
+   */
+  async adjust(userId: string, currency: string, amount: number, reason: string, actorId: string, actor?: { roles?: string[] }) {
+    if (userId === actorId && !isOwnerActor(actor)) {
+      throw new ForbiddenException({ error: 'SELF_ADJUST_FORBIDDEN', message: 'لا يمكنك تعديل رصيد محفظتك. يعدّله المالك فقط.' });
+    }
     return this.prisma.$transaction(async (tx) => {
       const result = await this.post(
         {

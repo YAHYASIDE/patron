@@ -180,8 +180,21 @@ describe('Auth & permissions (e2e)', () => {
     const perm = await prisma.permission.upsert({
       where: { key: 'users.write' }, update: {}, create: { key: 'users.write', module: 'users' },
     });
+    // users.write وحدها لا تكفي لقراءة رموز الدخول: لها صلاحية مستقلة
+    const plainRole = await prisma.role.create({
+      data: { name: `e2e-users-write-${stamp}`, permissions: { create: { permissionId: perm.id } } },
+    });
+    const plainEmail = `users-write-${stamp}@test.local`;
+    const plainHash = await app.get(CryptoService).hashPassword(password);
+    await prisma.user.create({ data: { email: plainEmail, fullName: 'Editor', passwordHash: plainHash, roles: { create: { roleId: plainRole.id } } } });
+    const plain = (await http().post('/auth/login').send({ email: plainEmail, password }).expect(200)).body.accessToken;
+    await http().get('/admin/verifications/pending').set('authorization', `Bearer ${plain}`).expect(403);
+
+    const relay = await prisma.permission.upsert({
+      where: { key: 'verifications.relay' }, update: {}, create: { key: 'verifications.relay', module: 'users' },
+    });
     const supportRole = await prisma.role.create({
-      data: { name: `e2e-support-${stamp}`, permissions: { create: { permissionId: perm.id } } },
+      data: { name: `e2e-support-${stamp}`, permissions: { create: [{ permissionId: perm.id }, { permissionId: relay.id }] } },
     });
     const ownerRole = await prisma.role.upsert({ where: { name: 'super_admin' }, update: {}, create: { name: 'super_admin', isSystem: true } });
     const hash = await app.get(CryptoService).hashPassword(password);

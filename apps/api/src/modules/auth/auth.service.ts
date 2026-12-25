@@ -17,7 +17,7 @@ import { applyReferral } from '../agents/referrals';
 import { CodesService, Destination, emailNotConfigured, invalidCode } from './codes.service';
 import { LoginGuardService } from './login-guard.service';
 import { accountWhere, parseIdentifier } from './identifier';
-import { isStaffAccount, relayVisibleUserWhere, roleNamesOf } from './account-roles';
+import { isOwnerActor, isStaffAccount, relayVisibleUserWhere, roleNamesOf } from './account-roles';
 import {
   ChangePasswordDto,
   ForgotPasswordDto,
@@ -401,7 +401,7 @@ export class AuthService {
    * رموز حسابات الموظفين (أي دور غير الزبون والمندوب) لا يراها إلا المالك
    * (super_admin)؛ من يقرأ رمز دخول أو استعادة حساب يستطيع الدخول إليه.
    */
-  async listRelayPending(viewer?: { roles?: string[] }) {
+  async listRelayPending(viewer?: { id?: string; roles?: string[] }) {
     const rows = await this.prisma.verificationToken.findMany({
       where: { codeEnc: { not: null }, consumedAt: null, expiresAt: { gt: new Date() }, user: relayVisibleUserWhere(viewer) },
       orderBy: { createdAt: 'asc' },
@@ -410,6 +410,12 @@ export class AuthService {
         user: { select: { id: true, fullName: true, phone: true, phoneVerifiedAt: true } },
       },
     });
+    // اطلاع موظف غير المالك على رموز دخول الزبائن يُسجَّل في كل مرة (عددها فقط، لا الرموز)
+    if (viewer?.id && !isOwnerActor(viewer) && rows.length) {
+      await this.prisma.auditLog.create({
+        data: { userId: viewer.id, action: 'auth.codes_viewed', entityType: 'VerificationToken', after: { count: rows.length } },
+      });
+    }
     // الرقم الذي يُرسل إليه الرمز هو وجهته (رقم ينتظر التوثيق قد لا يكون في الحساب بعد)
     return rows.map(({ codeEnc, ...r }) => ({
       ...r,
