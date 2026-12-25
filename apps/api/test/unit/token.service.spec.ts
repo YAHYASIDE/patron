@@ -30,6 +30,7 @@ describe('TokenService', () => {
         update: jest.fn().mockResolvedValue({}),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      userRole: { findMany: jest.fn().mockResolvedValue([]) },
     };
     prisma.$transaction = jest.fn((fn: (tx: unknown) => unknown) => fn(prisma));
     // A real digest, not `hash(${v})`. The previous stub echoed its input, so
@@ -277,6 +278,32 @@ describe('TokenService', () => {
         userId: 'u1', revokedAt: null, OR: [{ sessionId: null }, { sessionId: { not: 'sB' } }],
       });
       await expect(service.revokeOtherSessions('u1', undefined)).rejects.toMatchObject({ response: { error: 'SESSION_UNKNOWN' } });
+    });
+  });
+
+  describe('staff session cap', () => {
+    it('gives a staff sign-in an absolute deadline 14 days out; a customer gets none', async () => {
+      prisma.userRole.findMany.mockResolvedValueOnce([{ role: { name: 'admin' } }]);
+      await service.issue('staff-1', 's@x.io');
+      const staff = prisma.refreshToken.create.mock.calls[0][0].data;
+      const days = (staff.sessionExpiresAt.getTime() - Date.now()) / 86_400_000;
+      expect(days).toBeGreaterThan(13.9);
+      expect(days).toBeLessThanOrEqual(14);
+      expect(staff.expiresAt.getTime()).toBeLessThanOrEqual(staff.sessionExpiresAt.getTime());
+
+      prisma.userRole.findMany.mockResolvedValueOnce([{ role: { name: 'customer' } }]);
+      await service.issue('cust-1', null);
+      expect(prisma.refreshToken.create.mock.calls[1][0].data.sessionExpiresAt).toBeNull();
+    });
+
+    it('carries the deadline across a rotation instead of extending it', async () => {
+      const deadline = new Date(Date.now() + 2 * 86_400_000);
+      prisma.refreshToken.findUnique.mockResolvedValue(stored({ sessionExpiresAt: deadline }));
+      await service.rotate(RAW_TOKEN);
+      const next = prisma.refreshToken.create.mock.calls[0][0].data;
+      expect(next.sessionExpiresAt).toEqual(deadline);
+      expect(next.expiresAt).toEqual(deadline);
+      expect(prisma.userRole.findMany).not.toHaveBeenCalled();
     });
   });
 });

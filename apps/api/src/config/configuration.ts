@@ -77,6 +77,8 @@ export default () => ({
     lockoutMinutes: 15,
     // failures from one IP, across every identifier, before that IP is locked
     maxIpFailures: 30,
+    // جلسة الموظف تنتهي بعد هذه المدة من الدخول مهما جُدِّدت؛ جلسات الزبائن بلا سقف
+    staffSessionDays: 14,
     otpTtlSeconds: 300,
     // an email or a text can take a while to arrive
     emailOtpTtlSeconds: 900,

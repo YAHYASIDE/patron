@@ -1,11 +1,9 @@
 /**
  * Headers every page carries: no framing by other sites (clickjacking), no
- * MIME sniffing, no full URLs leaked to other sites, HTTPS only. A
- * script-restricting CSP is not set here: the pages load the API and images
- * from other hosts, so a strict one needs its own careful rollout.
+ * MIME sniffing, no full URLs leaked to other sites, HTTPS only.
+ * سياسة أمان المحتوى (CSP) بمفتاح لكل طلب تضعها middleware.ts، لا هنا.
  */
 const SECURITY_HEADERS = [
-  { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
   { key: 'X-Frame-Options', value: 'DENY' },
   { key: 'X-Content-Type-Options', value: 'nosniff' },
   { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
