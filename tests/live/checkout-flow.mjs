@@ -165,7 +165,7 @@ try {
   await page.context().close();
 
   // 4 ── paying from the wallet ends on the success screen with the earlier purchase listed
-  await call('/wallet/adjust', { method: 'POST', token: admin, body: { userId: buyer.id, currency: 'MRU', amount: 1000, reason: 'فحص الطلب' } });
+  await call('/wallet/adjust', { method: 'POST', token: admin, idem: true, body: { userId: buyer.id, currency: 'MRU', amount: 1000, reason: 'فحص الطلب' } });
   page = await pageFor(buyer, [line(keep)]);
   await page.goto(`${STORE}/checkout`, { waitUntil: 'networkidle' });
   await page.getByRole('button', { name: /ادفع الآن|متابعة إلى التحويل/ }).waitFor({ timeout: 30_000 });
