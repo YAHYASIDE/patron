@@ -22,6 +22,14 @@ import { describeDevice } from './device';
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
 
+/** يحذف المسافات والشرطات المائلة في آخر العنوان، بحلقة لا بتعبير نمطي (لا بطء مع مدخل طويل). */
+function trimSlashes(value: string): string {
+  const v = value.trim();
+  let end = v.length;
+  while (end > 0 && v[end - 1] === '/') end--;
+  return v.slice(0, end);
+}
+
 const challengeExpired = () =>
   new BadRequestException({ error: 'PASSKEY_CHALLENGE_EXPIRED', message: 'This fingerprint/face request expired; try again' });
 const passkeyRejected = () =>
@@ -53,11 +61,12 @@ export class PasskeysService {
    * المتجر وكل طلب بلا أصل معروف يبقى على الإعداد المعتاد كما كان.
    */
   relyingParty(origin?: string): { rpID: string; rpName: string; origins: string[] } | null {
-    const list = (v?: string) => (v ?? '').split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean);
+    const list = (v?: string) => (v ?? '').split(',').map(trimSlashes).filter(Boolean);
     const origins = list(this.config.get<string>('auth.webauthn.origins'));
     let rpID = this.config.get<string>('auth.webauthn.rpId')?.trim();
     const rpName = this.config.get<string>('auth.webauthn.rpName') ?? 'patron';
-    const asked = origin?.trim().replace(/\/+$/, '');
+    // ترويسة Origin من المتصفح: قصيرة دائمًا، وما زاد يُهمل دون معالجة
+    const asked = origin && origin.length <= 255 ? trimSlashes(origin) : undefined;
     if (origins.length && asked && !origins.includes(asked) && list(this.config.get<string>('app.corsOrigins')).includes(asked)) {
       try {
         const host = new URL(asked).hostname;

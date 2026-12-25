@@ -74,6 +74,9 @@ describe('PasskeysService', () => {
     expect(service.relyingParty('https://evil.example.net')?.rpID).toBe('store.example.com');
     expect(service.relyingParty('https://store.example.com')?.rpID).toBe('store.example.com');
     expect(service.relyingParty()?.rpID).toBe('store.example.com');
+    // شرطة مائلة في الآخر مقبولة؛ أصل طويل جدًا يُهمل دون معالجة
+    expect(service.relyingParty('https://admin.example.com//')?.rpID).toBe('admin.example.com');
+    expect(service.relyingParty('https://admin.example.com' + '/'.repeat(5000))?.rpID).toBe('store.example.com');
     // نطاق أب مضبوط يشمل لوحة التحكم الفرعية
     settings['auth.webauthn.rpId'] = 'example.com';
     expect(service.relyingParty('https://admin.example.com')?.rpID).toBe('example.com');
