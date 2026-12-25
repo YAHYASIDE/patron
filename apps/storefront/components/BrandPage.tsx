@@ -80,6 +80,30 @@ function useSingleProduct(ref: string | undefined, currency: string, enabled: bo
 }
 
 /**
+ * منتجات لعبة واحدة (/brands/g-<slug>) تُطلب مع الكتالوج: صفحتها تظهر قبل وصول آلاف المنتجات،
+ * ثم تكتمل (نسخ المورّد المدموجة والمنتجات المشابهة) حين يصل الكتالوج. أي فشل هنا يُترك للكتالوج.
+ */
+function useEarlyGame(brandKey: string | undefined, currency: string, enabled: boolean): Brand | undefined {
+  const slug = brandKey?.match(/^g-([a-z0-9-]{1,80})$/)?.[1];
+  const [state, setState] = useState<{ key: string; currency: string; brand: Brand } | null>(null);
+  useEffect(() => {
+    if (!slug || !enabled) return;
+    let alive = true;
+    catalog
+      .products({ game: slug, currency, limit: 100 })
+      .then((r) => {
+        const found = groupBrands(r.data.filter((p) => !bulkOf(p.category?.slug) && p.game?.slug === slug)).find((b) => b.key === brandKey);
+        if (alive && found && brandKey) setState({ key: brandKey, currency, brand: found });
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [slug, brandKey, currency, enabled]);
+  return state && state.key === brandKey && state.currency === currency ? state.brand : undefined;
+}
+
+/**
  * Loads the catalog and shows one brand: by its key (/brands/gc-apple-us), or
  * the brand of a product id or SKU with that denomination selected (/products/:id).
  * منتج غير موجود في الكتالوج المحمَّل (مفتاح لعبة، بطاقة دولة أخرى) يُجلب وحده ويُعرض علامةً من منتج واحد.
@@ -105,7 +129,8 @@ export default function BrandPage({ brandKey, productRef }: { brandKey?: string;
   }, [single]);
   // يُعرض المنتج وحده إن كان من قسم كبير، أو انتهى تحميل الكتالوج (أو فشل) ولم يكن فيه
   const standaloneReady = !!single?.product && (singleBulk || (!loading && !product));
-  const brand = catalogBrand ?? (standaloneReady ? singleBrand : undefined);
+  const early = useEarlyGame(brandKey, currency, !productRef && loading);
+  const brand = catalogBrand ?? (standaloneReady ? singleBrand : undefined) ?? (loading ? early : undefined);
 
   // الخادم لا يعرف هذا المنتج (404): صفحة «غير موجودة» بدل صفحة فارغة
   if (productRef && single?.missing && !product) notFound();
@@ -147,7 +172,7 @@ export default function BrandPage({ brandKey, productRef }: { brandKey?: string;
     );
   }
 
-  if (!catalogBrand) {
+  if (!catalogBrand && brand !== early) {
     // منتج منفرد: لا منتجات مشابهة من الكتالوج، ولا صفحة علامة يُشارك رابطها
     return (
       <>
