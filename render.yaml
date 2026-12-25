@@ -76,8 +76,6 @@ services:
           property: port
       - key: JWT_ACCESS_SECRET
         generateValue: true     # Render generates a strong random secret
-      - key: JWT_REFRESH_SECRET
-        generateValue: true
       - key: METRICS_TOKEN
         generateValue: true
       - key: ENCRYPTION_KEY

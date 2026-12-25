@@ -21,7 +21,6 @@ jobs:
       DATABASE_URL: postgresql://patron:patron@localhost:5432/patron_test?schema=public
       ENCRYPTION_KEY: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       JWT_ACCESS_SECRET: ci-access-secret-at-least-32-characters
-      JWT_REFRESH_SECRET: ci-refresh-secret-at-least-32-characters
       NODE_ENV: test
     steps:
       - uses: actions/checkout@v4

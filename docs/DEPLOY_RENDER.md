@@ -147,7 +147,7 @@ Source of truth: `apps/api/src/config/env.validation.ts`.
 | `PORT` | blueprint | `3000` (matches the Docker healthcheck) |
 | `DATABASE_URL` | `fromDatabase` | internal connection string |
 | `REDIS_HOST` / `REDIS_PORT` | `fromService` | internal Key Value (no password) |
-| `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | `generateValue` | Render-generated |
+| `JWT_ACCESS_SECRET` | `generateValue` | Render-generated |
 | `METRICS_TOKEN` | `generateValue` | required in production |
 | `ENCRYPTION_KEY` | you (`sync: false`) | 64 hex chars |
 | `SEED_ADMIN_PASSWORD` | you (`sync: false`) | admin login password |

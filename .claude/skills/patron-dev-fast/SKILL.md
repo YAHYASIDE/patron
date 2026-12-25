@@ -82,7 +82,6 @@ export DATABASE_URL='postgresql://patron:patron@localhost:5432/patron_test?schem
 export REDIS_HOST=localhost REDIS_PORT=6379 NODE_ENV=test
 export ENCRYPTION_KEY=$(printf 'a%.0s' {1..64})              # 64 hex chars, like CI
 export JWT_ACCESS_SECRET=ci-access-secret-at-least-32-characters
-export JWT_REFRESH_SECRET=ci-refresh-secret-at-least-32-characters
 npx prisma migrate deploy
 npm run test:integration && npm run test:e2e
 ```

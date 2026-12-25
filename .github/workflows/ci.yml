@@ -133,7 +133,6 @@ jobs:
       REDIS_PORT: 6379
       ENCRYPTION_KEY: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       JWT_ACCESS_SECRET: ci-access-secret-at-least-32-characters
-      JWT_REFRESH_SECRET: ci-refresh-secret-at-least-32-characters
       NODE_ENV: test
     steps:
       - uses: actions/checkout@v4
@@ -223,7 +222,6 @@ jobs:
       REDIS_PORT: 6379
       ENCRYPTION_KEY: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       JWT_ACCESS_SECRET: ci-access-secret-at-least-32-characters
-      JWT_REFRESH_SECRET: ci-refresh-secret-at-least-32-characters
       # throwaway database: a test-only owner account
       SEED_ADMIN_PASSWORD: ci-checkout-owner-password
       OTEL_ENABLED: 'false'
