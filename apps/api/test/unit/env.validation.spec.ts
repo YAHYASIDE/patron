@@ -26,6 +26,8 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ ...valid(), ENCRYPTION_KEY_PREVIOUS: 'd'.repeat(64) })).not.toThrow();
     expect(() => validateEnv({ ...valid(), ENCRYPTION_KEY_PREVIOUS: `${'d'.repeat(64)},${'e'.repeat(64)}` })).not.toThrow();
     expect(() => validateEnv({ ...valid(), ENCRYPTION_KEY_PREVIOUS: 'short' })).toThrow(/ENCRYPTION_KEY_PREVIOUS/);
+    // فارغة = لا مفتاح قديم
+    expect(() => validateEnv({ ...valid(), ENCRYPTION_KEY_PREVIOUS: '' })).not.toThrow();
   });
 
   it('rejects an unknown NODE_ENV', () => {

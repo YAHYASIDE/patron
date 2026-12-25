@@ -19,7 +19,9 @@ class EnvVars {
   // 32 raw bytes as hex
   @IsString() @Length(64, 64) ENCRYPTION_KEY!: string;
   /** المفتاح (أو المفاتيح، بفواصل) السابق أثناء تدوير ENCRYPTION_KEY فقط. */
-  @IsOptional() @IsString() @Matches(/^[0-9a-fA-F]{64}(,[0-9a-fA-F]{64})*$/, { message: 'ENCRYPTION_KEY_PREVIOUS must be 64 hex characters (comma-separated for several)' })
+  // القيمة الفارغة تعني «لا مفتاح قديم»: لا يجوز أن تمنع التشغيل (ملف المثال، أو مسحها بعد التدوير)
+  @ValidateIf((o) => !!o.ENCRYPTION_KEY_PREVIOUS)
+  @IsString() @Matches(/^[0-9a-fA-F]{64}(,[0-9a-fA-F]{64})*$/, { message: 'ENCRYPTION_KEY_PREVIOUS must be 64 hex characters (comma-separated for several)' })
   ENCRYPTION_KEY_PREVIOUS?: string;
 
   @IsOptional() @IsString() @Length(3, 3) BASE_CURRENCY?: string;
