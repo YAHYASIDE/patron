@@ -58,6 +58,18 @@ describe('owner break-glass reset code', () => {
     expect(JSON.stringify(audit)).not.toContain('864201');
   });
 
+  it('records which code it issued (its id, never the code), so only that reset turns two-step off', async () => {
+    await issueOwnerResetCode(prisma, codes(), crypto);
+    expect(prisma.auditLog.create.mock.calls[0][0].data.after).toEqual({ channel: 'shell', tokenId: 't1' });
+  });
+
+  it('a code sent by email: the live token id is recorded too', async () => {
+    prisma.verificationToken.findFirst.mockImplementation(({ select }: { select?: { id?: boolean } }) =>
+      Promise.resolve(select?.id ? { id: 'live-1' } : null));
+    await issueOwnerResetCode(prisma, codes(undefined, new CaptureEmailSender()), crypto);
+    expect(prisma.auditLog.create.mock.calls[0][0].data.after).toEqual({ channel: 'sent', tokenId: 'live-1' });
+  });
+
   it('email on: sent the normal way, nothing secret comes back', async () => {
     const res = await issueOwnerResetCode(prisma, codes(undefined, new CaptureEmailSender()), crypto);
     expect(res).toEqual({ channel: 'sent', to: 'o***@shop.mr' });

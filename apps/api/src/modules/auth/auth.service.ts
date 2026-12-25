@@ -18,6 +18,7 @@ import { CodesService, Destination, emailNotConfigured, invalidCode } from './co
 import { LoginGuardService } from './login-guard.service';
 import { accountWhere, parseIdentifier } from './identifier';
 import { isOwnerActor, isStaffAccount, relayVisibleUserWhere, roleNamesOf } from './account-roles';
+import { clearedTwoFactor, consumeSecondFactor } from './two-factor.service';
 import {
   ChangePasswordDto,
   ForgotPasswordDto,
@@ -42,6 +43,8 @@ export type PhoneStartResult = ({ status: 'SIGNED_IN' } & TokenPair) | { status:
 const blocked = () => new ForbiddenException({ error: 'ACCOUNT_BLOCKED', message: 'This account has been blocked' });
 const inactive = () => new ForbiddenException({ error: 'ACCOUNT_INACTIVE', message: 'This account is inactive' });
 const phoneTaken = () => new BadRequestException({ error: 'PHONE_TAKEN', message: 'That number belongs to another account' });
+const totpRequired = () => new UnauthorizedException({ error: 'TOTP_REQUIRED', message: 'أدخل رمز التحقق من تطبيق المصادقة' });
+const totpInvalid = () => new UnauthorizedException({ error: 'TOTP_INVALID', message: 'رمز التحقق غير صحيح' });
 
 @Injectable()
 export class AuthService {
@@ -138,6 +141,19 @@ export class AuthService {
       throw inactive();
     }
 
+    // التحقق بخطوتين: بعد صحة كلمة المرور وقبل تسجيل النجاح. طلب بلا رمز لا يُعدّ فشلًا
+    // (هو الخطوة الأولى من الدخول)، أما الرمز الخاطئ أو المستعمل فيُعدّ كفشل كلمة المرور.
+    // حساب «مفعّل» بلا سر (مستعاد من نسخة احتياطية لا تحمل السر) لا يُطلب منه رمز.
+    let secondFactor: 'totp' | 'backup' | null = null;
+    if (user.twoFaEnabled && user.twoFaSecretEnc) {
+      if (!dto.totp) throw totpRequired();
+      secondFactor = await consumeSecondFactor(this.prisma, this.crypto, user, dto.totp);
+      if (!secondFactor) {
+        await this.guard.recordFailure(id.to, meta.ip, 'totp_invalid');
+        throw totpInvalid();
+      }
+    }
+
     await this.guard.recordSuccess(id.to, meta.ip);
 
     // Transparently upgrade a legacy bcrypt hash to Argon2id now that we hold
@@ -151,6 +167,8 @@ export class AuthService {
       data: { lastLoginAt: new Date(), lastLoginIp: meta.ip, ...(rehashed && { passwordHash: rehashed }) },
     });
     await this.auditAuth(user.id, id.kind === 'phone' ? 'auth.login_phone_password' : 'auth.login', meta);
+    // رمز احتياطي استُهلك: أثر في السجل (دون الرمز) ليعرف صاحب الحساب أنه استُعمل
+    if (secondFactor === 'backup') await this.auditAuth(user.id, 'auth.2fa_backup_used', meta);
 
     return this.tokens.issue(user.id, user.email, this.session(meta));
   }
@@ -445,7 +463,7 @@ export class AuthService {
       select: {
         id: true, email: true, phone: true, fullName: true, avatarUrl: true,
         locale: true, defaultCurrency: true, emailVerifiedAt: true, phoneVerifiedAt: true,
-        twoFaEnabled: true, createdAt: true, country: true, city: true, passwordHash: true,
+        twoFaEnabled: true, twoFaBackupHashes: true, createdAt: true, country: true, city: true, passwordHash: true,
         wallets: { select: { currencyCode: true, balance: true } },
         roles: { select: { role: { select: { name: true } } } },
         _count: { select: { passkeys: true } },
@@ -453,8 +471,15 @@ export class AuthService {
     });
     if (!user) throw new NotFoundException('User not found');
 
-    const { roles, passwordHash, _count, ...rest } = user;
-    return { ...rest, hasPassword: !!passwordHash, passkeyCount: _count.passkeys, roles: roles.map((r) => r.role.name) };
+    const { roles, passwordHash, _count, twoFaBackupHashes, ...rest } = user;
+    return {
+      ...rest,
+      hasPassword: !!passwordHash,
+      passkeyCount: _count.passkeys,
+      // عدد الرموز الاحتياطية الباقية فقط، لا البصمات
+      twoFaBackupCodesLeft: user.twoFaEnabled ? (twoFaBackupHashes?.length ?? 0) : 0,
+      roles: roles.map((r) => r.role.name),
+    };
   }
 
   async changePassword(userId: string, dto: ChangePasswordDto) {
@@ -553,14 +578,16 @@ export class AuthService {
     const id = parseIdentifier(dto.identifier ?? dto.email);
     await this.guard.assertAllowed(id.to, meta.ip);
     const user = await this.prisma.user.findFirst({ where: accountWhere(id) });
+    let consumedTokenId: string;
     try {
       if (!user) throw invalidCode();
-      await this.codes.consume(user.id, VerificationPurpose.PASSWORD_RESET, dto.code, id);
+      ({ tokenId: consumedTokenId } = await this.codes.consume(user.id, VerificationPurpose.PASSWORD_RESET, dto.code, id));
     } catch (err) {
       await this.guard.recordFailure(id.to, meta.ip, 'invalid_reset_code');
       throw err;
     }
     await this.guard.recordSuccess(id.to, meta.ip);
+    const dropTwoFactor = user.twoFaEnabled && (await this.isBreakGlassReset(user.id, consumedTokenId));
 
     // أول إثبات لبريد لم يُثبت من قبل: من سجّل ببريد غيره ربما أضاف رقمه هو ووثّقه، فيبقى
     // له مدخل بالرمز. يُفصل ذلك الرقم (يعيد صاحب البريد إضافته وتوثيقه إن كان رقمه)
@@ -571,6 +598,7 @@ export class AuthService {
         passwordHash: await this.crypto.hashPassword(dto.newPassword),
         ...this.verifiedNow(user, id),
         ...(dropPhone && { phone: null, phoneVerifiedAt: null }),
+        ...(dropTwoFactor && clearedTwoFactor),
       },
     });
     await this.tokens.revokeAllForUser(user.id);
@@ -578,8 +606,31 @@ export class AuthService {
     await this.prisma.passkey.deleteMany({ where: { userId: user.id } });
     await this.auditAuth(user.id, 'auth.password_reset', meta);
     if (dropPhone) await this.auditAuth(user.id, 'auth.unproven_phone_removed', meta);
+    if (dropTwoFactor) await this.auditAuth(user.id, 'auth.2fa_disabled_break_glass', meta);
 
     return { message: 'Password reset — please sign in' };
+  }
+
+  /**
+   * مخرج الطوارئ للمالك (src/bootstrap/owner-reset.ts): المالك الذي فقد هاتفه لا ينفعه رمز
+   * إعادة التعيين وحده إن كان التحقق بخطوتين مفعّلًا. القرار: إعادة التعيين الناجحة تعطّل
+   * التحقق بخطوتين فقط إن كان الرمز المستهلك نفسه هو الرمز الذي أصدره مخرج الطوارئ لحساب
+   * super_admin. الإصدار يلزمه دخول طرفية الخادم (ثقة كاملة أصلًا: قاعدة البيانات في يد من
+   * يملكها)، فلا يفتح هذا بابًا جديدًا. الرابط هو معرّف الرمز في سجل التدقيق
+   * `auth.owner_break_glass` (يكتبه الخادم وحده)، فلا رمز إعادة تعيين عادي (نسيت كلمة المرور
+   * أو الاستعادة بمساعدة الدعم) يعطّل التحقق بخطوتين لأي حساب.
+   */
+  private async isBreakGlassReset(userId: string, tokenId: string) {
+    const owner = await this.prisma.user.findFirst({
+      where: { id: userId, roles: { some: { role: { name: 'super_admin' } } } },
+      select: { id: true },
+    });
+    if (!owner) return false;
+    const issued = await this.prisma.auditLog.findFirst({
+      where: { action: 'auth.owner_break_glass', entityType: 'User', entityId: userId, after: { path: ['tokenId'], equals: tokenId } },
+      select: { id: true },
+    });
+    return !!issued;
   }
 
   private verifiedNow(user: Pick<User, 'emailVerifiedAt' | 'phoneVerifiedAt'>, id: Destination) {

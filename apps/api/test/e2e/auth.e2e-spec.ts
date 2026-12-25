@@ -5,6 +5,7 @@ import request from 'supertest';
 import { AppModule } from '../../src/app.module';
 import { PrismaService } from '../../src/common/prisma/prisma.service';
 import { CryptoService } from '../../src/common/crypto/crypto.service';
+import { base32Decode, totpCode, totpStep } from '../../src/modules/auth/totp';
 
 describe('Auth & permissions (e2e)', () => {
   let app: INestApplication;
@@ -314,6 +315,58 @@ describe('Auth & permissions (e2e)', () => {
     if (process.env.STOREFRONT_URL || process.env.WEBAUTHN_ORIGINS) expect(res.status).toBe(200);
     else expect(res.body.error).toBe('PASSKEYS_NOT_CONFIGURED');
     await http().post('/auth/passkeys/login/verify').send({ challengeId: 'nope', response: {} }).expect(400);
+  });
+
+  it('two-step for a staff account: setup, enable, then sign-in asks for the code and takes it once', async () => {
+    const stamp = Date.now();
+    const role = await prisma.role.create({ data: { name: `e2e-2fa-${stamp}` } });
+    const staffEmail = `twofa-${stamp}@test.local`;
+    await prisma.user.create({
+      data: { email: staffEmail, fullName: 'Staff 2FA', passwordHash: await app.get(CryptoService).hashPassword(password), roles: { create: { roleId: role.id } } },
+    });
+    const auth = `Bearer ${(await http().post('/auth/login').send({ email: staffEmail, password }).expect(200)).body.accessToken}`;
+
+    const setup = await http().post('/auth/2fa/setup').set('authorization', auth).expect(200);
+    expect(setup.body.otpauthUrl).toBe(`otpauth://totp/Patron:${encodeURIComponent(staffEmail)}?secret=${setup.body.secret}&issuer=Patron`);
+    const secret = base32Decode(setup.body.secret);
+    const step = totpStep();
+
+    const wrong = String((Number(totpCode(secret, step)) + 500_000) % 1_000_000).padStart(6, '0');
+    const refused = await http().post('/auth/2fa/enable').set('authorization', auth).send({ code: wrong }).expect(400);
+    expect(refused.body.error).toBe('TOTP_INVALID');
+    const enabled = await http().post('/auth/2fa/enable').set('authorization', auth).send({ code: totpCode(secret, step) }).expect(200);
+    expect(enabled.body.backupCodes).toHaveLength(8);
+    await http().post('/auth/2fa/setup').set('authorization', auth).expect(400);
+
+    const me = await http().get('/auth/me').set('authorization', auth).expect(200);
+    expect(me.body).toMatchObject({ twoFaEnabled: true, twoFaBackupCodesLeft: 8 });
+    expect(JSON.stringify(me.body)).not.toContain('twoFaSecretEnc');
+
+    const noCode = await http().post('/auth/login').send({ email: staffEmail, password }).expect(401);
+    expect(noCode.body.error).toBe('TOTP_REQUIRED');
+    // رمز التفعيل نفسه استُعمل: لا يُقبل للدخول
+    const reused = await http().post('/auth/login').send({ email: staffEmail, password, totp: totpCode(secret, step) }).expect(401);
+    expect(reused.body.error).toBe('TOTP_INVALID');
+    // الخطوة التالية ضمن النافذة (±1): رمز جديد صحيح
+    await http().post('/auth/login').send({ email: staffEmail, password, totp: totpCode(secret, step + 1) }).expect(200);
+
+    // رمز احتياطي يُقبل مرة واحدة
+    const [backup] = enabled.body.backupCodes as string[];
+    await http().post('/auth/login').send({ email: staffEmail, password, totp: backup }).expect(200);
+    const again = await http().post('/auth/login').send({ email: staffEmail, password, totp: backup }).expect(401);
+    expect(again.body.error).toBe('TOTP_INVALID');
+
+    // إلغاء التحقق بخطوتين لموظف فقد هاتفه: المالك وحده
+    const target = await prisma.user.findUniqueOrThrow({ where: { email: staffEmail } });
+    await http().post(`/admin/users/${target.id}/2fa/reset`).set('authorization', auth).expect(403);
+    const ownerRole = await prisma.role.upsert({ where: { name: 'super_admin' }, update: {}, create: { name: 'super_admin', isSystem: true } });
+    const ownerEmail = `twofa-owner-${stamp}@test.local`;
+    await prisma.user.create({
+      data: { email: ownerEmail, fullName: 'Owner', passwordHash: await app.get(CryptoService).hashPassword(password), roles: { create: { roleId: ownerRole.id } } },
+    });
+    const owner = (await http().post('/auth/login').send({ email: ownerEmail, password }).expect(200)).body.accessToken;
+    await http().post(`/admin/users/${target.id}/2fa/reset`).set('authorization', `Bearer ${owner}`).expect(200);
+    await http().post('/auth/login').send({ email: staffEmail, password }).expect(200);
   });
 
   it('never returns a password hash', async () => {
