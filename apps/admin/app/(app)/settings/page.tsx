@@ -14,6 +14,7 @@ import WholesaleSettingsCard from '@/components/WholesaleSettingsCard';
 import TwoFactorCard from '@/components/TwoFactorCard';
 import PasskeysCard from '@/components/PasskeysCard';
 import StaffSecurityCard from '@/components/StaffSecurityCard';
+import EncryptionKeyCard from '@/components/EncryptionKeyCard';
 
 type Me = {
   id: string;
@@ -82,6 +83,8 @@ export default function SettingsPage() {
       <PasskeysCard />
 
       <StaffSecurityCard />
+
+      <EncryptionKeyCard />
     </div>
   );
 }
