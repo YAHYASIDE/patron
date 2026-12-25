@@ -40,7 +40,6 @@ cp .env.example .env
 
 openssl rand -hex 32   # → ENCRYPTION_KEY
 openssl rand -hex 32   # → JWT_ACCESS_SECRET
-openssl rand -hex 32   # → JWT_REFRESH_SECRET
 
 npx prisma migrate dev && npx prisma generate && npm run db:seed
 
