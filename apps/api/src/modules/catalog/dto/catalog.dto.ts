@@ -136,6 +136,8 @@ export class QueryCatalogDto extends PaginationDto {
   @IsOptional() @IsString() @Matches(/^[a-z0-9-]{1,80}$/) brand?: string;
   /** منطقة التفعيل (metadata.area.code): GLOBAL، EU، ROW، أو رمز دولة مثل AU. */
   @IsOptional() @IsString() @Matches(/^[A-Z0-9-]{2,30}$/) area?: string;
+  /** رابط لعبة (slug): منتجات لعبة واحدة، لتظهر صفحتها قبل وصول الكتالوج كله. */
+  @IsOptional() @IsString() @Matches(/^[a-z0-9-]{1,80}$/) game?: string;
   @IsOptional() @IsUUID() gameId?: string;
   @IsOptional() @IsEnum(ProductType) type?: ProductType;
   @IsOptional() @Type(() => Boolean) @IsBoolean() isActive?: boolean;
@@ -186,7 +188,7 @@ export class PublicProductsQueryDto extends QueryCatalogDto {
 export const STORE_VIEW_PARAMS = ['view', 'currency', 'excludeCategory', 'page', 'limit'] as const;
 export const STORE_VIEW_IGNORED = ['order'] as const;
 export const STORE_VIEW_REJECTED = [
-  'after', 'match', 'search', 'categoryId', 'category', 'brand', 'area', 'gameId', 'type', 'isActive', 'isFeatured',
+  'after', 'match', 'search', 'categoryId', 'category', 'brand', 'area', 'gameId', 'game', 'type', 'isActive', 'isFeatured',
 ] as const;
 
 /** شروط عرض المتجر بعد التطبيع: ما يدخل مفتاح التخزين وحده. */

@@ -215,6 +215,11 @@ describe('ProductsService', () => {
       expect(prisma.product.findMany.mock.calls[1][0].where).toMatchObject({ NOT: { category: { slug: { in: ['pc-keys', 'intl-cards'] } } } });
     });
 
+    it('one game by its slug, so its page shows before the whole catalogue arrives', async () => {
+      await service.findAllPublic(query({ game: 'pubg-mobile' }));
+      expect(prisma.product.findMany.mock.calls[0][0].where).toMatchObject({ game: { slug: 'pubg-mobile' } });
+    });
+
     it('the cards of one brand (every value and country of Adidas), cheapest first', async () => {
       await service.findAllPublic(query({ category: 'intl-cards', brand: 'adidas' }));
       const args = prisma.product.findMany.mock.calls[0][0];

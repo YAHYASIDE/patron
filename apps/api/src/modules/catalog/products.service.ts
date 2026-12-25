@@ -127,7 +127,7 @@ type PublicRow<P> = Omit<P, 'costPrice' | 'selfDelivery' | 'lowStockAlert' | key
 
 /** شروط القائمة العامة التي يقرؤها publicWhere. */
 type PublicFilter = Partial<
-  Pick<QueryCatalogDto, 'categoryId' | 'category' | 'excludeCategory' | 'gameId' | 'type' | 'isFeatured' | 'brand' | 'area' | 'search'>
+  Pick<QueryCatalogDto, 'categoryId' | 'category' | 'excludeCategory' | 'gameId' | 'type' | 'isFeatured' | 'brand' | 'area' | 'game' | 'search'>
 > & { match?: 'prefix' };
 
 /** شرط ظهور قائمة المتجر العامة، مشترك بين العرض الكامل وعرض المتجر. */
@@ -139,6 +139,7 @@ function publicWhere(query: PublicFilter, trial: boolean): Prisma.ProductWhereIn
     ...(query.category && { category: { slug: query.category } }),
     ...(query.excludeCategory && { NOT: { category: { slug: { in: query.excludeCategory.split(',') } } } }),
     ...(query.gameId && { gameId: query.gameId }),
+    ...(query.game && { game: { slug: query.game } }),
     ...(query.type && { type: query.type }),
     ...(query.isFeatured !== undefined && { isFeatured: query.isFeatured }),
   };
