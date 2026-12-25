@@ -7,6 +7,7 @@ import { BASE } from '@/lib/api';
 import { cardArtwork, gameArtwork } from '@/lib/brand-artwork';
 import { catalogSource, coverFor, localArtwork, type ArtItem } from '@/lib/catalog-art';
 import { useLang } from '@/lib/i18n';
+import { cardImage } from '@/lib/image-url';
 
 type Props = ArtItem & {
   src?: string | null;
@@ -1088,7 +1089,7 @@ export default function CatalogArt({ title, subtitle, kind, brandKey, src, class
         // eslint-disable-next-line @next/next/no-img-element
         <img
           key={source}
-          src={source.startsWith('/uploads/') ? BASE + source : source}
+          src={source.startsWith('/uploads/') ? BASE + source : cardImage(source)}
           alt=""
           loading="lazy"
           decoding="async"

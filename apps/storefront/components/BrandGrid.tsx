@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef, useState } from 'react';
 import { smartCatalogQuery, searchText, searchRank } from '@/lib/discovery';
 
 import type { Brand } from '@/lib/brands';
@@ -78,12 +79,30 @@ export function SectionTabs({
   );
 }
 
+/** دفعة البطاقات المرسومة: القائمة الكاملة (مئات العلامات) كانت تُرسم مرة واحدة فتجمّد الهاتف ثانية. */
+const STEP = 48;
+
 export default function BrandGrid({ brands, loading }: { brands: Brand[]; loading?: boolean }) {
+  const [count, setCount] = useState(STEP);
+  const more = useRef<HTMLDivElement>(null);
+  // قائمة جديدة (قسم أو بحث أو ترتيب آخر): تبدأ من الدفعة الأولى
+  useEffect(() => setCount(STEP), [brands]);
+  // الدفعة التالية قبل أن يصل الزبون إلى آخر الشبكة بقليل
+  useEffect(() => {
+    const el = more.current;
+    if (!el || count >= brands.length) return;
+    const io = new IntersectionObserver((e) => e[0]?.isIntersecting && setCount((c) => c + STEP), { rootMargin: '800px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [count, brands.length]);
   return (
-    <div className="grid grid-cols-4 gap-x-2.5 gap-y-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8">
-      {loading
-        ? Array.from({ length: 12 }).map((_, i) => <BrandTileSkeleton key={i} />)
-        : brands.map((b) => <BrandTile key={b.key} brand={b} size="sm" />)}
-    </div>
+    <>
+      <div className="grid grid-cols-4 gap-x-2.5 gap-y-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8">
+        {loading
+          ? Array.from({ length: 12 }).map((_, i) => <BrandTileSkeleton key={i} />)
+          : brands.slice(0, count).map((b) => <BrandTile key={b.key} brand={b} size="sm" />)}
+      </div>
+      {!loading && count < brands.length && <div ref={more} aria-hidden className="h-px" />}
+    </>
   );
 }

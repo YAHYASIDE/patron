@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { preload } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { useCurrency } from '@/lib/currency';
 import { groupBrands, useCatalog } from '@/lib/brands';
@@ -98,6 +99,8 @@ export default function HomePage() {
     ['/keys', label('مفاتيح الألعاب', 'Clés de jeux', 'Game keys'), 5],
   ] as const;
   const t = useT();
+  // صورة الواجهة أكبر ما يُرسم في الهاتف، وكانت تُكتشف متأخرة من ملف التنسيق: تُطلب مع الصفحة
+  preload('/images/patron-hero.webp', { as: 'image', fetchPriority: 'high' });
   const currency = useCurrency();
   const { products, error, loading, reload } = useCatalog(currency);
   const brands = useMemo(() => (products ? groupBrands(products) : []), [products]);

@@ -110,15 +110,18 @@ export default function Banners({ brands = [] }: { brands?: Brand[] }) {
     return () => clearInterval(timer);
   }, [loaded, list.length, at, paused, go]);
 
-  if (!loaded) return <section className="mx-auto max-w-page px-3 pt-3" aria-hidden><div className="h-[156px] rounded-2xl bg-[rgb(var(--surface-2))] motion-safe:animate-pulse sm:h-[196px]" /></section>;
+  // يبقى الحجز حتى يُعرف ما سيُعرض (عروض المالك أو عروض الكتالوج بعد وصوله)، فلا تنزاح الصفحة مرتين
+  if (!loaded || (!manual.length && !brands.length)) return <section className="mx-auto max-w-page px-3 pt-3" aria-hidden><div className="h-[156px] rounded-2xl bg-[rgb(var(--surface-2))] motion-safe:animate-pulse sm:h-[196px]" /><div className="h-10" /></section>;
   if (!list.length) return null;
   return (
     <section className="mx-auto max-w-page px-3 pt-3" aria-label={t('العروض')}>
       <div ref={track} onPointerDown={() => { touching.current = true; }} onPointerUp={() => { touching.current = false; }} onPointerCancel={() => { touching.current = false; }} onPointerLeave={() => { touching.current = false; }} onScroll={(e) => { const el = e.currentTarget; setAt(Math.min(list.length - 1, Math.round(Math.abs(el.scrollLeft) / (el.clientWidth + 12)))); }} className="flex snap-x snap-mandatory gap-3 overflow-x-auto rounded-2xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {list.map((b) => <div key={b.id} className="w-full flex-none snap-start"><Card b={b} onEnd={drop} /></div>)}
       </div>
+      {/* صف النقاط يحجز مكانه حتى مع عرض واحد: ارتفاع ثابت للقسم */}
+      {list.length <= 1 && <div aria-hidden className="h-10" />}
       {list.length > 1 && (
-        <div className="flex flex-wrap items-center justify-center gap-1">
+        <div className="flex min-h-10 flex-wrap items-center justify-center gap-1">
           {list.map((b, i) => <button key={b.id} type="button" onClick={() => go(i)} aria-label={(lang === 'ar' ? 'عرض ' : lang === 'fr' ? 'Diapositive ' : 'Slide ') + (i + 1)} aria-current={i === Math.min(at, list.length - 1) ? 'true' : undefined} className="grid h-10 min-w-10 place-items-center rounded-lg focus-visible:outline-teal"><span aria-hidden className={'h-1.5 rounded-full ' + (i === Math.min(at, list.length - 1) ? 'w-6 bg-teal' : 'w-2 bg-[rgb(var(--line))]')} /></button>)}
           <button type="button" onClick={() => setPaused((p) => !p)} aria-pressed={paused} className="min-h-10 rounded-lg px-3 text-xs font-bold text-muted focus-visible:outline-teal">{paused ? (lang === 'ar' ? 'تشغيل' : lang === 'fr' ? 'Reprendre' : 'Play') : (lang === 'ar' ? 'إيقاف' : lang === 'fr' ? 'Pause' : 'Pause')}</button>
         </div>

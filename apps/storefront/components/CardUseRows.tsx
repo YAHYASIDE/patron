@@ -15,6 +15,9 @@ import { ChevronIcon } from './icons';
  */
 
 /** عرض البطاقة في الصف على الهاتف والشاشات المتوسطة (جزء من التالية يبقى ظاهرًا). */
+/** بطاقات الصف قبل «عرض الكل»: كانت الصفوف ترسم كل العلامات (نحو عشرة آلاف عنصر في الصفحة). */
+const ROW_MAX = 16;
+
 const ITEM = 'w-[38%] flex-none snap-start min-[480px]:w-[27%] sm:w-[21%] md:w-[17%] lg:w-auto';
 
 export default function CardUseRows({
@@ -46,11 +49,18 @@ export default function CardUseRows({
           <div
             className={`no-scrollbar -mx-4 mt-2 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 lg:mx-0 lg:grid lg:gap-x-3 lg:gap-y-5 lg:overflow-visible lg:px-0 ${wideCols}`}
           >
-            {list.map((b) => (
+            {list.slice(0, ROW_MAX).map((b) => (
               <div key={b.key} className={ITEM}>
                 <BrandCard b={b} section={section} use={use} />
               </div>
             ))}
+            {list.length > ROW_MAX && (
+              <div className={ITEM}>
+                <Link href={cardsHref(use.id)} className="grid aspect-[4/3] place-items-center rounded-xl border border-dashed border-teal/40 bg-teal/5 p-2 text-center text-sm font-bold text-teal hover:bg-teal/10">
+                  <span>{t('عرض الكل')} <span className="tnum">({list.length})</span></span>
+                </Link>
+              </div>
+            )}
           </div>
         </section>
       ))}
