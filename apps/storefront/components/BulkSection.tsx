@@ -53,7 +53,7 @@ function flagOf(code: string): string {
 const FACE = /(\d+(?:[.,]\d+)?)\s*([A-Z]{3})\b/;
 
 /**
- * فئة واحدة لكل قيمة في المنطقة الواحدة: بطاقتا «10 EUR» من موردين مختلفين بسعرين كانتا تظهران معًا دون فرق
+ * فئة واحدة لكل قيمة في المنطقة الواحدة، مرتبة بالقيمة: بطاقتا «10 EUR» من موردين مختلفين بسعرين كانتا تظهران معًا دون فرق
  * يفهمه الزبون؛ تبقى الأرخص المتوفرة (القائمة مرتبة بالسعر من الخادم).
  */
 function cheapestPerFace(rows: Row[]): Row[] {
@@ -68,7 +68,20 @@ function cheapestPerFace(rows: Row[]): Row[] {
     if (key) seen.add(key);
     out.add(x);
   }
-  return rows.filter((x) => out.has(x));
+  // بالقيمة الاسمية لا بالسعر: 7 ثم 7.5 ثم 8 ثم 9 يورو (أسعار الموردين المختلفين قد تقدّم 9 على 8)
+  const faceOf = (x: Row) => {
+    const m = isBrand(x) ? null : (x.nameEn ?? '').match(FACE);
+    return m ? { value: Number(m[1].replace(',', '.')), currency: m[2] } : null;
+  };
+  const kept2 = rows.filter((x) => out.has(x));
+  const currencies = [...new Set(kept2.map((x) => faceOf(x)?.currency).filter(Boolean))];
+  return kept2
+    .map((x, i) => ({ x, i, f: faceOf(x) }))
+    .sort((a, b) => {
+      if (!a.f || !b.f) return a.f ? -1 : b.f ? 1 : a.i - b.i;
+      return currencies.indexOf(a.f.currency) - currencies.indexOf(b.f.currency) || a.f.value - b.f.value || a.i - b.i;
+    })
+    .map((r) => r.x);
 }
 
 /** اسم المنطقة بلغة الزبون: اسم الدولة من رمزها، وإلا الاسم المخزّن. */

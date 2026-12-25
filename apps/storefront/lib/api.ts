@@ -47,7 +47,7 @@ const FR_WORDS: [RegExp, string][] = [
   [/\bCoins\b/g, 'pièces'],
 ];
 
-function frenchName(name: string): string {
+export function frenchName(name: string): string {
   return FR_WORDS.reduce((s, [re, to]) => s.replace(re, to), name);
 }
 

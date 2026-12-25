@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import CatalogArt from './CatalogArt';
-import { catalog } from '@/lib/api';
+import { catalog, frenchName } from '@/lib/api';
 import { useCurrency } from '@/lib/currency';
 import { useLang, useT } from '@/lib/i18n';
 import { money } from '@/lib/format';
@@ -62,7 +62,7 @@ function feedTiles(rows: Product[], complete: Map<string, Brand[]>, known: Set<s
       if (!existing.image && p.imageUrl) existing.image = p.imageUrl;
       continue;
     }
-    const title = pack ? `${pack[1]} · ${pack[2]}` : grouped && (lang === 'ar' ? meta?.ar || meta?.en : meta?.en || meta?.ar);
+    const title = pack ? `${pack[1]} · ${pack[2]}` : grouped && (lang === 'ar' ? meta?.ar || meta?.en : lang === 'fr' ? frenchName(meta?.en || meta?.ar || '') : meta?.en || meta?.ar);
     const tile: Tile = { id, title: title || p.nameAr || p.nameEn, variants: [], products: [p],
       image: p.imageUrl ?? null, artKey: key || '',
       href: grouped ? section.path + '?brand=' + encodeURIComponent(key || '') : productTarget(p) };
