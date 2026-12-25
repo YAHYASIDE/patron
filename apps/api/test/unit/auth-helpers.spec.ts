@@ -49,6 +49,9 @@ describe('parseIdentifier', () => {
 describe('passkey and recovery controllers', () => {
   const req = { headers: { 'user-agent': 'ua' } } as any;
   const META = { ip: '9.9.9.9', userAgent: 'ua' };
+  // طلبات البصمة تحمل أصل الصفحة
+  const reqO = { headers: { 'user-agent': 'ua', origin: 'https://admin.example.com' } } as any;
+  const METAO = { ...META, origin: 'https://admin.example.com' };
 
   it('forward to the passkey service with the request metadata', async () => {
     const svc: any = {
@@ -57,16 +60,18 @@ describe('passkey and recovery controllers', () => {
     };
     const c = new PasskeysController(svc);
     const dto = { challengeId: 'c', response: {} };
-    await c.registrationOptions('u1');
-    await c.verifyRegistration('u1', dto, req, '9.9.9.9');
-    await c.authenticationOptions();
-    await c.verifyAuthentication({ ...dto, deviceInfo: 'Pixel' }, req, '9.9.9.9');
+    await c.registrationOptions('u1', reqO);
+    await c.verifyRegistration('u1', dto, reqO, '9.9.9.9');
+    await c.authenticationOptions(reqO);
+    await c.verifyAuthentication({ ...dto, deviceInfo: 'Pixel' }, reqO, '9.9.9.9');
     await c.list('u1');
-    await c.remove('u1', 'pk', req, '9.9.9.9');
-    expect(svc.registrationOptions).toHaveBeenCalledWith('u1');
-    expect(svc.verifyRegistration).toHaveBeenCalledWith('u1', dto, { ...META, deviceInfo: undefined });
-    expect(svc.verifyAuthentication).toHaveBeenCalledWith({ ...dto, deviceInfo: 'Pixel' }, { ...META, deviceInfo: 'Pixel' });
-    expect(svc.remove).toHaveBeenCalledWith('u1', 'pk', { ...META, deviceInfo: undefined });
+    await c.remove('u1', 'pk', reqO, '9.9.9.9');
+    // أصل الصفحة يصل إلى الخدمة: يحدد نطاق البصمة (المتجر أو لوحة التحكم)
+    expect(svc.registrationOptions).toHaveBeenCalledWith('u1', 'https://admin.example.com');
+    expect(svc.authenticationOptions).toHaveBeenCalledWith('https://admin.example.com');
+    expect(svc.verifyRegistration).toHaveBeenCalledWith('u1', dto, { ...METAO, deviceInfo: undefined });
+    expect(svc.verifyAuthentication).toHaveBeenCalledWith({ ...dto, deviceInfo: 'Pixel' }, { ...METAO, deviceInfo: 'Pixel' });
+    expect(svc.remove).toHaveBeenCalledWith('u1', 'pk', { ...METAO, deviceInfo: undefined });
   });
 
   it('forward to the recovery service; staff actions carry the actor', async () => {

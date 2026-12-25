@@ -15,7 +15,7 @@ export class PasskeysController {
   constructor(private passkeys: PasskeysService) {}
 
   private meta(req: Request, ip: string, deviceInfo?: string) {
-    return { ip, userAgent: req.headers['user-agent'], deviceInfo };
+    return { ip, userAgent: req.headers['user-agent'], deviceInfo, origin: req.headers.origin };
   }
 
   @ApiOperation({ summary: 'Options to add this phone\'s fingerprint/face to my account' })
@@ -24,8 +24,8 @@ export class PasskeysController {
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(200)
   @Post('register/options')
-  registrationOptions(@CurrentUser('id') userId: string) {
-    return this.passkeys.registrationOptions(userId);
+  registrationOptions(@CurrentUser('id') userId: string, @Req() req: Request) {
+    return this.passkeys.registrationOptions(userId, req.headers.origin);
   }
 
   @ApiOperation({ summary: 'Save the passkey the phone created' })
@@ -49,8 +49,8 @@ export class PasskeysController {
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(200)
   @Post('login/options')
-  authenticationOptions() {
-    return this.passkeys.authenticationOptions();
+  authenticationOptions(@Req() req: Request) {
+    return this.passkeys.authenticationOptions(req.headers.origin);
   }
 
   @ApiOperation({ summary: 'Sign in with the phone\'s fingerprint/face' })

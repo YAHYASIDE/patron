@@ -17,6 +17,7 @@ import {
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { TokenService } from './token.service';
 import { RequestMeta } from './auth.service';
+import { isStaffAccount, roleNamesOf } from './account-roles';
 import { describeDevice } from './device';
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
@@ -45,13 +46,28 @@ export class PasskeysService {
     private config: ConfigService,
   ) {}
 
-  /** RP settings, or null when the store's address is not configured. */
-  relyingParty(): { rpID: string; rpName: string; origins: string[] } | null {
-    const origins = (this.config.get<string>('auth.webauthn.origins') ?? '')
-      .split(',')
-      .map((o) => o.trim().replace(/\/+$/, ''))
-      .filter(Boolean);
+  /**
+   * RP settings, or null when the store's address is not configured.
+   * طلب من أصل موثوق آخر (لوحة التحكم، وهي في CORS_ORIGINS) يأخذ نطاقه هو: البصمة مربوطة
+   * بالنطاق الذي أُنشئت فيه، فبصمة لوحة التحكم تُسجَّل وتُطلب على نطاق لوحة التحكم.
+   * المتجر وكل طلب بلا أصل معروف يبقى على الإعداد المعتاد كما كان.
+   */
+  relyingParty(origin?: string): { rpID: string; rpName: string; origins: string[] } | null {
+    const list = (v?: string) => (v ?? '').split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean);
+    const origins = list(this.config.get<string>('auth.webauthn.origins'));
     let rpID = this.config.get<string>('auth.webauthn.rpId')?.trim();
+    const rpName = this.config.get<string>('auth.webauthn.rpName') ?? 'patron';
+    const asked = origin?.trim().replace(/\/+$/, '');
+    if (origins.length && asked && !origins.includes(asked) && list(this.config.get<string>('app.corsOrigins')).includes(asked)) {
+      try {
+        const host = new URL(asked).hostname;
+        // نطاق أب مضبوط (WEBAUTHN_RP_ID) يشمل النطاقات الفرعية؛ وإلا نطاق لوحة التحكم نفسه
+        const id = rpID && (host === rpID || host.endsWith(`.${rpID}`)) ? rpID : host;
+        return { rpID: id, rpName, origins: [asked] };
+      } catch {
+        // أصل غير صالح: يبقى الإعداد المعتاد
+      }
+    }
     if (!rpID && origins[0]) {
       try {
         rpID = new URL(origins[0]).hostname;
@@ -60,11 +76,11 @@ export class PasskeysService {
       }
     }
     if (!rpID || origins.length === 0) return null;
-    return { rpID, rpName: this.config.get<string>('auth.webauthn.rpName') ?? 'patron', origins };
+    return { rpID, rpName, origins };
   }
 
-  private rp() {
-    const rp = this.relyingParty();
+  private rp(origin?: string) {
+    const rp = this.relyingParty(origin);
     // 400, not 503: a missing setting is not an outage to page anyone about
     if (!rp) throw new BadRequestException({ error: 'PASSKEYS_NOT_CONFIGURED', message: 'Fingerprint/face sign-in is not available yet' });
     return rp;
@@ -79,13 +95,15 @@ export class PasskeysService {
   private async assertVerified(userId: string) {
     const user = await this.prisma.user.findFirstOrThrow({
       where: { id: userId, deletedAt: null },
-      select: { phoneVerifiedAt: true, emailVerifiedAt: true },
+      select: { phoneVerifiedAt: true, emailVerifiedAt: true, roles: { select: { role: { select: { name: true } } } } },
     });
+    // حساب الموظف ينشئه المالك ويدخل بكلمة مرور (وربما رمز تحقق): ملكيته ثابتة
+    if (isStaffAccount(roleNamesOf(user.roles))) return;
     if (!user.phoneVerifiedAt && !user.emailVerifiedAt) throw verifyFirst();
   }
 
-  async registrationOptions(userId: string) {
-    const rp = this.rp();
+  async registrationOptions(userId: string, origin?: string) {
+    const rp = this.rp(origin);
     await this.assertVerified(userId);
     const user = await this.prisma.user.findFirstOrThrow({
       where: { id: userId, deletedAt: null },
@@ -112,7 +130,7 @@ export class PasskeysService {
   }
 
   async verifyRegistration(userId: string, body: { challengeId: string; response: Record<string, unknown>; deviceName?: string }, meta: RequestMeta) {
-    const rp = this.rp();
+    const rp = this.rp(meta.origin);
     await this.assertVerified(userId);
     const expectedChallenge = await this.takeChallenge(body.challengeId, 'register', userId);
 
@@ -159,8 +177,8 @@ export class PasskeysService {
 
   // ─────────────── Login (public) ───────────────
 
-  async authenticationOptions() {
-    const rp = this.rp();
+  async authenticationOptions(origin?: string) {
+    const rp = this.rp(origin);
     // a cheap sweep keeps the table small: challenges live minutes
     await this.prisma.webAuthnChallenge.deleteMany({ where: { expiresAt: { lt: new Date() } } });
     const options = await generateAuthenticationOptions({ rpID: rp.rpID, userVerification: 'required', allowCredentials: [] });
@@ -171,7 +189,7 @@ export class PasskeysService {
   }
 
   async verifyAuthentication(body: { challengeId: string; response: Record<string, unknown> }, meta: RequestMeta) {
-    const rp = this.rp();
+    const rp = this.rp(meta.origin);
     const expectedChallenge = await this.takeChallenge(body.challengeId, 'login', null);
     const response = body.response as unknown as AuthenticationResponseJSON;
     if (typeof response?.id !== 'string') throw passkeyRejected();

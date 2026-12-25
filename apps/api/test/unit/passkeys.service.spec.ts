@@ -65,6 +65,29 @@ describe('PasskeysService', () => {
     expect(service.relyingParty()).toBeNull();
   });
 
+  it('gives a trusted second origin (the dashboard, in CORS_ORIGINS) its own domain; others stay on the store', () => {
+    settings['app.corsOrigins'] = 'https://store.example.com,https://admin.example.com';
+    expect(service.relyingParty('https://admin.example.com')).toEqual({
+      rpID: 'admin.example.com', rpName: 'patron', origins: ['https://admin.example.com'],
+    });
+    // أصل غير موثوق، أو المتجر نفسه، أو بلا أصل: الإعداد المعتاد
+    expect(service.relyingParty('https://evil.example.net')?.rpID).toBe('store.example.com');
+    expect(service.relyingParty('https://store.example.com')?.rpID).toBe('store.example.com');
+    expect(service.relyingParty()?.rpID).toBe('store.example.com');
+    // نطاق أب مضبوط يشمل لوحة التحكم الفرعية
+    settings['auth.webauthn.rpId'] = 'example.com';
+    expect(service.relyingParty('https://admin.example.com')?.rpID).toBe('example.com');
+  });
+
+  it('lets a staff account add a passkey without a verified number (the owner created it)', async () => {
+    prisma.user.findFirstOrThrow.mockResolvedValue({
+      id: 'u1', email: 'staff@x.io', fullName: 'S', phoneVerifiedAt: null, emailVerifiedAt: null, passkeys: [],
+      roles: [{ role: { name: 'admin' } }],
+    });
+    wa.generateRegistrationOptions.mockResolvedValue({ challenge: 'reg-chal' } as any);
+    await expect(service.registrationOptions('u1')).resolves.toHaveProperty('challengeId');
+  });
+
   it('answers PASSKEYS_NOT_CONFIGURED when the store address is missing', async () => {
     settings = {};
     await expect(service.authenticationOptions()).rejects.toMatchObject({ response: { error: 'PASSKEYS_NOT_CONFIGURED' } });

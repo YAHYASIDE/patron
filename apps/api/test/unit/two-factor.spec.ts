@@ -246,6 +246,24 @@ describe('TwoFactorService', () => {
     });
   });
 
+  describe("the owner's staff list", () => {
+    it('anyone but the owner: 403 OWNER_ONLY', async () => {
+      prisma.user.findMany = jest.fn();
+      await expect(errorOf(service.staffSecurity({ roles: ['admin'] }))).resolves.toBe('OWNER_ONLY');
+      expect(prisma.user.findMany).not.toHaveBeenCalled();
+    });
+
+    it('lists staff with role names, two-step state and passkey count, nothing secret', async () => {
+      prisma.user.findMany = jest.fn().mockResolvedValue([
+        { id: 's1', fullName: 'S', email: 's@x.io', phone: null, twoFaEnabled: true, lastLoginAt: null, isBlocked: false,
+          roles: [{ role: { name: 'admin' } }], _count: { passkeys: 2 } },
+      ]);
+      const [row] = await service.staffSecurity({ roles: ['super_admin'] });
+      expect(row).toEqual({ id: 's1', fullName: 'S', email: 's@x.io', phone: null, twoFaEnabled: true, lastLoginAt: null, isBlocked: false, roles: ['admin'], passkeyCount: 2 });
+      expect(JSON.stringify(prisma.user.findMany.mock.calls[0][0].select)).not.toMatch(/Secret|Hashes/);
+    });
+  });
+
   describe("the owner's reset", () => {
     it('anyone but the owner: 403 OWNER_ONLY, nothing changed', async () => {
       await expect(errorOf(service.adminReset('u1', { id: 'm1', roles: ['admin'] }, META))).resolves.toBe('OWNER_ONLY');
