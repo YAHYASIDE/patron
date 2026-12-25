@@ -26,8 +26,10 @@ async function bootstrap() {
   // في الإنتاج بلا CORS_ORIGINS لا يُسمح لأي موقع آخر؛ التطوير المحلي يبقى مفتوحًا
   const origins = config.get<string>('app.corsOrigins')?.split(',').map((o) => o.trim()).filter(Boolean);
   const isProd = process.env.NODE_ENV === 'production';
-  // Retry-After مكشوف للمتجر (أصل آخر): بعد 429 ينتظر المدة التي يطلبها الخادم بدل أن يعيد فورًا
-  app.enableCors({ origin: origins?.length ? origins : !isProd, credentials: true, exposedHeaders: ['Retry-After'] });
+  // Retry-After مكشوف للمتجر (أصل آخر): بعد 429 ينتظر المدة التي يطلبها الخادم بدل أن يعيد فورًا.
+  // بلا credentials: الدخول برمز في ترويسة Authorization لا بكوكيز، فلا يرسل المتصفح كوكيز
+  // عبر المواقع أصلًا ولا يبقى باب لهجمات CSRF.
+  app.enableCors({ origin: origins?.length ? origins : !isProd, exposedHeaders: ['Retry-After'] });
   app.setGlobalPrefix(config.get<string>('app.apiPrefix') ?? 'api/v1');
 
   app.useGlobalPipes(
