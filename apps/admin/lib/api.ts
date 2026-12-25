@@ -286,6 +286,24 @@ export async function login(email: string, password: string, totp?: string): Pro
   return t;
 }
 
+/** الدخول بالبصمة أو بصمة الوجه (البصمة مسجّلة على نطاق لوحة التحكم). */
+export async function loginWithPasskey(): Promise<Tokens> {
+  const { getPasskey } = await import('./passkey');
+  const { challengeId, options } = await raw<{ challengeId: string; options: Record<string, unknown> }>(
+    '/auth/passkeys/login/options',
+    { method: 'POST', auth: false, retry: false },
+  );
+  const response = await getPasskey(options);
+  const t = await raw<Tokens>('/auth/passkeys/login/verify', {
+    method: 'POST',
+    body: { challengeId, response },
+    auth: false,
+    retry: false,
+  });
+  storeTokens(t);
+  return t;
+}
+
 export function logout() {
   clearTokens();
 }
