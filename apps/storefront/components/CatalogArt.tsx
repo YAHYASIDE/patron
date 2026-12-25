@@ -6,6 +6,7 @@ import shopScenes from './patron-shopping.webp';
 import { BASE } from '@/lib/api';
 import { cardArtwork, gameArtwork } from '@/lib/brand-artwork';
 import { catalogSource, coverFor, localArtwork, type ArtItem } from '@/lib/catalog-art';
+import { useLang } from '@/lib/i18n';
 
 type Props = ArtItem & {
   src?: string | null;
@@ -1003,6 +1004,7 @@ function studioTile(key: string, game: boolean) {
 function StoreIllustration({ title, label, game, icon }: { icon?: string; title: string; label: string; game: boolean }) {
   const { tile, hue } = studioTile(label, game);
   const [hidden, setHidden] = useState<string>();
+  const lang = useLang();
   const sheet = game ? gameScenes : shopScenes;
   return (
     <span data-art="patron" className="absolute inset-0 block overflow-hidden">
@@ -1013,7 +1015,7 @@ function StoreIllustration({ title, label, game, icon }: { icon?: string; title:
           filter: 'hue-rotate(' + hue + 'deg)' }} />
       <span className="absolute inset-0" style={{ background: 'linear-gradient(180deg,#0002,transparent 35%,#02091933 49%,#02091aef 100%)' }} />
       <span dir="ltr" className="absolute start-[5%] top-[5%] rounded bg-black/60 px-1.5 py-0.5 font-bold tracking-wide text-white"
-        style={{ fontSize: 'clamp(7px,5.3cqw,12px)' }}>PATRON · تصميم المتجر</span>
+        style={{ fontSize: 'clamp(7px,5.3cqw,12px)' }}>PATRON · {lang === 'fr' ? 'visuel de la boutique' : lang === 'en' ? 'store artwork' : 'تصميم المتجر'}</span>
       {icon && hidden !== icon && (
         // eslint-disable-next-line @next/next/no-img-element
         <img alt="" referrerPolicy="no-referrer" loading="lazy" decoding="async"

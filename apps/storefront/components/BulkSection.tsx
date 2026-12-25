@@ -49,9 +49,45 @@ function flagOf(code: string): string {
   return '🗺️';
 }
 
+/** «10 EUR» من اسم البطاقة: القيمة والعملة. */
+const FACE = /(\d+(?:[.,]\d+)?)\s*([A-Z]{3})\b/;
+
+/**
+ * فئة واحدة لكل قيمة في المنطقة الواحدة: بطاقتا «10 EUR» من موردين مختلفين بسعرين كانتا تظهران معًا دون فرق
+ * يفهمه الزبون؛ تبقى الأرخص المتوفرة (القائمة مرتبة بالسعر من الخادم).
+ */
+function cheapestPerFace(rows: Row[]): Row[] {
+  const seen = new Set<string>();
+  const kept = rows.filter((x) => isBrand(x) || x.inStock !== false);
+  const order = [...kept, ...rows.filter((x) => !kept.includes(x))];
+  const out = new Set<Row>();
+  for (const x of order) {
+    const face = isBrand(x) ? null : (x.nameEn ?? '').match(FACE);
+    const key = face ? `${face[1].replace(',', '.')} ${face[2]}` : null;
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.add(x);
+  }
+  return rows.filter((x) => out.has(x));
+}
+
+/** اسم المنطقة بلغة الزبون: اسم الدولة من رمزها، وإلا الاسم المخزّن. */
+function areaName(a: Area, lang: string): string {
+  if (lang !== 'ar' && /^[A-Z]{2}$/.test(a.code)) {
+    try {
+      const name = new Intl.DisplayNames([lang], { type: 'region' }).of(a.code);
+      if (name && name !== a.code) return name;
+    } catch {
+      // متصفح قديم بلا Intl.DisplayNames: الاسم المخزّن
+    }
+  }
+  return (lang === 'ar' ? a.nameAr : a.nameEn) || a.nameAr || a.code;
+}
+
 /** بطاقة منطقة: العلم والاسم وعدد ما فيها؛ تفتح ما يتوفر للعلامة في هذه المنطقة. */
 function AreaCard({ a, href, section }: { a: Area; href: string; section: BulkSection }) {
   const t = useT();
+  const lang = useLang();
   return (
     <Link
       href={href}
@@ -62,7 +98,7 @@ function AreaCard({ a, href, section }: { a: Area; href: string; section: BulkSe
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-bold">
-          <bdi>{a.nameAr}</bdi>
+          <bdi>{areaName(a, lang)}</bdi>
         </span>
         <span className="block text-xs text-muted">{t(countText(section, a.count), { n: a.count })}</span>
       </span>
@@ -259,8 +295,13 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
 
   // القسم المختار يصفّي العلامات المحمَّلة كلها في المتصفح
   const items = useMemo(
-    () => (ranked && use ? list.items.filter((x) => isBrand(x) && inCardUse(use, x.key)) : list.items),
-    [ranked, use, list.items],
+    () =>
+      ranked && use
+        ? list.items.filter((x) => isBrand(x) && inCardUse(use, x.key))
+        : area
+          ? cheapestPerFace(list.items)
+          : list.items,
+    [ranked, use, list.items, area],
   );
   const total = ranked && use ? items.length : list.total;
   // بلا قسم ولا بحث: كل العلامات في صفوف بأقسامها (مثل الواجهة)؛ قسم أو بحث: شبكة واحدة
@@ -301,7 +342,7 @@ function BulkInner({ section, brand, area }: { section: BulkSection; brand: stri
               <span aria-hidden className="text-lg leading-none">
                 {flagOf(chosen.code)}
               </span>
-              <bdi>{chosen.nameAr}</bdi>
+              <bdi>{areaName(chosen, lang)}</bdi>
             </p>
           )}
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">

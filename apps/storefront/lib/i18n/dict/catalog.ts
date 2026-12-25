@@ -7,6 +7,9 @@ const dict: Dict = {
     'اختر…': 'Choisir…',
     // brand tiles and grid
     'غير متوفّر': 'Indisponible',
+    'بطاقة رقمية': 'Carte numérique',
+    'مفتاح تفعيل': 'Clé d’activation',
+    'الخيارات': 'Options',
     'غير متوفّر حاليًا': 'Indisponible pour le moment',
     'من': 'dès',
     'الكل': 'Tout',
@@ -176,6 +179,9 @@ const dict: Dict = {
     'اختر…': 'Choose…',
     // brand tiles and grid
     'غير متوفّر': 'Unavailable',
+    'بطاقة رقمية': 'Digital card',
+    'مفتاح تفعيل': 'Activation key',
+    'الخيارات': 'Options',
     'غير متوفّر حاليًا': 'Currently unavailable',
     'من': 'from',
     'الكل': 'All',

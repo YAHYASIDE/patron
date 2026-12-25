@@ -21,8 +21,21 @@ export default function WhatsAppFab() {
   const pathname = usePathname();
   const { me } = useMe();
   const [number, setNumber] = useState<string | null>(null);
+  // يختفي أثناء النزول في الصفحة (كان يغطي سعرًا أو زرًا تحته)، ويعود عند الصعود أو التوقف قرب الأعلى
+  const [tucked, setTucked] = useState(false);
   useEffect(() => {
     supportNumber().then(setNumber);
+  }, []);
+  useEffect(() => {
+    let last = window.scrollY;
+    const onScroll = () => {
+      const y = window.scrollY;
+      if (Math.abs(y - last) < 8) return;
+      setTucked(y > last && y > 120);
+      last = y;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
   }, []);
   if (!number || HIDDEN.includes(pathname)) return null;
 
@@ -41,11 +54,11 @@ export default function WhatsAppFab() {
       target="_blank"
       rel="noopener noreferrer"
       aria-label={t('راسلنا على واتساب')}
-      className={`fixed end-4 z-40 grid h-14 w-14 place-items-center rounded-full bg-[#1FA855] text-white shadow-float transition hover:scale-105 lg:bottom-6 ${
-        HAS_BUY_BAR.test(pathname) ? 'bottom-28' : 'bottom-5'
-      }`}
+      className={`fixed end-3 z-40 grid h-12 w-12 place-items-center rounded-full bg-[#1FA855] text-white shadow-float transition duration-200 hover:scale-105 motion-reduce:transition-none lg:bottom-6 lg:h-14 lg:w-14 ${
+        HAS_BUY_BAR.test(pathname) ? 'bottom-28' : 'bottom-4'
+      } ${tucked ? 'pointer-events-none translate-y-24 opacity-0 lg:pointer-events-auto lg:translate-y-0 lg:opacity-100' : ''}`}
     >
-      <WhatsAppMark size={28} />
+      <WhatsAppMark size={26} />
     </a>
   );
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { brandKey, type Brand } from '@/lib/brands';
+import { brandKey, findBrand, type Brand } from '@/lib/brands';
 import { store } from '@/lib/api';
 import type { Product } from '@/lib/types';
 import BrandTile from './BrandTile';
@@ -49,8 +49,7 @@ export default function BrandRow({
 
 /** Brands for the given keys, in that order, skipping ones no longer sold. */
 export function brandsByKeys(brands: Brand[], keys: string[]): Brand[] {
-  const byKey = new Map(brands.map((b) => [b.key, b]));
-  return keys.map((k) => byKey.get(k)).filter((b): b is Brand => !!b);
+  return [...new Set(keys.map((k) => findBrand(brands, k)).filter((b): b is Brand => !!b))];
 }
 
 /**

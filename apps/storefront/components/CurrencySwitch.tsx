@@ -50,6 +50,7 @@ export default function CurrencySwitch() {
   useServedMarkets();
   // الدول المفعّلة من لوحة الإدارة، في أعلى القائمة دائمًا
   const MAIN = activeRegions().map((r) => r.id).filter((id) => id !== OTHER_REGION);
+  const otherServed = regionOf(OTHER_REGION) === OTHER_REGION;
   const country = useCountry(me);
   const region = regionOf(country);
   const allowed = currenciesFor(region);
@@ -104,7 +105,12 @@ export default function CurrencySwitch() {
   const q = query.trim();
   const choices: string[] = q
     ? searchCountries(q).map((c) => c.iso)
-    : [...MAIN, ...(country && country !== OTHER_REGION && !MAIN.includes(country) ? [country] : []), OTHER_REGION];
+    : [
+        ...MAIN,
+        ...(country && country !== OTHER_REGION && !MAIN.includes(country) ? [country] : []),
+        // «دولة أخرى» فقط إن كان لها وسائل وعملة خاصة؛ وإلا فهي تُعامل كدولة المتجر وكانت تظهر باسمها مكررة
+        ...(otherServed ? [OTHER_REGION] : []),
+      ];
 
   useEffect(() => {
     if (!open) return;

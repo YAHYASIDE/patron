@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ApiError, catalog } from '@/lib/api';
-import { groupBrands, useCatalog, type Brand } from '@/lib/brands';
+import { findBrand, groupBrands, useCatalog, type Brand } from '@/lib/brands';
+import { familyId } from '@/lib/families';
 import { bulkOf } from '@/lib/bulk';
 import { useCurrency } from '@/lib/currency';
 import { tNow, useT } from '@/lib/i18n';
@@ -91,7 +92,7 @@ export default function BrandPage({ brandKey, productRef }: { brandKey?: string;
   const brands: Brand[] = useMemo(() => (products ? groupBrands(products) : []), [products]);
   useEffect(() => noteCatalog(brands), [brands]);
   const product = productRef ? products?.find((p) => p.id === productRef || p.sku === productRef) : undefined;
-  const catalogBrand = brands.find((b) => (product ? b.products.includes(product) : b.key === brandKey));
+  const catalogBrand = product ? brands.find((b) => b.products.includes(product)) : findBrand(brands, brandKey);
 
   // يُطلب مع الكتالوج: منتجات الأقسام الكبيرة ليست فيه أصلًا، فلا داعي لانتظاره
   const { single, retry } = useSingleProduct(productRef, currency, !!productRef);
@@ -158,7 +159,10 @@ export default function BrandPage({ brandKey, productRef }: { brandKey?: string;
   }
 
   const section = sectionOf(brand).id;
-  const related = brands.filter((b) => sectionOf(b).id === section && b.key !== brand.key).slice(0, 8);
+  // نسخ اللعبة نفسها (Auto، Reserve، المناطق) أولًا، فهي لا تظهر في نتائج البحث إلا عبر لعبتها الأساسية
+  const family = familyId(brand);
+  const siblings = brands.filter((b) => b.key !== brand.key && familyId(b) === family);
+  const related = [...siblings, ...brands.filter((b) => sectionOf(b).id === section && b.key !== brand.key && !siblings.includes(b))].slice(0, Math.max(8, siblings.length));
   return (
     <>
       <MarketNotice brandKey={brand.key} />
