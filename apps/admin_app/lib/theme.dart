@@ -38,7 +38,8 @@ ThemeData buildTheme(Brightness brightness) {
         side: BorderSide(color: scheme.outlineVariant),
       ),
     ),
-    inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder()),
+    // رسالة الخطأ لا تُقص مع الخط الكبير
+    inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder(), errorMaxLines: 3),
   );
 }
 

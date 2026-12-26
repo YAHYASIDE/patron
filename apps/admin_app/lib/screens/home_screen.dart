@@ -330,7 +330,12 @@ class _Group extends StatelessWidget {
     return ListTile(
       dense: true,
       onTap: () => onTap(item),
-      title: Text(item.orderNumber ?? '—', textDirection: TextDirection.ltr, textAlign: TextAlign.start),
+      // رقم الطلب في سطر واحد: يصغر على الهاتف الضيق بدل أن ينكسر
+      title: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Text(item.orderNumber ?? '—', textDirection: TextDirection.ltr),
+      ),
       subtitle: large
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,

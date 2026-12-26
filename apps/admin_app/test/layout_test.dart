@@ -91,6 +91,26 @@ void main() {
     });
   }
 
+  testWidgets('long labels are not broken on a 320 px phone at text x2', (tester) async {
+    _phone(tester, const Size(320, 640), 2.0);
+    final services = await _services();
+    await tester.pumpWidget(PatronAdminApp(services: services));
+    await services.session.init();
+    await tester.pumpAndSettle();
+    final number = find.text('PTN-20261226-000123').first;
+    await tester.scrollUntilVisible(number, 200, scrollable: find.byType(Scrollable).first);
+    // سطر واحد: ارتفاع النص لا يتجاوز سطرًا بالخط المكبّر
+    expect(tester.getSize(number).height, lessThan(48));
+
+    await tester.tap(find.text('الإعدادات').last);
+    await tester.pumpAndSettle();
+    final title = find.text('نغمة «عاجل»');
+    await tester.scrollUntilVisible(title, 200, scrollable: find.byType(Scrollable).last);
+    final button = find.text('جرّب الصوت').first;
+    expect(tester.getTopLeft(button).dy, greaterThan(tester.getBottomLeft(title).dy - 1));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('lock screen fits a landscape phone at large text', (tester) async {
     _phone(tester, const Size(740, 360), 2.0);
     final services = await _services(locked: true);

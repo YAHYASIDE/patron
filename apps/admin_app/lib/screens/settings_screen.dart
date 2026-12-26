@@ -91,6 +91,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (ok == true) await s.session.logout();
   }
 
+  /// مع الخط الكبير ينزل الزر تحت الاسم حتى لا تنكسر الكلمة.
+  Widget _toneTile(Icon icon, String title, AlertLevel level) {
+    final large = MediaQuery.textScalerOf(context).scale(10) > 11.5;
+    final button = OutlinedButton.icon(
+      onPressed: () => _tryTone(level),
+      icon: const Icon(Icons.play_arrow),
+      label: const Text('جرّب الصوت'),
+    );
+    return ListTile(
+      leading: icon,
+      title: Text(title),
+      subtitle: large ? Align(alignment: AlignmentDirectional.centerStart, child: button) : null,
+      trailing: large ? null : button,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = Services.of(context);
@@ -168,24 +184,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ? TextButton(onPressed: s.alerts.unmute, child: const Text('إلغاء الكتم'))
                   : TextButton(onPressed: s.alerts.muteForAnHour, child: const Text('اكتم')),
             ),
-            ListTile(
-              leading: const Icon(Icons.priority_high, color: Colors.red),
-              title: const Text('نغمة «عاجل»'),
-              trailing: OutlinedButton.icon(
-                onPressed: () => _tryTone(AlertLevel.urgent),
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('جرّب الصوت'),
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.notifications_none),
-              title: const Text('نغمة «عادي»'),
-              trailing: OutlinedButton.icon(
-                onPressed: () => _tryTone(AlertLevel.normal),
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('جرّب الصوت'),
-              ),
-            ),
+            _toneTile(const Icon(Icons.priority_high, color: Colors.red), 'نغمة «عاجل»', AlertLevel.urgent),
+            _toneTile(const Icon(Icons.notifications_none), 'نغمة «عادي»', AlertLevel.normal),
             if (s.alerts.platform.supported)
               ListTile(
                 leading: const Icon(Icons.tune),
