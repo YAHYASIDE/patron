@@ -202,6 +202,8 @@ def walk():
                 sh("input keyevent KEYCODE_BACK")
                 time.sleep(2)
         for _ in range(5):
+            swipe(up=False)
+        for _ in range(5):
             if find("تسجيل الخروج", 1):
                 break
             swipe()
