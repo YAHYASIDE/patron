@@ -176,6 +176,8 @@ jobs:
             echo 'END_ACCOUNT'
           } >> "$GITHUB_ENV"
       - name: Emulator + tester
+        # محاكٍ معلّق لا يحبس المهمة 90 دقيقة
+        timeout-minutes: ${{ needs.plan.outputs.mode == 'agent' && 75 || 30 }}
         uses: reactivecircus/android-emulator-runner@v2
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ needs.plan.outputs.mode == 'agent' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
