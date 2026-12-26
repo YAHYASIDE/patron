@@ -1,6 +1,7 @@
 # مختبرون آليون لتطبيق الإدارة (apps/admin_app) على محاكيات أندرويد.
 # الأداة: pierridotite/mobile-agent-testers (MIT) بإيداع مثبّت. الخادم تجريبي ببيانات وهمية داخل
 # المشغّل نفسه، ومواقع الإنتاج محجوبة عن المحاكي. للتشغيل: ادفع تعديلًا على tools/agent-testers/run.json.
+# وضعان في run.json: "walk" جولة آلية بلا Claude ولا رمز، و"agent" مختبرون يقودهم Claude.
 # الإزالة: tools/agent-testers/README.md
 name: Agent testers · admin app
 
@@ -27,12 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       android: ${{ steps.m.outputs.android }}
+      mode: ${{ steps.m.outputs.mode }}
     steps:
-      - name: Check the Claude token secret
-        env:
-          HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
-        run: |
-          [ "$HAS_TOKEN" = true ] || { echo "::error::السر CLAUDE_CODE_OAUTH_TOKEN غير موجود: Settings ← Secrets and variables ← Actions"; exit 1; }
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/checkout@v4
@@ -43,9 +40,14 @@ jobs:
           persist-credentials: false
       - id: m
         working-directory: tools/agent-testers
+        env:
+          HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
         run: |
           PERSONAS=$(jq -r '.personas // "all"' run.json 2>/dev/null || echo all)
           PERSONAS="$PERSONAS" PLATFORM=android python3 ../../.testers/scripts/matrix.py >> "$GITHUB_OUTPUT"
+          MODE=$(jq -r '.mode // "walk"' run.json 2>/dev/null || echo walk)
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          [ "$MODE" != agent ] || [ "$HAS_TOKEN" = true ] || { echo "::error::السر CLAUDE_CODE_OAUTH_TOKEN غير موجود"; exit 1; }
 
   build:
     needs: plan
@@ -63,14 +65,17 @@ jobs:
         with: { channel: stable, cache: true }
       - run: flutter pub get
       # 10.0.2.2 هو عنوان المشغّل كما يراه المحاكي: التطبيق لا يعرف خادم الإنتاج
-      - run: >
-          flutter build apk --release
+      - env:
+          KIND: ${{ needs.plan.outputs.mode == 'agent' && 'release' || 'debug' }}
+        run: >
+          flutter build apk --$KIND
           --dart-define=PATRON_API_URL=http://10.0.2.2:3000/api/v1
-          --dart-define=PATRON_DASHBOARD_URL=http://10.0.2.2:3999
+          --dart-define=PATRON_DASHBOARD_URL=http://10.0.2.2:3999 &&
+          cp build/app/outputs/flutter-apk/app-$KIND.apk "$RUNNER_TEMP/app.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: agent-testers-apk
-          path: apps/admin_app/build/app/outputs/flutter-apk/app-release.apk
+          path: ${{ runner.temp }}/app.apk
           retention-days: 1
 
   android:
@@ -79,7 +84,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: ${{ needs.plan.outputs.mode == 'agent' && 3 || 6 }}
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.android) }}
     services:
@@ -141,8 +146,11 @@ jobs:
           mkdir -p "$WORK"
           cp -r .testers/scripts "$WORK/"
           cp tools/agent-testers/personas.json tools/agent-testers/AGENT_BRIEF.md "$WORK/"
-          cp "$RUNNER_TEMP/apk/app-release.apk" "$WORK/app.apk"
-      - run: pip install -q pillow && npm install -g --silent @anthropic-ai/claude-code
+          cp "$RUNNER_TEMP/apk/app.apk" "$WORK/app.apk"
+          cp tools/agent-testers/walk.py "$WORK/"
+      - run: pip install -q pillow
+      - if: needs.plan.outputs.mode == 'agent'
+        run: npm install -g --silent @anthropic-ai/claude-code
       - name: Block production hosts for the emulator
         run: |
           sudo apt-get install -y -qq dnsmasq dnsutils >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq dnsmasq dnsutils >/dev/null; }
@@ -170,7 +178,7 @@ jobs:
       - name: Emulator + tester
         uses: reactivecircus/android-emulator-runner@v2
         env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ needs.plan.outputs.mode == 'agent' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           PERSONA: ${{ matrix.persona }}
           DEVICE: ${{ matrix.device }}
           FONT_SCALE: ${{ matrix.font_scale }}
@@ -191,7 +199,7 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -dns-server 127.0.0.1
-          script: bash scripts/android/run_agent.sh
+          script: ${{ needs.plan.outputs.mode == 'agent' && 'bash scripts/android/run_agent.sh' || 'python3 walk.py' }}
       # السجلّ علني: التقرير يُطبع مشفّرًا بالمفتاح العام المحفوظ في المستودع
       - name: Encrypted report
         if: always()
