@@ -1,0 +1,208 @@
+# مختبرون آليون لتطبيق الإدارة (apps/admin_app) على محاكيات أندرويد.
+# الأداة: pierridotite/mobile-agent-testers (MIT) بإيداع مثبّت. الخادم تجريبي ببيانات وهمية داخل
+# المشغّل نفسه، ومواقع الإنتاج محجوبة عن المحاكي. للتشغيل: ادفع تعديلًا على tools/agent-testers/run.json.
+# وضعان في run.json: "walk" جولة آلية بلا Claude ولا رمز، و"agent" مختبرون يقودهم Claude.
+# الإزالة: tools/agent-testers/README.md
+name: Agent testers · admin app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/patron-monorepo-setup-1o2gl7]
+    paths: ['tools/agent-testers/run.json']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-testers
+  cancel-in-progress: false
+
+env:
+  TEMPLATE_REF: 5d7ccc9c387569c8abca1cdcbdb1f2a7eb950a17
+  APP_ID: com.patron.patron_admin
+  BLOCK_HOSTS: p01--patron-api--z68dcsf5my2d.code.run p01--patron-admin--z68dcsf5my2d.code.run p01--patron-store--z68dcsf5my2d.code.run
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.m.outputs.android }}
+      mode: ${{ steps.m.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: pierridotite/mobile-agent-testers
+          ref: ${{ env.TEMPLATE_REF }}
+          path: .testers
+          persist-credentials: false
+      - id: m
+        working-directory: tools/agent-testers
+        env:
+          HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: |
+          PERSONAS=$(jq -r '.personas // "all"' run.json 2>/dev/null || echo all)
+          PERSONAS="$PERSONAS" PLATFORM=android python3 ../../.testers/scripts/matrix.py >> "$GITHUB_OUTPUT"
+          MODE=$(jq -r '.mode // "walk"' run.json 2>/dev/null || echo walk)
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          [ "$MODE" != agent ] || [ "$HAS_TOKEN" = true ] || { echo "::error::السر CLAUDE_CODE_OAUTH_TOKEN غير موجود"; exit 1; }
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: apps/admin_app
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17', cache: gradle }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - run: flutter pub get
+      # 10.0.2.2 هو عنوان المشغّل كما يراه المحاكي: التطبيق لا يعرف خادم الإنتاج
+      - env:
+          KIND: ${{ needs.plan.outputs.mode == 'agent' && 'release' || 'debug' }}
+        run: >
+          flutter build apk --$KIND
+          --dart-define=PATRON_API_URL=http://10.0.2.2:3000/api/v1
+          --dart-define=PATRON_DASHBOARD_URL=http://10.0.2.2:3999 &&
+          cp build/app/outputs/flutter-apk/app-$KIND.apk "$RUNNER_TEMP/app.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-testers-apk
+          path: ${{ runner.temp }}/app.apk
+          retention-days: 1
+
+  android:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ needs.plan.outputs.mode == 'agent' && 3 || 10 }}
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.android) }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: patron, POSTGRES_PASSWORD: patron, POSTGRES_DB: patron_testers }
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+        ports: ['5432:5432']
+      redis:
+        image: redis:7-alpine
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+        ports: ['6379:6379']
+    env:
+      DATABASE_URL: postgresql://patron:patron@localhost:5432/patron_testers?schema=public
+      REDIS_HOST: localhost
+      REDIS_PORT: 6379
+      # قيم اختبار لا تساوي شيئًا خارج هذا المشغّل
+      ENCRYPTION_KEY: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      JWT_ACCESS_SECRET: ci-access-secret-at-least-32-characters
+      OTEL_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: pierridotite/mobile-agent-testers
+          ref: ${{ env.TEMPLATE_REF }}
+          path: .testers
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: npm, cache-dependency-path: package-lock.json }
+      - run: npm ci
+      - name: Test server with fake data
+        working-directory: apps/api
+        env:
+          NODE_ENV: development
+          PORT: '3000'
+        run: |
+          export SEED_ADMIN_PASSWORD="t-$(openssl rand -hex 8)"
+          echo "::add-mask::$SEED_ADMIN_PASSWORD"
+          echo "SEED_ADMIN_PASSWORD=$SEED_ADMIN_PASSWORD" >> "$GITHUB_ENV"
+          npx prisma generate
+          npx prisma migrate deploy
+          npm run build
+          node dist/seed-runner.js
+          node dist/catalog-pack-runner.js
+          node ../../tools/agent-testers/fake-data.js
+          nohup node dist/main.js > "$RUNNER_TEMP/api.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://localhost:3000/api/v1/health/ready && break; sleep 2; done
+          curl -sf -o /dev/null http://localhost:3000/api/v1/health/ready || { tail -50 "$RUNNER_TEMP/api.log"; exit 1; }
+          node ../../tools/agent-testers/fake-data.js notices
+      - uses: actions/download-artifact@v4
+        with: { name: agent-testers-apk, path: '${{ runner.temp }}/apk' }
+      # مجلد عمل المختبِر خارج المستودع: لا يرى الكود ولا ملفات git
+      - name: Tester workspace
+        run: |
+          WORK="$RUNNER_TEMP/testers"
+          mkdir -p "$WORK"
+          cp -r .testers/scripts "$WORK/"
+          cp tools/agent-testers/personas.json tools/agent-testers/AGENT_BRIEF.md "$WORK/"
+          cp "$RUNNER_TEMP/apk/app.apk" "$WORK/app.apk"
+          cp tools/agent-testers/walk.py "$WORK/"
+      - run: pip install -q pillow
+      - if: needs.plan.outputs.mode == 'agent'
+        run: npm install -g --silent @anthropic-ai/claude-code
+      - name: Block production hosts for the emulator
+        run: |
+          sudo apt-get install -y -qq dnsmasq dnsutils >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq dnsmasq dnsutils >/dev/null; }
+          { printf 'listen-address=127.0.0.1\nbind-interfaces\nno-resolv\nserver=8.8.8.8\nserver=1.1.1.1\n'
+            for h in $BLOCK_HOSTS; do printf 'address=/%s/0.0.0.0\naddress=/%s/::\n' "$h" "$h"; done; } | sudo tee /etc/dnsmasq.d/block.conf >/dev/null
+          sudo systemctl restart dnsmasq
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Device profile (fallback to pixel_6)
+        id: profile
+        env: { WANTED: "${{ matrix.profile }}" }
+        run: |
+          if "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" list device -c 2>/dev/null | grep -qx "$WANTED"; then echo "profile=$WANTED" >> "$GITHUB_OUTPUT"
+          else echo "profile=pixel_6" >> "$GITHUB_OUTPUT"; echo "Profile $WANTED missing, pixel_6 used" >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Test account for the tester
+        run: |
+          {
+            echo 'TEST_ACCOUNT<<END_ACCOUNT'
+            echo "البريد: admin@patron.io"
+            echo "كلمة المرور: $SEED_ADMIN_PASSWORD"
+            echo 'END_ACCOUNT'
+          } >> "$GITHUB_ENV"
+      - name: Emulator + tester
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ needs.plan.outputs.mode == 'agent' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          PERSONA: ${{ matrix.persona }}
+          DEVICE: ${{ matrix.device }}
+          FONT_SCALE: ${{ matrix.font_scale }}
+          THEME: ${{ matrix.theme }}
+          INCREASE_CONTRAST: ${{ matrix.increase_contrast }}
+          COLOR_FILTER: ${{ matrix.color_filter }}
+          NETWORK: ${{ matrix.network }}
+          LOCALE: ${{ matrix.locale }}
+          GEO: ${{ matrix.geo }}
+          BRIEF: AGENT_BRIEF.md
+          MODEL: sonnet
+        with:
+          working-directory: ${{ runner.temp }}/testers
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: ${{ steps.profile.outputs.profile }}
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -dns-server 127.0.0.1
+          script: ${{ needs.plan.outputs.mode == 'agent' && 'bash scripts/android/run_agent.sh' || 'python3 walk.py' }}
+      # السجلّ علني: التقرير يُطبع مشفّرًا بالمفتاح العام المحفوظ في المستودع
+      - name: Encrypted report
+        if: always()
+        run: >
+          python3 tools/agent-testers/pack.py "$RUNNER_TEMP/testers/results" "${{ matrix.persona }}"
+          "$RUNNER_TEMP/api.log" tools/agent-testers/results_public.pub

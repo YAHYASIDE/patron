@@ -1,0 +1,151 @@
+شعارات تعريف المنتجات في PATRON — 144 شعارًا من حزمة Simple Icons 16.41.0
+https://www.npmjs.com/package/simple-icons/v/16.41.0
+ترخيص مجموعة البيانات CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+تظل حقوق العلامات والرسوم لأصحابها، ولا تعني مطابقة العلامة وجود شراكة أو اعتماد.
+https://github.com/simple-icons/simple-icons/blob/16.41.0/DISCLAIMER.md
+
+المصادر بحسب ترتيب لوحة patron-logos.webp من اليسار إلى اليمين
+1  Air Canada — https://www.aircanada.com
+2  Airtel — https://www.airtel.in/logo-tune
+3  Albert Heijn — https://www.ah.nl
+4  Alipay — https://global.alipay.com/docs/ac/website_hk/design — https://global.alipay.com/docs/ac/website_hk/design
+5  Allegro — https://allegro.pl
+6  App Store — https://developer.apple.com/app-store
+7  AppGallery — https://appgallery.huawei.com
+8  Apple Pay — https://developer.apple.com/apple-pay/marketing
+9  Apple TV — https://en.wikipedia.org/wiki/File:Apple_TV_(logo).svg
+10  ARAL — https://commons.wikimedia.org/wiki/File:Aral_Logo.svg
+11  Argos — https://www.argos.co.uk
+12  ASDA — https://www.asda.com
+13  AT&T — https://www.att.com
+14  Audible — https://commons.wikimedia.org/wiki/File:Audible_logo.svg
+15  Audiomack — https://styleguide.audiomack.com
+16  AutoZone — https://www.autozone.com
+17  Avast — https://press.avast.com/media-materials#logos-and-brand-guidelines — https://press.avast.com/media-materials#logos-and-brand-guidelines
+18  Bata — https://www.bata.com
+19  bigbasket — https://www.bigbasket.com
+20  Bilibili — https://www.bilibili.com
+21  BookMyShow — https://in.bookmyshow.com
+22  Boots — https://www.boots-uk.com
+23  Burger King — https://www.bk.com — https://www.bk.com/trademarks
+24  Carrefour — https://en.wikipedia.org/wiki/File:Carrefour_logo_no_tag.svg
+25  Cash App — https://cash.app/press
+26  Castorama — https://www.castorama.fr
+27  Coursera — https://about.coursera.org/press
+28  Cultura — https://www.cultura.com
+29  DAZN — https://media.dazn.com/en/assets/
+30  DeepL — https://www.deepl.com/press.html
+31  Deutsche Telekom — https://tmap.t-mobile.com/portals/pro74u7a/EXTBrandPortal — https://tmap.t-mobile.com/portals/pro74u7a/EXTBrandPortal
+32  DMM — https://dmm-corp.com/presskit — https://dmm-corp.com/presskit
+33  DoorDash — https://www.doordash.com/about/
+34  Dropbox — https://www.dropbox.com/branding
+35  Duolingo — https://design.duolingo.com — https://design.duolingo.com
+36  Etsy — https://www.etsy.com/uk/press
+37  Evernote — https://evernote.com/about-us — https://evernote.com/about-us
+38  Expedia — https://brandfolder.com/portals/brand-expedia — https://brandfolder.com/portals/brand-expedia
+39  ExpressVPN — https://www.expressvpn.com/press — https://www.expressvpn.com/press
+40  Fandango — https://www.fandango.com
+41  Fnac — https://www.fnac.com
+42  foodpanda — https://www.foodpanda.com
+43  G2A — https://www.g2a.co/documents/ — https://www.g2a.co/documents/
+44  Glovo — https://about.glovoapp.com/press
+45  GOG.com — https://www.cdprojekt.com/en/media/logotypes/
+46  Gojek — https://gojek.com — https://gojek.design
+47  Google Ads — https://ads.google.com/home/
+48  Google Gemini — https://gemini.google.com
+49  Google Pay — https://pay.google.com/intl/en_us/about/
+50  Grab — https://en.wikipedia.org/wiki/File:Grab_(application)_logo.svg
+51  Groupon — https://about.groupon.com/press/ — https://about.groupon.com/press/
+52  HBO Max — https://commons.wikimedia.org/wiki/File:Max_2025_logo.svg
+53  HelloFresh — https://www.hellofreshgroup.com/en/newsroom/press-material/brand
+54  Iberia — https://iberia.com
+55  iCloud — https://commons.wikimedia.org/wiki/File:ICloud_logo.svg
+56  iFood — https://ifood.com.br
+57  Instacart — https://www.instacart.com/press
+58  Instagram — https://about.meta.com/brand/resources/instagram — https://about.meta.com/brand/resources/instagram
+59  iTunes — https://commons.wikimedia.org/wiki/File:ITunes_logo.svg
+60  Jio — https://commons.wikimedia.org/wiki/File:Reliance_Jio_Logo.svg
+61  Just Eat — https://brand-box.marketing.just-eat.com — https://brand-box.marketing.just-eat.com
+62  KakaoTalk — https://commons.wikimedia.org/wiki/File:KakaoTalk_logo.svg
+63  Kaufland — https://www.kaufland.com
+64  KFC — https://global.kfc.com/asset-library/
+65  KuCoin — https://www.kucoin.com/news/en-kucoin-media-kit
+66  Leroy Merlin — https://www.leroymerlin.fr
+67  Lidl — https://www.lidl.de
+68  Lyft — https://www.lyft.com/press
+69  Macy's — https://www.macysinc.com/news-media/media-assets
+70  Malwarebytes — https://www.malwarebytes.com
+71  MasterCard — https://www.mastercard.com/brandcenter/us/en/download-artwork.html — https://www.mastercard.com/brandcenter/us/en/brand-requirements/mastercard.html
+72  McAfee — https://www.mcafee.com/enterprise/en-us/about/newsroom/product-images.html
+73  McDonald's — https://www.mcdonalds.com/gb/en-gb/newsroom.html
+74  MediaMarkt — https://www.mediamarkt.de
+75  Mercado Pago — https://www.mercadopago.com
+76  Monoprix — https://www.monoprix.fr
+77  Morrisons — https://groceries.morrisons.com
+78  Movistar — https://www.movistar.com.co — https://brandfactory.telefonica.com/document/4201#/movistar/mision-y-valores
+79  NBA — https://nba.com
+80  NEXON — https://brand.nexon.com/en/ci-brand-guidelines/primary-identity — https://brand.nexon.com
+81  nextbike — https://www.nextbike.net/en/press — https://www.nextbike.net/style-guide
+82  NHL — https://www.nhl.com
+83  NordVPN — https://nordvpn.com/press-area/ — https://nordvpn.com/press-area/
+84  Norton — https://us.norton.com
+85  Notion — https://www.notion.so
+86  NVIDIA — https://www.nvidia.com/en-us
+87  O2 — https://www.telefonica.de/presse/fotos/logos.html — https://www.telefonica.de/presse/fotos/logos.html
+88  Orange — https://brand.orange.com — https://system.design.orange.com/0c1af118d/p/494474-guidelines
+89  Otto — https://www.ottogroup.com/en/presse/material.php
+90  Payoneer — https://www.payoneer.com
+91  PayPal — https://www.paypal.com/us — https://newsroom.paypal-corp.com/media-resources
+92  Paysafe — https://brand.paysafe.com — https://brand.paysafe.com
+93  Paytm — https://paytm.com
+94  Penny — https://www.penny.de
+95  Perplexity — https://www.perplexity.ai
+96  PhonePe — https://www.phonepe.com/press/
+97  Proton Mail — https://proton.me/media/kit
+98  Puma — https://us.puma.com
+99  QIWI — https://qiwi.com
+100  QQ — https://en.wikipedia.org/wiki/File:Tencent_QQ.svg — https://qq.design/brand/BrandDesign/Logo
+101  Rakuten — https://global.rakuten.com/corp/news/media — https://global.rakuten.com/corp/news/media
+102  Reddit — https://www.redditinc.com/brand — https://www.redditinc.com/brand
+103  Reebok — https://www.reebok.com/us
+104  Revolut — https://developer.revolut.com/docs/resources/marketing-assets-guidelines/marketing-guidelines
+105  REWE — https://www.rewe.de
+106  Rockstar Games — https://www.rockstargames.com
+107  Rossmann — https://www.rossmann.de
+108  RTL — https://www.rtl.de
+109  Sam's Club — https://www.samsclub.com
+110  Samsung Pay — https://pay.samsung.com/developers/resource/brand — https://pay.samsung.com/developers/resource/brand
+111  Shell — https://en.wikipedia.org/wiki/File:Shell_logo.svg
+112  Shopee — https://shopee.com
+113  Signal — https://signal.org/brand — https://signal.org/brand
+114  Skillshare — https://www.skillshare.com
+115  SoundCloud — https://press.soundcloud.com
+116  Southwest Airlines — https://www.southwest.com
+117  StubHub — https://www.stubhub.com
+118  Supercell — https://brand.supercell.com/media — https://brand.supercell.com/media
+119  Surfshark — https://surfshark.com/press/assets
+120  Swiggy — https://www.swiggy.com
+121  Taco Bell — https://www.tacobell.com
+122  Telenor — https://www.telenor.no
+123  Tesco — https://www.tesco.com
+124  Ticketmaster — https://design.ticketmaster.com/brand/overview/
+125  TIDAL — https://tidal.com/press
+126  Uber Eats — https://assets.uber.com/d/k4nuxdZ8MC7E/logos/collection/150 — https://assets.uber.com/d/k4nuxdZ8MC7E/user-guide#/user-guide/terms-of-use
+127  Udemy — https://udemy.com — https://support.udemy.com/hc/en-us/articles/8926753692567-Trademark-Usage-Guidelines
+128  Under Armour — https://www.underarmour.com/en-us
+129  Uniqlo — https://www.uniqlo.com
+130  Venmo — https://venmo.com/about/brand — https://venmo.com/about/brand
+131  Verizon — https://www.verizondigitalmedia.com/about/logo-usage/
+132  Viber — https://www.viber.com/brand-center — https://www.viber.com/brand-center
+133  Vimeo — https://press.vimeo.com/brand-guidelines — https://press.vimeo.com/brand-guidelines
+134  Visa — https://merchantsignageeu.visa.com/product.asp?dptID=696
+135  Vodafone — https://web.vodafone.com.eg
+136  WebMoney — https://www.webmoney.ru/rus/developers/logos.shtml
+137  WeChat — https://wechat.design/tool/brand — https://wechat.design/brand/main-brand
+138  Western Union — https://www.westernunion.com
+139  WhatsApp — https://about.meta.com/brand/resources/whatsapp/whatsapp-brand — https://about.meta.com/brand/resources/whatsapp/whatsapp-brand
+140  Wise — https://wise.design/foundations/logo — https://wise.design/foundations/logo
+141  YouTube Music — https://partnermarketinghub.withgoogle.com/#/brands
+142  YouTube TV — https://partnermarketinghub.withgoogle.com/#/brands
+143  Zomato — https://www.zomato.com/business/apps
+144  Zoom — https://brand.zoom.us/media-library/ — https://brand.zoom.us/usage-legal/
