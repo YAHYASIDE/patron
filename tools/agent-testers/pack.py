@@ -28,7 +28,10 @@ with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
     from PIL import Image
 
     for path in [p for p in files if p.suffix == ".png"][:60]:
-        image = Image.open(path).convert("RGB")
+        try:
+            image = Image.open(path).convert("RGB")
+        except OSError:  # صورة تالفة لا تُضيّع التقرير كله
+            continue
         image.thumbnail((360, 900))
         out = io.BytesIO()
         image.save(out, "JPEG", quality=55)

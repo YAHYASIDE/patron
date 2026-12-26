@@ -77,7 +77,14 @@ def tap(text, wait=2.0, **kw):
 
 def shot(label):
     SHOT[0] += 1
-    (OUT / f"{SHOT[0]:02d}.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    for _ in range(3):  # المحاكي يعيد أحيانًا صورة ناقصة
+        png = adb("exec-out", "screencap", "-p")
+        if png.startswith(b"\x89PNG") and png.endswith(b"IEND\xaeB`\x82"):
+            (OUT / f"{SHOT[0]:02d}.png").write_bytes(png)
+            break
+        time.sleep(2)
+    else:
+        NOTES.append(f"تعذر التقاط الصورة {SHOT[0]:02d}")
     NOTES.append(f"- صورة {SHOT[0]:02d}: {label}")
 
 
@@ -111,6 +118,10 @@ def scroll_through(label, limit=8):
 def launch():
     sh(f"monkey -p {APP} -c android.intent.category.LAUNCHER 1")
     time.sleep(8)
+    for _ in range(3):  # نوافذ المحاكي نفسه («لا يستجيب») تغطي التطبيق
+        if find("responding", 1) is None:
+            break
+        tap("Wait", 5)
 
 
 def fields():
@@ -230,7 +241,7 @@ def walk():
 
 def problems(tag):
     log = adb("logcat", "-d", "-v", "brief", timeout=120).decode(errors="replace").splitlines()
-    wanted = re.compile(r"overflowed by|FATAL EXCEPTION|ANR in |Unhandled Exception|EXCEPTION CAUGHT|══╡|E/flutter|AndroidRuntime")
+    wanted = re.compile(r"overflowed by|FATAL EXCEPTION|ANR in |Unhandled Exception|EXCEPTION CAUGHT|══╡|E/flutter|E/AndroidRuntime")
     hits = []
     for i, line in enumerate(log):
         if wanted.search(line):
@@ -245,6 +256,8 @@ for host in os.environ.get("BLOCK_HOSTS", "").split():
     if ip and ip.group(1) != "0.0.0.0" and not ip.group(1).startswith("127."):
         raise SystemExit(f"{host} reachable from the emulator: aborting")
 adb("install", "-r", "-g", "app.apk", timeout=300)
+sh("settings put global hide_error_dialogs 1")  # الانهيارات تبقى في السجل
+time.sleep(20)  # يهدأ المحاكي بعد إقلاعه
 sh(f"settings put system font_scale {os.environ.get('FONT_SCALE') or '1.0'}")
 if os.environ.get("THEME") == "dark":
     sh("cmd uimode night yes")
