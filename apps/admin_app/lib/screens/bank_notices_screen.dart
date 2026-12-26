@@ -230,7 +230,9 @@ class _Meta extends StatelessWidget {
         children: [
           Icon(icon, size: 14, color: Brand.ink500),
           const SizedBox(width: 3),
-          Text(text, textDirection: TextDirection.ltr, style: Theme.of(context).textTheme.bodySmall),
+          Flexible(
+            child: Text(text, textDirection: TextDirection.ltr, style: Theme.of(context).textTheme.bodySmall),
+          ),
         ],
       );
 }

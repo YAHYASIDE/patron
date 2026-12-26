@@ -233,41 +233,43 @@ class _Counters extends StatelessWidget {
       ('تحويلات', summary.waitingTransfers.count, Brand.gold, Icons.receipt_long_outlined),
       ('مكرر', summary.duplicatePayments.count, Brand.bad, Icons.copy_all_outlined),
     ];
-    return GridView.count(
-      crossAxisCount: 2,
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      mainAxisSpacing: 8,
-      crossAxisSpacing: 8,
-      childAspectRatio: 2.2,
-      children: [
-        for (final (label, count, color, icon) in tiles)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  Icon(icon, color: count > 0 ? color : Brand.ink500),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text('$count',
-                            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  color: count > 0 ? color : null,
-                                )),
-                        Text(label, style: Theme.of(context).textTheme.bodySmall),
-                      ],
-                    ),
+    // ارتفاع البطاقة من محتواها: النسبة الثابتة كانت تقص النص على الهواتف الصغيرة
+    return LayoutBuilder(
+      builder: (context, box) => Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final (label, count, color, icon) in tiles)
+            SizedBox(
+              width: (box.maxWidth - 8) / 2,
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      Icon(icon, color: count > 0 ? color : Brand.ink500),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('$count',
+                                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                      color: count > 0 ? color : null,
+                                    )),
+                            Text(label, style: Theme.of(context).textTheme.bodySmall),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -296,25 +298,7 @@ class _Group extends StatelessWidget {
               child: Text('$title (${group.count})',
                   style: TextStyle(color: color, fontWeight: FontWeight.w800)),
             ),
-            for (final item in group.items.take(5))
-              ListTile(
-                dense: true,
-                onTap: () => onTap(item),
-                title: Text(item.orderNumber ?? '—', textDirection: TextDirection.ltr, textAlign: TextAlign.start),
-                subtitle: Text([
-                  if (item.customer != null) item.customer!,
-                  if (item.error != null) item.error!,
-                ].join(' · '), maxLines: 2, overflow: TextOverflow.ellipsis),
-                trailing: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(formatMoney(item.amount, item.currency), textDirection: TextDirection.ltr),
-                    if (item.minutes != null)
-                      Text(formatMinutes(item.minutes), style: Theme.of(context).textTheme.bodySmall),
-                  ],
-                ),
-              ),
+            for (final item in group.items.take(5)) _row(context, item),
             if (group.count > 5)
               Padding(
                 padding: const EdgeInsets.all(8),
@@ -324,6 +308,42 @@ class _Group extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _row(BuildContext context, AttentionItem item) {
+    final small = Theme.of(context).textTheme.bodySmall;
+    // مع الخط الكبير ينزل المبلغ تحت التفاصيل حتى لا يضيّق رقم الطلب
+    final large = MediaQuery.textScalerOf(context).scale(10) > 11.5;
+    final money = [
+      Text(formatMoney(item.amount, item.currency), textDirection: TextDirection.ltr),
+      if (item.minutes != null) Text(formatMinutes(item.minutes), style: small),
+    ];
+    final details = Text(
+      [
+        if (item.customer != null) item.customer!,
+        if (item.error != null) item.error!,
+      ].join(' · '),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+    );
+    return ListTile(
+      dense: true,
+      onTap: () => onTap(item),
+      title: Text(item.orderNumber ?? '—', textDirection: TextDirection.ltr, textAlign: TextAlign.start),
+      subtitle: large
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [details, Wrap(spacing: 8, children: money)],
+            )
+          : details,
+      trailing: large
+          ? null
+          : Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: money,
+            ),
     );
   }
 }
@@ -338,6 +358,9 @@ class StaffNoticeTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = priorityColor(notice.priority);
     final theme = Theme.of(context);
+    // مع الخط الكبير تنزل الأولوية تحت العنوان حتى لا ينكسر رقم الطلب
+    final large = MediaQuery.textScalerOf(context).scale(10) > 11.5;
+    final chip = StatusChip(label: priorityLabel(notice.priority), color: color);
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -365,9 +388,10 @@ class StaffNoticeTile extends StatelessWidget {
                                 style: theme.textTheme.titleSmall?.copyWith(
                                     fontWeight: notice.unread ? FontWeight.w800 : FontWeight.w600)),
                           ),
-                          StatusChip(label: priorityLabel(notice.priority), color: color),
+                          if (!large) chip,
                         ],
                       ),
+                      if (large) ...[const SizedBox(height: 4), chip],
                       if (notice.body.isNotEmpty) ...[
                         const SizedBox(height: 4),
                         Text(notice.body, maxLines: 3, overflow: TextOverflow.ellipsis),

@@ -129,32 +129,36 @@ class _ShellState extends State<Shell> {
       ),
       bottomNavigationBar: ListenableBuilder(
         listenable: alerts,
-        builder: (context, _) => NavigationBar(
-          selectedIndex: _index,
-          onDestinationSelected: (i) => setState(() => _index = i),
-          destinations: [
-            NavigationDestination(
-              icon: Badge.count(
-                count: alerts.unread,
-                isLabelVisible: alerts.unread > 0,
-                backgroundColor: Brand.bad,
-                child: const Icon(Icons.dashboard_outlined),
+        // عدّاد التنبيهات مع الخط الكبير كان يغطي الأيقونة
+        builder: (context, _) => MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.3,
+          child: NavigationBar(
+            selectedIndex: _index,
+            onDestinationSelected: (i) => setState(() => _index = i),
+            destinations: [
+              NavigationDestination(
+                icon: Badge.count(
+                  count: alerts.unread,
+                  isLabelVisible: alerts.unread > 0,
+                  backgroundColor: Brand.bad,
+                  child: const Icon(Icons.dashboard_outlined),
+                ),
+                selectedIcon: Badge.count(
+                  count: alerts.unread,
+                  isLabelVisible: alerts.unread > 0,
+                  backgroundColor: Brand.bad,
+                  child: const Icon(Icons.dashboard),
+                ),
+                label: 'الرئيسية',
               ),
-              selectedIcon: Badge.count(
-                count: alerts.unread,
-                isLabelVisible: alerts.unread > 0,
-                backgroundColor: Brand.bad,
-                child: const Icon(Icons.dashboard),
-              ),
-              label: 'الرئيسية',
-            ),
-            const NavigationDestination(
-                icon: Icon(Icons.account_balance_outlined),
-                selectedIcon: Icon(Icons.account_balance),
-                label: 'إشعارات البنك'),
-            const NavigationDestination(
-                icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'الإعدادات'),
-          ],
+              const NavigationDestination(
+                  icon: Icon(Icons.account_balance_outlined),
+                  selectedIcon: Icon(Icons.account_balance),
+                  label: 'إشعارات البنك'),
+              const NavigationDestination(
+                  icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'الإعدادات'),
+            ],
+          ),
         ),
       ),
     );

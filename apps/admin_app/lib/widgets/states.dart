@@ -6,7 +6,7 @@ import '../theme.dart';
 /// Arabic text for a failed screen load.
 String loadErrorText(Object e) {
   if (e is ApiException) {
-    if (e.isNetwork) return 'تعذر الوصول إلى الخادم. قد يكون في وضع السكون، أعد المحاولة بعد لحظات.';
+    if (e.isNetwork) return 'تعذر الوصول إلى الخادم. تحقق من اتصال الإنترنت ثم أعد المحاولة.';
     if (e.isForbidden) return 'هذا الحساب لا يملك صلاحية هذه الصفحة.';
     if (e.isUnauthorized) return 'انتهت الجلسة، سجل الدخول مجددا.';
     if (e.status == 404) return 'هذه الخدمة غير متاحة بعد على الخادم.';
