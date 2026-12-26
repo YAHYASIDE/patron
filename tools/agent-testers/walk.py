@@ -201,6 +201,9 @@ def walk():
                     shot("حفظ عنوان خادم خاطئ")
                 sh("input keyevent KEYCODE_BACK")
                 time.sleep(2)
+                if find("الإعدادات", 2) is None:  # الرجوع الأول أغلق لوحة المفاتيح فقط
+                    sh("input keyevent KEYCODE_BACK")
+                    time.sleep(2)
         for _ in range(5):
             swipe(up=False)
         for _ in range(5):
@@ -219,13 +222,13 @@ def walk():
     sh("settings put system user_rotation 0")
     time.sleep(3)
     # انقطاع الشبكة
-    sh("cmd connectivity airplane-mode enable")
+    sh("cmd connectivity airplane-mode enable; svc wifi disable; svc data disable")  # svc للإصدارات القديمة
     time.sleep(3)
     for tab in ("الرئيسية", "إشعارات البنك"):
         if tap(tab, 3):
             tap("تحديث", 8)
             shot(f"{tab} بلا شبكة")
-    sh("cmd connectivity airplane-mode disable")
+    sh("cmd connectivity airplane-mode disable; svc wifi enable; svc data enable")
     time.sleep(8)
     if tap("الرئيسية", 3):
         tap("تحديث", 6)

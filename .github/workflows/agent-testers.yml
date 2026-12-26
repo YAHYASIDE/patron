@@ -84,7 +84,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: ${{ needs.plan.outputs.mode == 'agent' && 3 || 6 }}
+      max-parallel: ${{ needs.plan.outputs.mode == 'agent' && 3 || 10 }}
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.android) }}
     services:
