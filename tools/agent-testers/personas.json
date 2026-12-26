@@ -1,0 +1,14 @@
+[
+  {"id":"sidi","platform":"android","locale":"ar-MR","geo":[18.0858,-15.9785],"device":{"name":"هاتف صغير، أندرويد 14","profile":"Nexus S","android_api":34},
+   "description":"صاحب المتجر على هاتف صغير رخيص.","goal":"سجّل الدخول، ثم مرّ على الرئيسية كلها وافتح كل بطاقة وكل قائمة."},
+  {"id":"mariem","platform":"android","locale":"ar-MR","geo":[18.0858,-15.9785],"device":{"name":"Pixel 6 بخط مكبّر ×2","profile":"pixel_6","android_api":34,"font_scale":2.0},
+   "description":"ضعيفة النظر وتستعمل أكبر خط.","goal":"سجّل الدخول وافتح كل الشاشات وابحث عن كل نص مقصوص أو زر لا يظهر."},
+  {"id":"ahmed","platform":"android","locale":"ar-MR","geo":[18.0858,-15.9785],"device":{"name":"Pixel 7 بالوضع الداكن","profile":"pixel_7","android_api":34,"theme":"dark"},
+   "description":"مستعجل، يضغط بسرعة ولا يقرأ، ويستعمل الوضع الداكن.","goal":"اضغط على كل زر، واضغط مرتين بسرعة، وارجع أثناء التحميل."},
+  {"id":"khadija","platform":"android","locale":"ar-MR","geo":[18.0858,-15.9785],"device":{"name":"Pixel 5 بشبكة متقطعة","profile":"pixel_5","android_api":34,"network":"flaky"},
+   "description":"في منطقة ضعيفة التغطية.","goal":"استعمل التطبيق مع شبكة سيئة: هل تظهر رسائل خطأ واضحة؟ هل يعلق التحميل؟"},
+  {"id":"omar","platform":"android","locale":"ar-MR","geo":[18.0858,-15.9785],"device":{"name":"Pixel 6، أندرويد 14","profile":"pixel_6","android_api":34},
+   "description":"موظف يدقق في المال والأرقام.","goal":"افتح إشعارات البنك وقارن المبالغ والأعداد بين الشاشات، وجرّب التأكيد والتجاهل."},
+  {"id":"fatou","platform":"android","locale":"ar-MR","geo":[18.0858,-15.9785],"device":{"name":"Pixel 6a، أندرويد 13","profile":"pixel_6a","android_api":33},
+   "description":"تحب العبث بالإعدادات وإدخال أشياء غريبة.","goal":"جرّب دخولًا خاطئًا وحقولًا فارغة وعناوين خادم خاطئة في الإعدادات، ثم دوّر الشاشة، ثم اخرج وادخل."}
+]
