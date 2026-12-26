@@ -2,7 +2,7 @@ import configuration from '../../src/config/configuration';
 
 const KEYS = [
   'NODE_ENV', 'PORT', 'API_PREFIX', 'CORS_ORIGINS', 'TRUST_PROXY_HOPS',
-  'JWT_ACCESS_SECRET', 'JWT_ACCESS_TTL', 'JWT_REFRESH_SECRET', 'JWT_REFRESH_TTL',
+  'JWT_ACCESS_SECRET', 'JWT_ACCESS_TTL', 'JWT_REFRESH_SECRET', 'JWT_REFRESH_TTL', 'ENCRYPTION_KEY_PREVIOUS',
   'ENCRYPTION_KEY', 'BASE_CURRENCY', 'FX_FEED_URL',
   'REDIS_HOST', 'REDIS_PORT', 'REDIS_PASSWORD',
   'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET',
@@ -90,14 +90,16 @@ describe('configuration', () => {
 
   it('passes secret env values straight through', () => {
     process.env.JWT_ACCESS_SECRET = 'access-secret';
-    process.env.JWT_REFRESH_SECRET = 'refresh-secret';
+    process.env.ENCRYPTION_KEY_PREVIOUS = 'old-key';
     process.env.ENCRYPTION_KEY = 'enc-key';
     process.env.METRICS_TOKEN = 'metrics-token';
     process.env.STRIPE_SECRET_KEY = 'sk_test';
 
     const c = configuration();
     expect(c.jwt.accessSecret).toBe('access-secret');
-    expect(c.jwt.refreshSecret).toBe('refresh-secret');
+    expect(c.crypto.previousKeys).toBe('old-key');
+    // JWT_REFRESH_SECRET لم يعد يُقرأ: رمز التجديد عشوائي لا يُوقَّع
+    expect(c.jwt).not.toHaveProperty('refreshSecret');
     expect(c.crypto.encryptionKey).toBe('enc-key');
     expect(c.observability.metricsToken).toBe('metrics-token');
     expect(c.payments.stripeSecretKey).toBe('sk_test');

@@ -4,6 +4,8 @@ import {
   DataExportController, OrderNotesController, ShopTemplatesController,
 } from './admin-tools.controller';
 import { BackupController } from './backup.controller';
+import { KeyRotationController } from './key-rotation.controller';
+import { KeyRotationService } from './key-rotation.service';
 import { CustomersAdminService } from './customers-admin.service';
 import { DataExportService } from './data-export.service';
 import { BackupService } from './backup.service';
@@ -19,11 +21,11 @@ import { CatalogToolsService } from './catalog-tools.service';
 @Module({
   controllers: [
     CustomersAdminController, OrderNotesController, DataExportController, BackupController, CouponsAdminController,
-    ShopTemplatesController, AuditLogController, BroadcastController, CatalogToolsController,
+    ShopTemplatesController, AuditLogController, BroadcastController, CatalogToolsController, KeyRotationController,
   ],
   providers: [
     CustomersAdminService, DataExportService, BackupService, BackupRunsService, GoogleDriveService, CouponsAdminService,
-    ShopTemplatesService, AuditLogService, BroadcastService, CatalogToolsService,
+    ShopTemplatesService, AuditLogService, BroadcastService, CatalogToolsService, KeyRotationService,
   ],
   // the scheduler (QueuesModule) runs the Drive copies
   exports: [BackupRunsService],

@@ -19,6 +19,11 @@ const TIMING_NORMALISER_HASH =
  * AES-256-GCM for reversible secrets (provider API keys, delivered codes,
  * 2FA secrets). Format: base64(iv).base64(authTag).base64(ciphertext)
  *
+ * تدوير المفتاح: التشفير بالمفتاح الحالي ENCRYPTION_KEY دائمًا، وفك التشفير يجرّب بعده
+ * المفاتيح السابقة ENCRYPTION_KEY_PREVIOUS (مفصولة بفواصل). وسم المصادقة في GCM يرفض
+ * المفتاح الخطأ، فلا يُقرأ نص بمفتاح غير مفتاحه. بعد «إعادة التشفير» من لوحة التحكم
+ * (KeyRotationService) لا يبقى شيء على المفتاح القديم فيُحذف من الخادم.
+ *
  * Passwords are NOT encrypted — they are Argon2id-hashed and never recoverable.
  * Legacy bcrypt hashes are still verified (and transparently upgraded on the
  * next successful login), so no password reset is forced by the migration.
@@ -26,6 +31,8 @@ const TIMING_NORMALISER_HASH =
 @Injectable()
 export class CryptoService {
   private readonly key: Buffer;
+  /** المفاتيح السابقة، تُستعمل لفك التشفير فقط حتى تكتمل إعادة التشفير. */
+  private readonly previous: Buffer[];
   private readonly hmacKeys = new Map<string, Buffer>();
 
   constructor(config: ConfigService) {
@@ -33,6 +40,18 @@ export class CryptoService {
     if (this.key.length !== 32) {
       throw new InternalServerErrorException('ENCRYPTION_KEY must be 32 bytes (64 hex chars)');
     }
+    const raw = typeof config.get === 'function' ? config.get<string>('crypto.previousKeys') : undefined;
+    this.previous = (raw ?? '')
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean)
+      .map((k) => Buffer.from(k, 'hex'))
+      .filter((k) => k.length === 32 && !k.equals(this.key));
+  }
+
+  /** عدد المفاتيح السابقة المضبوطة على الخادم (للوحة التحكم، بلا أي قيمة). */
+  get previousKeyCount(): number {
+    return this.previous.length;
   }
 
   encrypt(plain: string): string {
@@ -43,11 +62,29 @@ export class CryptoService {
   }
 
   decrypt(payload: string): string {
+    return this.open(payload).plain;
+  }
+
+  /**
+   * يفك النص ويقول بأي مفتاح: 0 = الحالي، 1 فأكثر = سابق (يلزمه إعادة تشفير).
+   * يرمي خطأ المفتاح الحالي إن لم يفتحه أي مفتاح.
+   */
+  open(payload: string): { plain: string; keyIndex: number } {
     const [iv, tag, data] = payload.split('.');
     if (!iv || !tag || !data) throw new InternalServerErrorException('Malformed ciphertext');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', this.key, Buffer.from(iv, 'base64'));
-    decipher.setAuthTag(Buffer.from(tag, 'base64'));
-    return Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString('utf8');
+    const keys = [this.key, ...this.previous];
+    let first: unknown;
+    for (let i = 0; i < keys.length; i++) {
+      try {
+        const decipher = crypto.createDecipheriv('aes-256-gcm', keys[i], Buffer.from(iv, 'base64'));
+        decipher.setAuthTag(Buffer.from(tag, 'base64'));
+        const plain = Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString('utf8');
+        return { plain, keyIndex: i };
+      } catch (e) {
+        first ??= e;
+      }
+    }
+    throw first;
   }
 
   /**

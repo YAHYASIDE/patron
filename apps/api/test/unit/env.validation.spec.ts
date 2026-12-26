@@ -6,7 +6,6 @@ const valid = () => ({
   PORT: '3000',
   DATABASE_URL: 'postgres://localhost/patron',
   JWT_ACCESS_SECRET: 'a'.repeat(32),
-  JWT_REFRESH_SECRET: 'b'.repeat(32),
   ENCRYPTION_KEY: 'c'.repeat(64),
 });
 
@@ -16,6 +15,19 @@ describe('validateEnv', () => {
     expect(parsed.PORT).toBe(3000);
     expect(typeof parsed.PORT).toBe('number');
     expect(parsed.NODE_ENV).toBe('development');
+  });
+
+  it('no longer needs JWT_REFRESH_SECRET, and an old server that still sets it starts fine', () => {
+    expect(() => validateEnv(valid())).not.toThrow();
+    expect(() => validateEnv({ ...valid(), JWT_REFRESH_SECRET: 'x' })).not.toThrow();
+  });
+
+  it('accepts one or several previous encryption keys during a rotation, and refuses a malformed one', () => {
+    expect(() => validateEnv({ ...valid(), ENCRYPTION_KEY_PREVIOUS: 'd'.repeat(64) })).not.toThrow();
+    expect(() => validateEnv({ ...valid(), ENCRYPTION_KEY_PREVIOUS: `${'d'.repeat(64)},${'e'.repeat(64)}` })).not.toThrow();
+    expect(() => validateEnv({ ...valid(), ENCRYPTION_KEY_PREVIOUS: 'short' })).toThrow(/ENCRYPTION_KEY_PREVIOUS/);
+    // فارغة = لا مفتاح قديم
+    expect(() => validateEnv({ ...valid(), ENCRYPTION_KEY_PREVIOUS: '' })).not.toThrow();
   });
 
   it('rejects an unknown NODE_ENV', () => {

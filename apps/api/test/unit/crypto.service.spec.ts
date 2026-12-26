@@ -54,3 +54,31 @@ describe('CryptoService — keyed HMAC for stored codes', () => {
     expect(other.hmac('u1:PHONE_LOGIN:482913', 'otp-code')).not.toBe(crypto.hmac('u1:PHONE_LOGIN:482913', 'otp-code'));
   });
 });
+
+describe('CryptoService — encryption key rotation', () => {
+  const OLD = 'a'.repeat(64);
+  const NEW = 'c'.repeat(64);
+  const withKeys = (current: string, previous?: string) =>
+    new CryptoService({ getOrThrow: () => current, get: () => previous } as any);
+
+  it('reads what the old key wrote once the old key is set as previous, and writes with the new key', () => {
+    const before = withKeys(OLD).encrypt('CODE-123');
+    const rotated = withKeys(NEW, OLD);
+    expect(rotated.open(before)).toEqual({ plain: 'CODE-123', keyIndex: 1 });
+    expect(rotated.open(rotated.encrypt('CODE-123'))).toEqual({ plain: 'CODE-123', keyIndex: 0 });
+    expect(rotated.previousKeyCount).toBe(1);
+  });
+
+  it('without the previous key, old data stays unreadable (GCM refuses the wrong key)', () => {
+    const before = withKeys(OLD).encrypt('CODE-123');
+    expect(() => withKeys(NEW).decrypt(before)).toThrow();
+  });
+
+  it('ignores a previous key equal to the current one or malformed, and accepts several', () => {
+    expect(withKeys(NEW, `${NEW}, zz`).previousKeyCount).toBe(0);
+    const third = 'd'.repeat(64);
+    const c = withKeys(NEW, `${OLD},${third}`);
+    expect(c.previousKeyCount).toBe(2);
+    expect(c.open(withKeys(third).encrypt('x')).keyIndex).toBe(2);
+  });
+});

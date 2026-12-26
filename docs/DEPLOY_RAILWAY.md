@@ -63,7 +63,6 @@ and **Redis**.
 
    ```bash
    echo "JWT_ACCESS_SECRET=$(openssl rand -base64 36)"
-   echo "JWT_REFRESH_SECRET=$(openssl rand -base64 36)"
    echo "ENCRYPTION_KEY=$(openssl rand -hex 32)"   # exactly 64 hex chars
    echo "METRICS_TOKEN=$(openssl rand -hex 16)"
    ```
@@ -154,7 +153,6 @@ From `apps/api/src/config/env.validation.ts`:
 | `NODE_ENV` | `production` |
 | `DATABASE_URL` | PostgreSQL connection string |
 | `JWT_ACCESS_SECRET` | ≥ 32 chars |
-| `JWT_REFRESH_SECRET` | ≥ 32 chars |
 | `ENCRYPTION_KEY` | exactly 64 hex chars (32 bytes) |
 | `BASE_CURRENCY` | 3 letters, optional (default `USD`) |
 | `METRICS_TOKEN` | ≥ 16 chars, **required in production** |

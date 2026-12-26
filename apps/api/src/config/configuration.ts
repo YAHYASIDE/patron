@@ -38,10 +38,10 @@ export default () => ({
   jwt: {
     accessSecret: process.env.JWT_ACCESS_SECRET!,
     accessTtl: process.env.JWT_ACCESS_TTL ?? '15m',
-    refreshSecret: process.env.JWT_REFRESH_SECRET!,
     refreshTtl: process.env.JWT_REFRESH_TTL ?? '30d',
   },
-  crypto: { encryptionKey: process.env.ENCRYPTION_KEY! },
+  // ENCRYPTION_KEY_PREVIOUS: المفتاح القديم أثناء التدوير فقط (لفك التشفير)، يُحذف بعد إعادة التشفير
+  crypto: { encryptionKey: process.env.ENCRYPTION_KEY!, previousKeys: process.env.ENCRYPTION_KEY_PREVIOUS },
   currency: {
     base: process.env.BASE_CURRENCY ?? 'USD',
     feedUrl: process.env.FX_FEED_URL,
