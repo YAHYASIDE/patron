@@ -65,6 +65,8 @@ export function publicMetadata(metadata: unknown): Record<string, unknown> | nul
 
 /** مدة بقاء صفحة عرض المتجر في الذاكرة، وعدد الصفحات المحفوظة. */
 export const STORE_CACHE_MS = 30_000;
+/** مفاتيح تخزين العلامات ومناطقها. */
+const BRAND_CACHE_ENTRIES = 200;
 export const STORE_CACHE_ENTRIES = 48;
 /** مجموع الصفوف المخزّنة (نحو 40 ميغابايت): يكفي الكتالوج كله بعملتين مع هامش. */
 export const STORE_CACHE_ROWS = 20_000;
@@ -179,6 +181,33 @@ export class ProductsService {
    */
   async cardBrands(query: QueryCatalogDto) {
     const slug = query.category ?? 'intl-cards';
+    const trial = await this.trialOn();
+    const key = JSON.stringify(['brands', slug, trial, query.search?.trim().toLowerCase() ?? '', query.page, query.limit]);
+    return this.cachedBrands(key, () => this.loadCardBrands(query, slug, trial));
+  }
+
+  /**
+   * العلامات ومناطقها واحدة لكل الزوار، وحسابها يمسح قسمًا كاملًا بطلبين؛ بلا تخزين انتهت مهلة مجمع
+   * الاتصالات في الإنتاج (P2024 على card-brands، 26 ديسمبر 2026).
+   */
+  private readonly brandCache = new StoreCache<unknown>({
+    ttlMs: STORE_CACHE_MS,
+    maxEntries: BRAND_CACHE_ENTRIES,
+    maxLoads: STORE_CACHE_LOADS,
+    maxWaiting: STORE_CACHE_WAITING,
+    maxStaleMs: STORE_CACHE_STALE_MS,
+  });
+
+  private async cachedBrands<T>(key: string, load: () => Promise<T>): Promise<T> {
+    try {
+      return (await this.brandCache.get(key, load)) as T;
+    } catch (e) {
+      if (e instanceof StoreCacheBusyError) throw new ServiceUnavailableException('The catalogue is busy, retry shortly');
+      throw e;
+    }
+  }
+
+  private async loadCardBrands(query: QueryCatalogDto, slug: string, trial: boolean) {
     // نطبّق شروط كل الكلمات على صف المنتج نفسه، كي لا يجتمع المشغّل من بلد مع اسم بلد آخر.
     const terms = catalogTerms(query.search ?? '');
     const match = terms.length
@@ -195,7 +224,7 @@ export class ProductsService {
         return Prisma.sql`(${Prisma.join(choices, ' OR ')})`;
       }), ' AND ')}`
       : Prisma.empty;
-    const visible = visibleSql(await this.trialOn());
+    const visible = visibleSql(trial);
     const from = Prisma.sql`
       FROM products p JOIN categories c ON c.id = p."categoryId"
       WHERE c.slug = ${slug} AND p."deletedAt" IS NULL AND ${visible} AND p.metadata ? 'cardBrand' ${match}`;
@@ -218,7 +247,12 @@ export class ProductsService {
    * وأوروبا وباقي العالم أولًا، ثم المناطق الأخرى، ثم الدول بأسمائها، مع عدد ما في كل منطقة.
    */
   async brandAreas(key: string, category = 'intl-cards') {
-    const visible = visibleSql(await this.trialOn());
+    const trial = await this.trialOn();
+    return this.cachedBrands(JSON.stringify(['areas', key, category, trial]), () => this.loadBrandAreas(key, category, trial));
+  }
+
+  private async loadBrandAreas(key: string, category: string, trial: boolean) {
+    const visible = visibleSql(trial);
     const rows = await this.prisma.$queryRaw<Array<{ code: string; nameAr: string; nameEn: string; count: number; brandAr: string; brandEn: string }>>`
       SELECT p.metadata->'area'->>'code' AS code, max(p.metadata->'area'->>'ar') AS "nameAr",
              max(p.metadata->'area'->>'en') AS "nameEn", count(*)::int AS count,
