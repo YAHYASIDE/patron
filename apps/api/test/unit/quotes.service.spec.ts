@@ -271,6 +271,14 @@ describe('QuotesService', () => {
       });
     });
 
+    it('refuses a direct top-up whose game asks for no account field (nobody would know where to deliver)', async () => {
+      prisma.product.findFirst.mockResolvedValue(makeProduct({ sku: 'BF-TU-ABC', game: { inputSchema: [] }, nameAr: 'شحن MU' }));
+      await expect(service.create('u1', dto())).rejects.toMatchObject({
+        response: { error: 'PRODUCT_UNAVAILABLE', productId: 'p1' },
+      });
+      expect(tx.checkoutQuote.create).not.toHaveBeenCalled();
+    });
+
     it('names the product and the reason for every item problem', async () => {
       prisma.product.findFirst.mockResolvedValue(makeProduct({ maxPerOrder: 1, nameAr: 'ببجي 60' }));
       await expect(service.create('u1', dto())).rejects.toMatchObject({

@@ -40,6 +40,16 @@ export function requiresSecretLogin(schema: unknown): boolean {
   });
 }
 
+/**
+ * شحن مباشر (رموز BF-TU من استيراد الشحن) لعبته بلا أي حقل يعرّف الحساب: لا يُباع، فلا يدفع الزبون ثمن شحن
+ * لا نعرف أين يذهب. غيره (بطاقات ومفاتيح) يُسلَّم رمزًا ولا يحتاج حقولًا.
+ */
+export function topupWithoutAccount(product: { sku?: string | null; game?: { inputSchema?: unknown } | null }): boolean {
+  if (!product.sku?.startsWith('BF-TU-')) return false;
+  const schema = product.game?.inputSchema;
+  return !Array.isArray(schema) || schema.length === 0;
+}
+
 /** قيمة ممحوة؟ */
 export const isPurged = (value: string) => value === PURGED_VALUE;
 

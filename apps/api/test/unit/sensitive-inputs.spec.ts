@@ -1,4 +1,4 @@
-import { isPurged, requiresSecretLogin, PURGED_VALUE, safeToken, scrubSecrets, secretsOf, withoutSupplierText } from '../../src/modules/providers/sensitive-inputs';
+import { isPurged, requiresSecretLogin, topupWithoutAccount, PURGED_VALUE, safeToken, scrubSecrets, secretsOf, withoutSupplierText } from '../../src/modules/providers/sensitive-inputs';
 import { SensitiveInputsService } from '../../src/modules/providers/sensitive-inputs.service';
 
 describe('sensitive inputs (customer login details)', () => {
@@ -144,5 +144,16 @@ describe('requiresSecretLogin (owner rule: no product that asks for a password o
     expect(requiresSecretLogin(null)).toBe(false);
     expect(requiresSecretLogin({ key: 'password' })).toBe(false);
     expect(requiresSecretLogin([null, 'password', 3])).toBe(false);
+  });
+});
+
+describe('topupWithoutAccount', () => {
+  it('blocks a direct top-up with no account field, and nothing else', () => {
+    expect(topupWithoutAccount({ sku: 'BF-TU-1', game: { inputSchema: [] } })).toBe(true);
+    expect(topupWithoutAccount({ sku: 'BF-TU-1', game: null })).toBe(true);
+    expect(topupWithoutAccount({ sku: 'BF-TU-1', game: { inputSchema: [{ key: 'player_id' }] } })).toBe(false);
+    // البطاقات والمفاتيح تُسلَّم رمزًا بلا حقول
+    expect(topupWithoutAccount({ sku: 'KEY-STEAM-1', game: { inputSchema: [] } })).toBe(false);
+    expect(topupWithoutAccount({ sku: 'GD-10', game: null })).toBe(false);
   });
 });

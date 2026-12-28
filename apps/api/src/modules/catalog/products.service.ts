@@ -16,6 +16,7 @@ import { forAvailability, OWNER_HIDDEN, visibleSql, visibleWhere } from './trial
 import { catalogTerms, escapeCatalogWord, type CatalogTerm } from './catalog-terms';
 import { TrialModeService } from './trial-mode.service';
 import { resolveCatalogArt } from './catalog-art-source';
+import { topupWithoutAccount } from '../providers/sensitive-inputs';
 
 /**
  * Strip the internal fields from a storefront payload.
@@ -325,7 +326,7 @@ export class ProductsService {
       imageUrl?: string | null;
       nameEn?: string | null;
       category?: { slug?: string | null } | null;
-      game?: { nameEn?: string | null } | null;
+      game?: { nameEn?: string | null; inputSchema?: unknown } | null;
       costPrice?: Prisma.Decimal;
       sellPrice: Prisma.Decimal;
       discountPercent: number | null;
@@ -345,6 +346,8 @@ export class ProductsService {
     return Promise.all(
       products.map(async (product) => {
         const price = await this.pricing.priceLoadedProduct(product, currency, ctx);
+        // شحن بلا حقل حساب يُعرض «غير متوفّر» كما يرفضه عرض السعر
+        const sellable = !topupWithoutAccount(product);
         const priced: PricedFields = {
           prices: undefined,
           sellPrice: price.amount,
@@ -352,10 +355,10 @@ export class ProductsService {
           discountPercent: price.discountPercent,
           currency: price.currency,
           priceIsOverride: price.isOverride,
-          inStock: stock.get(product.id)?.available === true,
+          inStock: sellable && stock.get(product.id)?.available === true,
           // «⏱ يُسلَّم خلال ساعة»: لا مورّد رصيده يكفي الآن (عام لكل الزبائن، لا يكسر ذاكرة الكتالوج)
-          deferredDelivery: stock.get(product.id)?.deferred === true,
-          ...(stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
+          deferredDelivery: sellable && stock.get(product.id)?.deferred === true,
+          ...(sellable && stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
         };
         return { ...withoutCost(product), imageUrl: resolveCatalogArt(product), ...priced } as PublicRow<P>;
       }),
@@ -387,9 +390,9 @@ export class ProductsService {
         discountPercent: price.discountPercent,
         currency: price.currency,
         priceIsOverride: price.isOverride,
-        inStock: stock.get(product.id)?.available === true,
-        deferredDelivery: stock.get(product.id)?.deferred === true,
-        ...(stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
+        inStock: !topupWithoutAccount(product) && stock.get(product.id)?.available === true,
+        deferredDelivery: !topupWithoutAccount(product) && stock.get(product.id)?.deferred === true,
+        ...(!topupWithoutAccount(product) && stock.get(product.id)?.deferredMinutes && { deferredMinutes: stock.get(product.id)!.deferredMinutes }),
       },
       PUBLIC_FIELDS,
     );
