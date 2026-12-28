@@ -12,8 +12,11 @@ const usd = (v: Prisma.Decimal) => v.toFixed(2);
 const pct = (part: Prisma.Decimal, whole: Prisma.Decimal) =>
   whole.gt(0) ? part.div(whole).mul(100).toDecimalPlaces(1).toNumber() : 0;
 
+/** ما دخل من السطر بعملة الأساس بعد حصته من خصم الطلب: القسيمة قد تجعل البيع تحت التكلفة. */
+const LINE_REVENUE = Prisma.sql`(i."lineTotal" / o."fxRate" * COALESCE(o."total" / NULLIF(o."subtotal", 0), 1))`;
+
 /** An item line sold under its cost by more than half a cent (fx rounding is not a loss). */
-const BELOW_COST = Prisma.sql`i."unitCost" * i."quantity" - i."lineTotal" / o."fxRate" > 0.005`;
+const BELOW_COST = Prisma.sql`i."unitCost" * i."quantity" - ${LINE_REVENUE} > 0.005`;
 
 /** How the owner names the ways customers pay. */
 export const WALLET_LABEL = 'المحفظة';
@@ -285,10 +288,10 @@ export class ReportSummaryService {
     return this.prisma.$queryRaw<ProductRow[]>`
       SELECT i."productId" AS "productId", pr."sku", pr."nameAr" AS "nameAr",
              SUM(i."quantity")::int AS units,
-             SUM(i."lineTotal" / o."fxRate")::text AS revenue,
-             SUM(i."lineTotal" / o."fxRate" - i."unitCost" * i."quantity")::text AS profit,
+             SUM(${LINE_REVENUE})::text AS revenue,
+             SUM(${LINE_REVENUE} - i."unitCost" * i."quantity")::text AS profit,
              COALESCE(SUM(i."quantity") FILTER (WHERE ${BELOW_COST}), 0)::int AS "belowUnits",
-             COALESCE(SUM(i."unitCost" * i."quantity" - i."lineTotal" / o."fxRate") FILTER (WHERE ${BELOW_COST}), 0)::text AS "belowLoss"
+             COALESCE(SUM(i."unitCost" * i."quantity" - ${LINE_REVENUE}) FILTER (WHERE ${BELOW_COST}), 0)::text AS "belowLoss"
       FROM "order_items" i
       JOIN "orders" o ON o."id" = i."orderId"
       JOIN "products" pr ON pr."id" = i."productId"

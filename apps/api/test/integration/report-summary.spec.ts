@@ -89,6 +89,18 @@ describe('Profit report on real orders', () => {
     expect(r.topCustomers[0]).toEqual(expect.objectContaining({ spent: '36.00', profit: '4.00' }));
   });
 
+  it('يعدّ البيع تحت التكلفة بعد خصم القسيمة', async () => {
+    const { order } = await shop();
+    // سطر بعشرة تكلفته ثمانية، وخصم الطلب ثلاثة: دخل سبعة
+    const sale = await order(['DELIVERED'], 'MANUAL');
+    await prisma.order.update({ where: { id: sale.o.id }, data: { discount: 3, total: 7, totalBase: 7 } });
+
+    const r = await reports.summary(plainToInstance(ReportSummaryQueryDto, { from: today, to: today }), now);
+
+    expect(r.losses.belowCost).toEqual([expect.objectContaining({ units: 1, loss: '1.00' })]);
+    expect(r.losses.total).toBe('1.00');
+  });
+
   it('counts approved wallet top-ups as cash by app, at the rate of the approval day, never as sales', async () => {
     const { user } = await shop();
     await prisma.currency.upsert({
