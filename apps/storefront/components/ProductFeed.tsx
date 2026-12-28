@@ -212,11 +212,13 @@ function Feed({ currency, search, eager, hide }: { currency: string; search: str
   const active = brands.find(b => b.id === selected);
   const rank = (b: (typeof brands)[number]) => Math.max(...b.products.map(p => searchRank(p.nameEn, search)));
   const tiles = search ? [...brands].sort((a, b) => rank(b) - rank(a)) : brands;
+  // Results already displayed above this feed must not be followed by an empty state.
+  if (done && !failed && !tiles.length && hide?.size) return null;
   return (
     <section className="mx-auto max-w-page px-3 pt-5">
       <div className="mb-3 flex items-center justify-between gap-2">
         <h2 className="text-base font-extrabold">{t('كل المنتجات')}</h2>
-        {total !== null && done && <span className="text-xs text-muted" aria-live="polite">{t('النتائج: {n}', { n: tiles.length })}</span>}
+        {total !== null && done && !hide?.size && <span className="text-xs text-muted" aria-live="polite">{t('النتائج: {n}', { n: tiles.length })}</span>}
       </div>
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
         {tiles.map(b => {
@@ -254,4 +256,3 @@ function Feed({ currency, search, eager, hide }: { currency: string; search: str
     </section>
   );
 }
-
