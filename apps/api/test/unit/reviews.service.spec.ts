@@ -140,6 +140,15 @@ describe('ReviewsService', () => {
       expect(prisma.review.findMany.mock.calls[2][0].select.user.select).not.toHaveProperty('phone');
     });
 
+    it('searches by product and sorts in the database', async () => {
+      prisma.review.findMany.mockResolvedValue([]);
+      await service.listAdmin(undefined, ' pubg ', 'lowest');
+      const args = prisma.review.findMany.mock.calls[0][0];
+      expect(args.where.product.OR).toHaveLength(3);
+      expect(args.where.product.OR[2]).toEqual({ sku: { contains: 'pubg', mode: 'insensitive' } });
+      expect(args.orderBy).toEqual([{ rating: 'asc' }, { createdAt: 'desc' }]);
+    });
+
     it('hides and answers a review, auditing the change', async () => {
       const r = await service.update('r1', { isPublished: false, reply: '  نعتذر ' }, 'admin');
       expect(r).toMatchObject({ isPublished: false, reply: 'نعتذر' });
@@ -182,7 +191,7 @@ describe('Reviews controllers', () => {
 
     const admin = new ReviewsAdminController(reviews);
     await admin.list({ published: 'true' });
-    expect(reviews.listAdmin).toHaveBeenCalledWith('true');
+    expect(reviews.listAdmin).toHaveBeenCalledWith('true', undefined, undefined);
     await admin.update('r1', { reply: 'ok' }, 'admin');
     expect(reviews.update).toHaveBeenCalledWith('r1', { reply: 'ok' }, 'admin');
   });

@@ -45,4 +45,13 @@ describe('AuditLogService', () => {
     expect(where.action).toEqual({ startsWith: 'catalog.' });
     expect(where.OR).toHaveLength(2);
   });
+
+  it('filters by who did it and by whole days, keeping the cursor', async () => {
+    const cursor = encodeCursor(new Date('2026-12-20T10:00:00Z'), 'a2');
+    await service.list({ limit: 20, order: 'desc', actor: ' يحيى ', from: '2026-12-01', to: '2026-12-28', cursor } as any);
+    const where = prisma.auditLog.findMany.mock.calls[0][0].where;
+    expect(where.createdAt).toEqual({ gte: new Date('2026-12-01T00:00:00Z'), lt: new Date('2026-12-29T00:00:00Z') });
+    expect(where.user).toEqual({ fullName: { contains: 'يحيى', mode: 'insensitive' } });
+    expect(where.OR).toHaveLength(2);
+  });
 });

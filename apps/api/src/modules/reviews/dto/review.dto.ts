@@ -19,7 +19,14 @@ export class PublicReviewsQueryDto {
 export class AdminReviewsQueryDto {
   @ApiPropertyOptional({ enum: ['true', 'false'] })
   @IsOptional() @IsIn(['true', 'false']) published?: 'true' | 'false';
+
+  /** اسم المنتج أو رمزه. */
+  @IsOptional() @IsString() @MaxLength(100) search?: string;
+
+  @IsOptional() @IsIn(['newest', 'oldest', 'highest', 'lowest']) sort?: ReviewSort;
 }
+
+export type ReviewSort = 'newest' | 'oldest' | 'highest' | 'lowest';
 
 export class UpdateReviewDto {
   @ApiPropertyOptional({ description: 'false hides the review from the store' })

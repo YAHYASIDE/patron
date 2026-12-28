@@ -4,13 +4,20 @@ import { isUUID } from 'class-validator';
 
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { AuditService } from '../../common/audit/audit.service';
-import { CreateReviewDto, UpdateReviewDto } from './dto/review.dto';
+import { CreateReviewDto, ReviewSort, UpdateReviewDto } from './dto/review.dto';
 
 /** Reviews shown on a brand page. */
 const PUBLIC_LIMIT = 20;
 /** A brand groups its amounts; more ids than this is not a brand page. */
 const MAX_PRODUCT_IDS = 100;
 const ADMIN_LIMIT = 200;
+/** ترتيب لوحة الإدارة؛ الفرز في قاعدة البيانات قبل حد الـ200. */
+const ADMIN_SORT: Record<ReviewSort, Prisma.ReviewOrderByWithRelationInput[]> = {
+  newest: [{ createdAt: 'desc' }],
+  oldest: [{ createdAt: 'asc' }],
+  highest: [{ rating: 'desc' }, { createdAt: 'desc' }],
+  lowest: [{ rating: 'asc' }, { createdAt: 'desc' }],
+};
 
 /**
  * "Mohamed Ahmed" → "Mohamed A.": the first name and the initial of the last
@@ -100,10 +107,15 @@ export class ReviewsService {
 
   // ── owner ──
 
-  listAdmin(published?: 'true' | 'false') {
+  listAdmin(published?: 'true' | 'false', search?: string, sort: ReviewSort = 'newest') {
+    const term = search?.trim();
+    const contains = { contains: term, mode: 'insensitive' as const };
     return this.prisma.review.findMany({
-      where: published === undefined ? {} : { isPublished: published === 'true' },
-      orderBy: { createdAt: 'desc' },
+      where: {
+        ...(published !== undefined && { isPublished: published === 'true' }),
+        ...(term && { product: { OR: [{ nameAr: contains }, { nameEn: contains }, { sku: contains }] } }),
+      },
+      orderBy: ADMIN_SORT[sort],
       take: ADMIN_LIMIT,
       select: {
         id: true, rating: true, comment: true, isPublished: true, reply: true, orderItemId: true,

@@ -47,7 +47,7 @@ export class ReviewsAdminController {
 
   @RequirePermissions('catalog.write') @Get()
   list(@Query() query: AdminReviewsQueryDto) {
-    return this.reviews.listAdmin(query.published);
+    return this.reviews.listAdmin(query.published, query.search, query.sort);
   }
 
   @RequirePermissions('catalog.write') @Patch(':id')

@@ -25,6 +25,13 @@ const FILTERS = [
   { key: 'false', label: 'مخفية' },
 ];
 
+const SORTS = [
+  { key: 'newest', label: 'الأحدث' },
+  { key: 'oldest', label: 'الأقدم' },
+  { key: 'highest', label: 'الأعلى نجومًا' },
+  { key: 'lowest', label: 'الأقل نجومًا' },
+];
+
 function friendly(e: unknown): string {
   if (!(e instanceof ApiError)) return 'تعذّر الاتصال بالخادم.';
   if (e.message === NOT_READY) return NOT_READY;
@@ -44,9 +51,14 @@ function Stars({ n }: { n: number }) {
 /** Customers' ratings: hide one from the store, or answer it publicly. */
 export default function ReviewsPage() {
   const [published, setPublished] = useState('');
-  const list = useFetch<Review[] | { data: Review[] }>(
-    `/admin/reviews${published ? `?published=${published}` : ''}`,
-  );
+  const [term, setTerm] = useState('');
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState('newest');
+  const qs = new URLSearchParams();
+  if (published) qs.set('published', published);
+  if (search) qs.set('search', search);
+  if (sort !== 'newest') qs.set('sort', sort);
+  const list = useFetch<Review[] | { data: Review[] }>(`/admin/reviews${qs.size ? `?${qs}` : ''}`);
   const rows = rowsOf(list.data);
 
   return (
@@ -75,11 +87,41 @@ export default function ReviewsPage() {
         ))}
       </div>
 
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          setSearch(term.trim());
+        }}
+        className="flex flex-wrap gap-2"
+      >
+        <input
+          value={term}
+          maxLength={100}
+          onChange={(e) => {
+            setTerm(e.target.value);
+            if (!e.target.value) setSearch('');
+          }}
+          placeholder="ابحث باسم المنتج أو SKU…"
+          className="surface-2 hairline w-56 rounded-xl border px-3.5 py-2 text-sm outline-none focus:border-teal"
+        />
+        <button className="rounded-xl border border-[rgb(var(--line))] px-4 py-2 text-sm font-bold">بحث</button>
+        <select
+          value={sort}
+          onChange={(e) => setSort(e.target.value)}
+          aria-label="ترتيب التقييمات"
+          className="surface-2 hairline rounded-xl border px-3 py-2 text-sm font-bold outline-none focus:border-teal"
+        >
+          {SORTS.map((o) => (
+            <option key={o.key} value={o.key}>{o.label}</option>
+          ))}
+        </select>
+      </form>
+
       {list.error && <Notice text={list.error} />}
       {list.loading && !list.data && <p className="text-sm text-muted">جارٍ التحميل…</p>}
       {list.data && rows.length === 0 && (
         <div className="rounded-2xl border border-dashed border-[rgb(var(--line))] px-5 py-10 text-center text-sm text-muted">
-          لا تقييمات هنا.
+          {search ? 'لا تقييمات لمنتج بهذا الاسم.' : 'لا تقييمات هنا.'}
         </div>
       )}
 

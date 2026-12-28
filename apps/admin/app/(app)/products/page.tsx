@@ -32,6 +32,14 @@ export default function ProductsPage() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
+  const [filters, setFilters] = useState({ status: '', delivery: '', supplier: '' });
+  // قد لا يملك الموظف صلاحية الموردين: يبقى «بلا مورّد» وحده
+  const suppliers = useFetch<{ id: string; name: string }[]>('/admin/providers');
+  const setFilter = (key: keyof typeof filters, value: string) => {
+    setPage(1);
+    setFilters((f) => ({ ...f, [key]: value }));
+  };
+  const filtered = Object.values(filters).some(Boolean);
   const [saved, setSaved] = useState(false);
   const [images, setImages] = useState(false);
   const [bulk, setBulk] = useState(false);
@@ -57,6 +65,7 @@ export default function ProductsPage() {
 
   const qs = new URLSearchParams({ page: String(page), limit: '20' });
   if (query) qs.set('search', query);
+  for (const [key, value] of Object.entries(filters)) if (value) qs.set(key, value);
   const { data, error, loading, reload } = useFetch<Paginated<Product>>(
     `/admin/catalog/products?${qs.toString()}`,
   );
@@ -95,7 +104,7 @@ export default function ProductsPage() {
         <div>
           <h1 className="text-2xl font-extrabold">المنتجات</h1>
           <p className="mt-1 text-sm text-muted">
-            {meta ? `${num(meta.total)} منتج في الكتالوج` : 'كتالوج المتجر'}
+            {meta ? `${num(meta.total)} منتج ${filtered || query ? 'مطابق' : 'في الكتالوج'}` : 'كتالوج المتجر'}
           </p>
         </div>
         <form
@@ -136,7 +145,23 @@ export default function ProductsPage() {
           )}
         </form>
       </div>
-      {images && rows && <ProductImages key={JSON.stringify([page, query])} rows={rows} />}
+      <div className="flex flex-wrap gap-2">
+        <FilterSelect label="الحالة" value={filters.status} onChange={(v) => setFilter('status', v)}
+          options={[['', 'كل الحالات'], ['active', 'نشط'], ['stopped', 'موقوف'], ['sold_out', 'نفد مخزونه']]} />
+        <FilterSelect label="التسليم" value={filters.delivery} onChange={(v) => setFilter('delivery', v)}
+          options={[['', 'كل أنواع التسليم'], ...Object.entries(DELIVERY_LABEL)]} />
+        <FilterSelect label="المورّد" value={filters.supplier} onChange={(v) => setFilter('supplier', v)}
+          options={[['', 'كل الموردين'], ['none', 'بلا مورّد'],
+            ...(Array.isArray(suppliers.data) ? suppliers.data.map((s): [string, string] => [s.id, s.name]) : [])]} />
+        {filtered && (
+          <button type="button" className="px-2 text-sm font-bold text-teal"
+            onClick={() => { setPage(1); setFilters({ status: '', delivery: '', supplier: '' }); }}>
+            مسح الفلاتر
+          </button>
+        )}
+      </div>
+
+      {images && rows && <ProductImages key={JSON.stringify([page, query, filters])} rows={rows} />}
 
       {bulk && (
         <BulkPrice
@@ -333,6 +358,23 @@ export default function ProductsPage() {
         </div>
       )}
     </div>
+  );
+}
+
+function FilterSelect({ label, value, options, onChange }: {
+  label: string;
+  value: string;
+  options: [string, string][];
+  onChange: (v: string) => void;
+}) {
+  return (
+    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}
+      className={'surface-2 hairline rounded-xl border px-3 py-2 text-sm font-bold outline-none focus:border-teal ' +
+        (value ? 'border-teal text-teal' : '')}>
+      {options.map(([key, text]) => (
+        <option key={key} value={key}>{text}</option>
+      ))}
+    </select>
   );
 }
 

@@ -14,7 +14,13 @@ export class AuditLogService {
   constructor(private prisma: PrismaService) {}
 
   async list(query: AuditQueryDto) {
+    const createdAt: Prisma.DateTimeFilter = {
+      ...(query.from && { gte: new Date(`${query.from}T00:00:00.000Z`) }),
+      ...(query.to && { lt: new Date(Date.parse(`${query.to}T00:00:00.000Z`) + 86_400_000) }),
+    };
     const where: Prisma.AuditLogWhereInput = {
+      ...((query.from || query.to) && { createdAt }),
+      ...(query.actor && { user: { fullName: { contains: query.actor.trim(), mode: 'insensitive' } } }),
       ...(query.entityType && { entityType: query.entityType }),
       ...(query.action && { action: { startsWith: query.action } }),
       ...cursorWhere(query.cursor, query.order),

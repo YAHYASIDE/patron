@@ -16,7 +16,7 @@ import { RequirePermissions } from '../../common/decorators/require-permissions.
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import {
   AddCodesDto, CreateCategoryDto, CreateGameDto, CreateProductDto, FULL_PAGE_MAX, PriceLockDto, ProductMarginDto,
-  PublicProductsQueryDto, QueryCatalogDto, storeViewQuery, UpdateCategoryDto, UpdateGameDto, UpdateProductDto,
+  PublicProductsQueryDto, QueryCatalogDto, storeViewQuery, UpdateCategoryDto, UpdateGameDto, UpdateProductDto, AdminQueryProductsDto,
 } from './dto/catalog.dto';
 
 // ─────────────── Storefront (public) ───────────────
@@ -146,7 +146,7 @@ export class CatalogAdminController {
 
   // Products
   @RequirePermissions('catalog.read') @Get('products')
-  listProducts(@Query() query: QueryCatalogDto) { return this.products.findAllAdmin(query); }
+  listProducts(@Query() query: AdminQueryProductsDto) { return this.products.findAllAdmin(query); }
 
   @RequirePermissions('catalog.read') @Get('products/:id')
   product(@Param('id', ParseUUIDPipe) id: string) { return this.products.findOneAdmin(id); }

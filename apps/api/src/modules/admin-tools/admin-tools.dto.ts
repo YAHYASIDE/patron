@@ -96,6 +96,11 @@ export class AuditQueryDto extends CursorDto {
   @IsOptional() @IsString() @Length(1, 60) entityType?: string;
   /** An exact action (catalog.product.update) or a prefix (catalog.). */
   @IsOptional() @IsString() @Length(1, 80) action?: string;
+  /** اسم من قام بالعملية (جزء منه). */
+  @IsOptional() @IsString() @Length(1, 80) actor?: string;
+  /** يومان بصيغة YYYY-MM-DD، وكلاهما داخل المدى (التوقيت العالمي، وهو توقيت موريتانيا). */
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) @IsDateString({ strict: true }) from?: string;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) @IsDateString({ strict: true }) to?: string;
 }
 
 // ── Broadcast (#48) ──

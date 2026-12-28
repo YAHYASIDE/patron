@@ -147,6 +147,14 @@ export class QueryCatalogDto extends PaginationDto {
   @IsOptional() @IsString() @Length(3, 3) currency?: string;
 }
 
+/** فلاتر لوحة الإدارة وحدها. `status` نص لا قيمة منطقية: التحويل التلقائي يقرأ "false" على أنها true. */
+export class AdminQueryProductsDto extends QueryCatalogDto {
+  @IsOptional() @IsIn(['active', 'stopped', 'sold_out']) status?: 'active' | 'stopped' | 'sold_out';
+  @IsOptional() @IsEnum(DeliveryMode) delivery?: DeliveryMode;
+  /** معرّف مورّد مربوط بالمنتج، أو none: بلا أي ربط مفعّل. */
+  @IsOptional() @Matches(/^(none|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$/) supplier?: string;
+}
+
 /** حجم صفحة عرض المتجر (view=store): ثابت، و`limit` المرسل يُتجاهل فيه فلا يُنوَّع به التخزين. */
 export const STORE_PAGE_MAX = 1000;
 /** آخر صفحة يقبلها عرض المتجر: 50 ألف منتج (الكتالوج اليوم 5,726 في 6 صفحات)، وسقف لتنويع المفاتيح. */

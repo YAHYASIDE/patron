@@ -7,7 +7,7 @@ import { COST_SLACK } from '../../bootstrap/supplier-pack';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { paginate, type Paginated } from '../../common/dto/pagination.dto';
 import { PricingService } from './pricing.service';
-import { CreateProductDto, QueryCatalogDto, type StoreViewQuery, UpdateProductDto } from './dto/catalog.dto';
+import { AdminQueryProductsDto, CreateProductDto, QueryCatalogDto, type StoreViewQuery, UpdateProductDto } from './dto/catalog.dto';
 import { toAuditJson } from '../../common/audit/audit.service';
 import { isUUID } from 'class-validator';
 import { availabilityDetails, type AvailabilityProduct } from './availability';
@@ -399,14 +399,24 @@ export class ProductsService {
   }
 
   /** Admin listing — includes cost, margin and inactive rows. */
-  async findAllAdmin(query: QueryCatalogDto) {
+  async findAllAdmin(query: AdminQueryProductsDto) {
+    const filters: Prisma.ProductWhereInput[] = [];
+    if (query.status === 'active') filters.push({ isActive: true });
+    if (query.status === 'stopped') filters.push({ isActive: false });
+    // التلقائي لا مخزون له عندنا، فلا يُعدّ «نافدًا»
+    if (query.status === 'sold_out') filters.push({ stockQty: { lte: 0 }, delivery: { not: 'AUTO_PROVIDER' } });
+    if (query.delivery) filters.push({ delivery: query.delivery });
+    if (query.supplier === 'none') filters.push({ providers: { none: { isActive: true } } });
+    else if (query.supplier) filters.push({ providers: { some: { providerId: query.supplier, isActive: true } } });
+    // شروط البحث تبقى في AND نفسها مع الفلاتر
+    if (query.search) filters.unshift(...[searchWords(query.search, false).AND ?? []].flat());
     const where: Prisma.ProductWhereInput = {
       deletedAt: null,
+      ...(filters.length && { AND: filters }),
       ...(query.categoryId && { categoryId: query.categoryId }),
       ...(query.gameId && { gameId: query.gameId }),
       ...(query.type && { type: query.type }),
       ...(query.isActive !== undefined && { isActive: query.isActive }),
-      ...(query.search && searchWords(query.search, false)),
     };
 
     const [data, total] = await this.prisma.$transaction([
