@@ -16,6 +16,7 @@ import { ShieldIcon } from '@/components/icons';
 import ContactField, { FormError, PasswordInput, type ContactValue } from '@/components/auth/ContactField';
 import PasskeyButton from '@/components/auth/PasskeyButton';
 import { cleanName } from '@/lib/person-name';
+import CityField, { saveCity } from '@/components/CityField';
 
 // Same rule as the API: Arabic or Latin (French) letters, spaces and name punctuation.
 const NAME = /^[\p{Script=Arabic}\p{Script=Latin}][\p{Script=Arabic}\p{Script=Latin}\p{M}\s'’.-]{1,79}$/u;
@@ -64,6 +65,7 @@ function LoginInner() {
   const [country, setCountry] = useState(DEFAULT_COUNTRY);
   const [number, setNumber] = useState('');
   const [name, setName] = useState('');
+  const [city, setCity] = useState('');
   const [step, setStep] = useState<'details' | 'code' | 'password'>('details');
   const [contact, setContact] = useState<ContactValue>({ value: '', problem: null });
   const [password, setPassword] = useState('');
@@ -114,7 +116,10 @@ function LoginInner() {
     try {
       const status = await auth.phoneStart({ phone, fullName });
       saveLast({ country: country.iso, number, name: fullName });
-      if (status === 'SIGNED_IN') return done();
+      if (status === 'SIGNED_IN') {
+        saveCity(city);
+        return done();
+      }
       setStep('code');
     } catch (err) {
       setError(friendly(err));
@@ -174,6 +179,7 @@ function LoginInner() {
     setError(null);
     try {
       await auth.phoneLogin(phone, code);
+      saveCity(city);
       done();
     } catch (err) {
       setError(friendly(err));
@@ -218,6 +224,8 @@ function LoginInner() {
                 />
                 <span className="text-xs text-muted">{t('بالعربية أو بالفرنسية، كما في هويتك.')}</span>
               </label>
+
+              <CityField value={city} onChange={setCity} className={field} />
 
               {error && (
                 <p

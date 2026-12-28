@@ -20,6 +20,8 @@ import { play } from '@/lib/sounds';
 import { CheckIcon, BoltIcon, CloseIcon } from '@/components/icons';
 import VerifyPanel from '@/components/VerifyPanel';
 import PastPurchases from '@/components/my/PastPurchases';
+import CityField, { saveCity } from '@/components/CityField';
+import { useMe } from '@/lib/session';
 
 type Step = 'loading' | 'review' | 'working' | 'done' | 'empty' | 'verify';
 
@@ -98,6 +100,9 @@ export default function CheckoutPage() {
   const deferredBadge = useDeferredBadge();
   const methods = usable ?? [];
   const [gateway, setGateway] = useState<string>('');
+  // لمن لم يذكر مدينته بعد: حقل اختياري يُحفظ على حسابه مع الطلب
+  const { me } = useMe();
+  const [city, setCity] = useState('');
   const [coupon, setCoupon] = useState('');
   // the code the current quote carries, and why the last one typed was refused
   const [applied, setApplied] = useState<string | null>(null);
@@ -277,6 +282,7 @@ export default function CheckoutPage() {
     if (!quote || step !== 'review' || !usable?.includes(gateway)) return;
     setStep('working');
     setError(null);
+    saveCity(city);
     let created: Order | null = null;
     try {
       const o = await shop.createOrder(quote.id);
@@ -626,6 +632,13 @@ export default function CheckoutPage() {
                     {t('افتح السلّة')}
                   </Link>
                 ) : <button type="button" onClick={() => void buildQuote(applied ?? undefined)} className="mt-2 font-bold underline">{t('إعادة المحاولة')}</button>}
+              </div>
+            )}
+
+            {me && !me.city && (
+              <div className="mt-4">
+                <CityField value={city} onChange={setCity}
+                  className="surface-2 hairline w-full min-w-0 rounded-xl border px-3 py-2.5 text-[15px] outline-none focus:border-teal" />
               </div>
             )}
 

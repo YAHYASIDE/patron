@@ -10,6 +10,7 @@ import { refreshMe } from '@/lib/session';
 import { useLang, useT } from '@/lib/i18n';
 import { authField, FormError, PasswordInput } from '@/components/auth/ContactField';
 import { cleanName } from '@/lib/person-name';
+import CityField, { saveCity } from '@/components/CityField';
 
 /**
  * Sign-up. The WhatsApp number stays the default (one step, no password, on
@@ -25,6 +26,7 @@ function RegisterInner() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [city, setCity] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,6 +41,7 @@ function RegisterInner() {
     try {
       await accounts.register({ email: email.trim().toLowerCase(), password, fullName: cleanName(fullName), locale: lang });
       refreshMe();
+      saveCity(city);
       router.replace(`/verify-email?next=${encodeURIComponent(next)}`);
     } catch (err) {
       setError(authError(err));
@@ -78,6 +81,7 @@ function RegisterInner() {
               className={authField}
             />
           </label>
+          <CityField value={city} onChange={setCity} className={authField} />
           <label className="flex flex-col gap-1.5">
             <span className="text-sm font-semibold">{t('البريد الإلكتروني')}</span>
             <input
