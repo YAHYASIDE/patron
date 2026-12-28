@@ -15,6 +15,8 @@ export function searchText(value: string) {
     .replace(/شنقيتل|شنقيتيل|\bchingitel\b/g, 'chinguitel')
     .replace(/تيك\s*توك|\btik tok\b/g,'tiktok')
     .replace(/ببجي|بابجي|بوبجي|\bpub g\b/g,'pubg')
+    .replace(/\b(?:ea sports fc|ea fc|eafc|fifa) mobile\b|فيفا موبايل/g,'fc mobile')
+    .replace(/\b(?:(?:ea sports fc|ea fc|fifa) ?26|fc26)\b|فيفا ?26/g,'fc 26')
     .replace(/فري\s*فاير|\bfree fire\b/g,'freefire')
     .replace(/نتفلي?كس|نيتفليكس/g,'netflix').replace(/انغامي/g, 'anghami').replace(/شاهد/g, 'shahid')
     .replace(/جوجل بلاي|غوغل بلاي|قوقل بلاي|\bgoogle play\b/g,'googleplay')

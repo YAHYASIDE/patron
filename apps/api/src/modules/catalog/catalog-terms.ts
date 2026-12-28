@@ -45,6 +45,9 @@ add(['PlayStation', 'بلايستيشن'], ['play station', 'بلاي ستيشن
 add(['Xbox', 'إكس بوكس'], ['اكس بوكس', 'اكسبوكس', 'x box']);
 add(['Netflix', 'نتفلكس'], ['نتفليكس', 'نيتفليكس']);
 add(['Steam', 'ستيم']);
+// المورّد يسمّيها FC 26 وEAFC Mobile، والزبون يكتب «فيفا» (صفحة الفرص، 28 ديسمبر 2026)
+add(['FC Mobile'], ['ea sports fc mobile', 'ea fc mobile', 'eafc mobile', 'fifa mobile', 'فيفا موبايل']);
+add(['FC 26'], ['fc26', 'fifa 26', 'fifa26', 'ea sports fc 26', 'ea fc 26', 'فيفا 26', 'فيفا26']);
 add(['GTA', 'Grand Theft Auto', 'جي تي اي'], ['جي تي ايه', 'جاتا', 'جتا', 'gata', 'g t a', 'قراند', 'جراند', 'غراند', 'grand theft']);
 add(['Visa', 'فيزا'], ['فيزه', 'فيزا كارد', 'visa card', 'carte visa']);
 add(['Mastercard', 'Master Card', 'ماستر كارد'], ['ماستركارد', 'ماستر', 'master card', 'carte mastercard']);

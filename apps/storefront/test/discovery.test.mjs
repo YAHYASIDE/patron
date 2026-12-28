@@ -55,3 +55,8 @@ test('إكمال اسم GTA بالأخطاء وبالعربية، وترتيب �
   assert.equal(smartCatalogQuery('Ooredoo Tunisia'), 'Ooredoo Tunisia');
   assert.equal(smartCatalogQuery('PUBG 60'), 'PUBG 60');
 });
+
+test('أسماء فيفا تطابق اسم المورّد', () => {
+  for (const q of ['ea sports fc mobile', 'fifa mobile', 'فيفا موبايل']) assert.equal(searchText(q), 'fc mobile');
+  for (const q of ['fifa26', 'FIFA 26', 'فيفا 26', 'ea sports fc 26']) assert.equal(searchText(q), 'fc 26');
+});

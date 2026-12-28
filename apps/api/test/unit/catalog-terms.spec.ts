@@ -121,3 +121,26 @@ describe('اقتراحات متعددة اللغات', () => {
     expect(query).not.toContain('"contains":"gran"');
   });
 });
+
+describe('أسماء فيفا كما يكتبها الزبون', () => {
+  it.each(['ea sports fc mobile', 'FIFA Mobile', 'فيفا موبايل'])('%s يبحث عن FC Mobile', (input) => {
+    expect(catalogTerms(input)).toEqual([{ names: ['FC Mobile'] }]);
+  });
+
+  it.each(['fifa26', 'FIFA 26', 'فيفا 26', 'ea sports fc 26'])('%s يبحث عن FC 26', (input) => {
+    expect(catalogTerms(input)).toEqual([{ names: ['FC 26'] }]);
+  });
+});
+
+describe('تخزين علامات البطاقات', () => {
+  it('طلبان متطابقان يمسحان الجدول مرة واحدة، وبحث مختلف يمسحه من جديد', async () => {
+    const prisma = { $queryRaw: jest.fn().mockResolvedValue([]) };
+    const service = new ProductsService(prisma as never, {} as never);
+    const query = { limit: 20, page: 1, skip: 0, order: 'asc' as const };
+    await service.cardBrands(query);
+    await service.cardBrands(query);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2); // الصفحة وعددها
+    await service.cardBrands({ ...query, search: 'steam' });
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(4);
+  });
+});
