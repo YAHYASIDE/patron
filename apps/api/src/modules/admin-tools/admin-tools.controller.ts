@@ -8,7 +8,7 @@ import { Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import {
-  AuditQueryDto, BroadcastDto, BulkPriceDto, CreateCouponDto, ExportOrdersQueryDto, OrderNoteDto, SegmentSettingsDto,
+  AuditQueryDto, BroadcastAudienceDto, BroadcastDto, BulkPriceDto, CreateCouponDto, ExportOrdersQueryDto, OrderNoteDto, SegmentSettingsDto,
   UpdateCouponDto, UpdateCustomerDto, WhatsappTemplatesDto,
 } from './admin-tools.dto';
 import { CustomersAdminService } from './customers-admin.service';
@@ -176,6 +176,12 @@ export class AuditLogController {
 @Controller('admin/notifications')
 export class BroadcastController {
   constructor(private broadcast: BroadcastService) {}
+
+  @ApiOperation({ summary: 'How many customers a message would reach (optionally one country)' })
+  @RequirePermissions('notifications.send') @Get('broadcast/audience')
+  audience(@Query() query: BroadcastAudienceDto) {
+    return this.broadcast.audience(query.country);
+  }
 
   @ApiOperation({ summary: 'Send an in-app message to every active customer (optionally one country)' })
   @Throttle({ default: { limit: 5, ttl: 60_000 } })

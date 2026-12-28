@@ -65,6 +65,13 @@ describe('BroadcastService', () => {
     expect(tx.notification.createMany.mock.calls.map((c: any[]) => c[0].data.length)).toEqual([1000, 1000, 500]);
   });
 
+  it('counts the same audience it would send to, without writing anything', async () => {
+    prisma.user.count = jest.fn().mockResolvedValue(7);
+    expect(await service.audience('MR')).toEqual({ count: 7 });
+    await service.send({ titleAr: 'ع', bodyAr: 'ن', country: 'MR' }, 'a');
+    expect(prisma.user.count.mock.calls[0][0].where).toEqual(prisma.user.findMany.mock.calls[0][0].where);
+  });
+
   it('sends nothing when nobody matches', async () => {
     prisma.user.findMany.mockResolvedValue([]);
     expect(await service.send({ titleAr: 'ع', bodyAr: 'ن' }, 'a')).toEqual({ sent: 0 });

@@ -19,13 +19,23 @@ export class BroadcastService {
     private audit: AuditService,
   ) {}
 
+  /** من تصله الرسالة: الشرط نفسه للعدّ قبل الإرسال وللإرسال. */
+  private recipientsWhere(country?: string): Prisma.UserWhereInput {
+    return {
+      deletedAt: null, isActive: true, isBlocked: false,
+      roles: { some: { role: { name: 'customer' } } },
+      ...(country && { country }),
+    };
+  }
+
+  /** عدد من ستصلهم الرسالة، ليراه المالك قبل أن يؤكد. */
+  async audience(country?: string) {
+    return { count: await this.prisma.user.count({ where: this.recipientsWhere(country) }) };
+  }
+
   async send(dto: BroadcastDto, actorId: string) {
     const recipients = await this.prisma.user.findMany({
-      where: {
-        deletedAt: null, isActive: true, isBlocked: false,
-        roles: { some: { role: { name: 'customer' } } },
-        ...(dto.country && { country: dto.country }),
-      },
+      where: this.recipientsWhere(dto.country),
       select: { id: true },
     });
 

@@ -38,14 +38,16 @@ export default function BroadcastPage() {
   const [lang, setLang] = useState<Lang>('ar');
   const [country, setCountry] = useState('');
   const [link, setLink] = useState('');
-  const [confirming, setConfirming] = useState(false);
+  // عدد المستلمين مربوط بالدولة التي عُدّ لها: تغييرها يلغي التأكيد
+  const [confirm, setConfirm] = useState<{ country: string; count: number } | null>(null);
+  const [counting, setCounting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const set = (l: Lang, k: 'title' | 'body', v: string) => {
     setT((x) => ({ ...x, [l]: { ...x[l], [k]: v } }));
     setMsg(null);
-    setConfirming(false);
+    setConfirm(null);
   };
 
   const filled = (l: Lang) => t[l].title.trim() && t[l].body.trim();
@@ -58,6 +60,24 @@ export default function BroadcastPage() {
     if (link.trim() && !/^(\/|https:\/\/)/.test(link.trim()))
       return 'الرابط يبدأ بـ / لصفحة في المتجر، أو بـ https://';
     return null;
+  }
+
+  async function review() {
+    const err = check();
+    if (err) return setMsg({ ok: false, text: err });
+    setCounting(true);
+    setMsg(null);
+    try {
+      const res = await api.get<{ count: number }>(
+        `/admin/notifications/broadcast/audience${country ? `?country=${country}` : ''}`,
+      );
+      if (res.count === 0) setMsg({ ok: false, text: 'لا يوجد زبون تصله هذه الرسالة.' });
+      else setConfirm({ country, count: res.count });
+    } catch (e) {
+      setMsg({ ok: false, text: friendly(e) });
+    } finally {
+      setCounting(false);
+    }
   }
 
   async function send() {
@@ -79,7 +99,7 @@ export default function BroadcastPage() {
       setMsg({ ok: false, text: friendly(e) });
     } finally {
       setBusy(false);
-      setConfirming(false);
+      setConfirm(null);
     }
   }
 
@@ -170,7 +190,7 @@ export default function BroadcastPage() {
                 value={country}
                 onChange={(e) => {
                   setCountry(e.target.value);
-                  setConfirming(false);
+                  setConfirm(null);
                 }}
                 className={field}
               >
@@ -248,21 +268,19 @@ export default function BroadcastPage() {
 
           {msg && <Notice text={msg.text} tone={msg.ok ? 'ok' : 'bad'} />}
 
-          {!confirming ? (
+          {!confirm || confirm.country !== country ? (
             <button
-              onClick={() => {
-                const err = check();
-                if (err) setMsg({ ok: false, text: err });
-                else setConfirming(true);
-              }}
-              className="rounded-xl bg-teal py-3 text-sm font-bold text-white transition hover:bg-teal-deep"
+              onClick={review}
+              disabled={counting}
+              className="rounded-xl bg-teal py-3 text-sm font-bold text-white transition hover:bg-teal-deep disabled:opacity-60"
             >
-              إرسال…
+              {counting ? 'جارٍ عدّ المستلمين…' : 'إرسال…'}
             </button>
           ) : (
             <div className="flex flex-col gap-3 rounded-2xl border border-warn/40 bg-warn/10 p-4">
               <p className="text-sm font-semibold text-warn">
-                سترسل هذه الرسالة إلى {audience}. لا يمكن سحبها بعد الإرسال. متأكد؟
+                سترسل هذه الرسالة إلى {audience}. عدد المستلمين: {num(confirm.count)}. لا يمكن سحبها بعد
+                الإرسال. متأكد؟
               </p>
               <div className="flex gap-2">
                 <button
@@ -270,10 +288,10 @@ export default function BroadcastPage() {
                   disabled={busy}
                   className="flex-1 rounded-xl bg-teal py-2.5 text-sm font-bold text-white hover:bg-teal-deep disabled:opacity-60"
                 >
-                  {busy ? 'جارٍ الإرسال…' : 'نعم، أرسل'}
+                  {busy ? 'جارٍ الإرسال…' : `نعم، أرسل (${num(confirm.count)})`}
                 </button>
                 <button
-                  onClick={() => setConfirming(false)}
+                  onClick={() => setConfirm(null)}
                   disabled={busy}
                   className="hairline rounded-xl border px-5 py-2.5 text-sm font-bold text-muted"
                 >

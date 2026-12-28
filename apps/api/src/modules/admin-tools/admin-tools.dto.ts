@@ -115,6 +115,11 @@ export class BroadcastDto {
   country?: string;
 }
 
+export class BroadcastAudienceDto {
+  @IsOptional() @Matches(/^[A-Z]{2}$/, { message: 'country must be an ISO-3166 alpha-2 code, e.g. MR' })
+  country?: string;
+}
+
 // ── Catalogue tools (#34) ──
 
 export class BulkPriceDto {
