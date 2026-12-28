@@ -283,7 +283,7 @@ export default function BrandView({
                 {deferred ? <ClockIcon size={13} /> : <BoltIcon size={13} />}{' '}
                 {manual ? t('يُجهَّز بعد تأكيد الدفع') : deferred ? deferredBadge(product.deferredMinutes) : t(INSTANT_BADGE)}
               </span>
-              {eta && (
+              {!deferred && !!eta && (
                 <span className="inline-flex items-center gap-1 text-muted">
                   <ClockIcon size={13} />
                   {eta < 60
