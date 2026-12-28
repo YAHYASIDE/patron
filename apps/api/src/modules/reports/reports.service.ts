@@ -175,7 +175,9 @@ export class ReportsService {
 
   /**
    * Margin is knowable per order because provider cost was frozen at quote time.
-   * Without that freeze this report would be an estimate against today's costs.
+   * Aggregate once per order so multiple refunds never multiply delivered lines.
+   * Cap the discounted delivered share at retained payment. A refund for an
+   * undelivered line therefore does not reduce delivered revenue twice.
    */
   async profit(dto: DateRangeDto) {
     const { from, to } = this.range(dto);
@@ -185,19 +187,32 @@ export class ReportsService {
       Array<{ period: Date; revenue: string; cost: string; profit: string; margin_percent: string; items: bigint }>
     >(
       `
-      SELECT date_trunc($3, o."paidAt") AS period,
-             SUM(i."lineTotal" / o."fxRate")::text AS revenue,
-             SUM(i."unitCost" * i."quantity")::text AS cost,
-             SUM(i."lineTotal" / o."fxRate" - i."unitCost" * i."quantity")::text AS profit,
-             CASE WHEN SUM(i."lineTotal" / o."fxRate") > 0
-               THEN ROUND(100 * SUM(i."lineTotal" / o."fxRate" - i."unitCost" * i."quantity")
-                            / SUM(i."lineTotal" / o."fxRate"), 2)::text
+      WITH delivered AS (
+        SELECT date_trunc($3, o."paidAt") AS period,
+               LEAST(o."totalBase" * COALESCE(d.subtotal / NULLIF(o."subtotal", 0), 0),
+                     GREATEST(0, o."totalBase" - COALESCE(r.refunded, 0))) AS revenue,
+               d.cost, d.items
+        FROM "orders" o
+        JOIN LATERAL (
+          SELECT SUM(i."lineTotal") AS subtotal,
+                 SUM(i."unitCost" * i."quantity") AS cost, COUNT(*) AS items
+          FROM "order_items" i
+          WHERE i."orderId" = o."id" AND i."status" = 'DELIVERED'
+        ) d ON d.items > 0
+        LEFT JOIN LATERAL (
+          SELECT SUM(f."amountBase") AS refunded
+          FROM "refunds" f
+          WHERE f."orderId" = o."id" AND f."status" = 'PROCESSED'
+        ) r ON TRUE
+        WHERE o."paidAt" BETWEEN $1 AND $2
+      )
+      SELECT period, SUM(revenue)::text AS revenue, SUM(cost)::text AS cost,
+             SUM(revenue - cost)::text AS profit,
+             CASE WHEN SUM(revenue) > 0
+               THEN ROUND(100 * SUM(revenue - cost) / SUM(revenue), 2)::text
                ELSE '0' END AS margin_percent,
-             COUNT(i.*) AS items
-      FROM "orders" o
-      JOIN "order_items" i ON i."orderId" = o."id"
-      WHERE o."paidAt" BETWEEN $1 AND $2
-        AND i."status" = 'DELIVERED'
+             SUM(items)::bigint AS items
+      FROM delivered
       GROUP BY 1 ORDER BY 1
       `,
       from, to, bucket,
