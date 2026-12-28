@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import Link from 'next/link';
 import { useT } from '@/lib/i18n';
 import { reportError } from '@/components/ErrorReporter';
+import { shouldReload } from '@/lib/stale-chunk';
 
 /** A page that broke while rendering: say so kindly, offer another try, and tell the owner. */
 export default function ShopError({
@@ -14,7 +15,11 @@ export default function ShopError({
   reset: () => void;
 }) {
   const t = useT();
-  useEffect(() => reportError(error), [error]);
+  useEffect(() => {
+    // نُشر تحديث والصفحة مفتوحة من قبله: نعيد تحميلها بدل عرض خطأ
+    if (shouldReload(error, () => window.sessionStorage)) window.location.reload();
+    else reportError(error);
+  }, [error]);
 
   return (
     <div className="mx-auto max-w-md px-4 py-20 text-center">
