@@ -135,7 +135,7 @@ export class WhatsappService {
     return this.state();
   }
 
-  /** تحقق Meta من الرابط عند ربطه: تعيد التحدي كما هو إن طابقت كلمة التحقق. */
+  /** تحقق Meta من الرابط عند ربطه: تعيد رقم التحدي إن طابقت كلمة التحقق. */
   verify(mode: unknown, token: unknown, challenge: unknown): string {
     const expected = Buffer.from(this.env('verifyToken'));
     const got = Buffer.from(typeof token === 'string' ? token : '');
@@ -144,8 +144,9 @@ export class WhatsappService {
       expected.length > 0 &&
       got.length === expected.length &&
       timingSafeEqual(got, expected);
-    if (!ok || typeof challenge !== 'string') throw new ForbiddenException();
-    return challenge;
+    // Meta ترسل رقمًا: لا يُعاد إلى المتصفح نص من الخارج (حقن صفحة)
+    if (!ok || typeof challenge !== 'string' || !/^\d{1,15}$/.test(challenge)) throw new ForbiddenException();
+    return String(Number(challenge));
   }
 
   async receive(rawBody: Buffer | undefined, signature: string | undefined, body: unknown) {

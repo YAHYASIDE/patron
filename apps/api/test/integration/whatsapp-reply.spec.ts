@@ -105,6 +105,7 @@ describe('WhatsApp auto reply', () => {
     await expect(service.receive(Buffer.from('{}'), undefined, {})).rejects.toThrow('Invalid signature');
     expect(service.verify('subscribe', 'verify-me', '42')).toBe('42');
     expect(() => service.verify('subscribe', 'other', '42')).toThrow();
+    expect(() => service.verify('subscribe', 'verify-me', '<script>alert(1)</script>')).toThrow();
     env['whatsapp.verifyToken'] = '';
     expect(() => service.verify('subscribe', '', '42')).toThrow();
   });
