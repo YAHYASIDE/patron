@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- نغمتا التنبيه تُستعملان عبر عنوان android.resource في قنوات الإشعارات،
+     فنمنع حذفهما عند تصغير الموارد في نسخة الإصدار. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/patron_alert_urgent,@raw/patron_alert_normal,@drawable/ic_stat_patron" />

@@ -6,7 +6,7 @@
 docker compose up -d postgres redis
 npm install
 cp .env.example .env
-openssl rand -hex 32   # ENCRYPTION_KEY, JWT_ACCESS_SECRET, JWT_REFRESH_SECRET
+openssl rand -hex 32   # ENCRYPTION_KEY, JWT_ACCESS_SECRET
 
 npx prisma migrate dev && npx prisma generate && npm run db:seed
 npm run start:dev          # API + Swagger at /docs

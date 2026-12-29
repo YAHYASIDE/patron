@@ -1,0 +1,101 @@
+import type { Dict } from '.';
+
+/** شحن المحفظة بتحويل يدوي (صفحة /wallet). المفاتيح بالعربية كما في الكود. */
+const dict: Dict = {
+  fr: {
+    'اشحن محفظتك': 'Rechargez votre portefeuille',
+    'طلب شحن جديد': 'Nouvelle recharge',
+    'حوّل المبلغ إلى أحد حساباتنا وأرسل صورة التحويل، ونضيفه إلى رصيدك بعد التأكّد من وصوله.':
+      "Envoyez le montant sur l'un de nos comptes avec une capture du virement ; nous l'ajoutons à votre solde après vérification.",
+    'طلبات الشحن السابقة ({n})': 'Recharges précédentes ({n})',
+    'شحن المحفظة {n}': 'Recharge du portefeuille {n}',
+    'لشحن المحفظة أكّد رقم واتساب أولًا، حتى نعرف من يحوّل إلينا.':
+      'Pour recharger, confirmez d’abord votre numéro WhatsApp afin que nous sachions qui nous envoie le virement.',
+    'لا توجد وسيلة تحويل لبلدك بعد. راسلنا على واتساب لنساعدك في شحن محفظتك.':
+      "Aucun moyen de virement pour votre pays pour l'instant. Écrivez-nous sur WhatsApp pour recharger votre portefeuille.",
+    'لديك طلبات شحن مفتوحة. أكملها أو ألغها قبل طلب جديد.':
+      'Vous avez des recharges en cours. Terminez-les ou annulez-les avant une nouvelle demande.',
+    'اكتب مبلغًا صحيحًا.': 'Saisissez un montant valide.',
+    'المبلغ خارج الحدود المسموح بها.': 'Montant hors des limites autorisées.',
+    'تعذّر إنشاء طلب الشحن.': 'Impossible de créer la recharge.',
+    'كم تريد أن تشحن؟': 'Combien voulez-vous recharger ?',
+    'الحد الأدنى {min} والحد الأقصى {max}': 'Minimum {min}, maximum {max}',
+    'اختر وسيلة التحويل': 'Choisissez le moyen de virement',
+    'متابعة إلى التحويل': 'Continuer vers le virement',
+    'لا يُضاف شيء إلى رصيدك قبل أن نتأكّد من وصول المبلغ إلى حسابنا.':
+      "Rien n'est ajouté à votre solde avant que nous ayons vérifié la réception du montant.",
+    'رُفض طلب الشحن': 'Recharge refusée',
+    'انتهت مهلة التحويل': 'Délai de virement expiré',
+    'أُلغي طلب الشحن': 'Recharge annulée',
+    'إن كنت حوّلت المبلغ، راسلنا على واتساب مع رقم الطلب.':
+      'Si vous avez déjà envoyé le montant, écrivez-nous sur WhatsApp avec le numéro de la demande.',
+    'لم يُضف شيء إلى رصيدك.': "Rien n'a été ajouté à votre solde.",
+    'طلبت الشحن': 'Recharge demandée',
+    'حوّلت المبلغ وأرسلت الإيصال': 'Virement envoyé avec le reçu',
+    'تأكّدنا من وصول المبلغ': 'Réception du montant confirmée',
+    'أُضيف إلى رصيدك': 'Ajouté à votre solde',
+    'إلغاء طلب الشحن هذا؟': 'Annuler cette recharge ?',
+    'حوّل بالضبط': 'Envoyez exactement',
+    'إلى': 'à',
+    'الوقت المتبقّي للتحويل:': 'Temps restant pour le virement :',
+    'وصلتنا {n} صورة': '{n} image(s) reçue(s)',
+    'اضغط لإضافة صورة أخرى': 'Touchez pour ajouter une autre image',
+    'رجوع': 'Retour',
+    'طلبت {a} وأُضيف {b} حسب ما وصلنا.': 'Vous avez demandé {a} ; {b} a été ajouté selon le montant reçu.',
+    'تصحيح بيانات التحويل أو إضافة إيصال': 'Corriger le virement ou ajouter un reçu',
+    'شحن المحفظة غير متاح حاليًا.': "La recharge du portefeuille n'est pas disponible pour le moment.",
+    'لا يمكن شحن المحفظة بهذه العملة في بلدك.': 'Impossible de recharger dans cette devise depuis votre pays.',
+    'اختر إحدى وسائل التحويل المعروضة.': "Choisissez l'un des moyens de virement proposés.",
+    'طلب الشحن غير موجود.': 'Recharge introuvable.',
+    'بانتظار التحويل': 'En attente du virement',
+    'انتهت المهلة': 'Expirée',
+  },
+  en: {
+    'اشحن محفظتك': 'Top up your wallet',
+    'طلب شحن جديد': 'New top-up',
+    'حوّل المبلغ إلى أحد حساباتنا وأرسل صورة التحويل، ونضيفه إلى رصيدك بعد التأكّد من وصوله.':
+      'Send the amount to one of our accounts with a screenshot of the transfer; we add it to your balance once we have checked it arrived.',
+    'طلبات الشحن السابقة ({n})': 'Previous top-ups ({n})',
+    'شحن المحفظة {n}': 'Wallet top-up {n}',
+    'لشحن المحفظة أكّد رقم واتساب أولًا، حتى نعرف من يحوّل إلينا.':
+      'To top up, confirm your WhatsApp number first so we know who is sending the transfer.',
+    'لا توجد وسيلة تحويل لبلدك بعد. راسلنا على واتساب لنساعدك في شحن محفظتك.':
+      'There is no transfer method for your country yet. Message us on WhatsApp and we will help you top up.',
+    'لديك طلبات شحن مفتوحة. أكملها أو ألغها قبل طلب جديد.': 'You have open top-ups. Finish or cancel them before starting another.',
+    'اكتب مبلغًا صحيحًا.': 'Enter a valid amount.',
+    'المبلغ خارج الحدود المسموح بها.': 'The amount is outside the allowed limits.',
+    'تعذّر إنشاء طلب الشحن.': 'Could not create the top-up.',
+    'كم تريد أن تشحن؟': 'How much do you want to add?',
+    'الحد الأدنى {min} والحد الأقصى {max}': 'Minimum {min}, maximum {max}',
+    'اختر وسيلة التحويل': 'Choose how to transfer',
+    'متابعة إلى التحويل': 'Continue to transfer',
+    'لا يُضاف شيء إلى رصيدك قبل أن نتأكّد من وصول المبلغ إلى حسابنا.':
+      'Nothing is added to your balance until we have checked the money arrived.',
+    'رُفض طلب الشحن': 'Top-up rejected',
+    'انتهت مهلة التحويل': 'Transfer time ran out',
+    'أُلغي طلب الشحن': 'Top-up cancelled',
+    'إن كنت حوّلت المبلغ، راسلنا على واتساب مع رقم الطلب.': 'If you already sent the money, message us on WhatsApp with the request number.',
+    'لم يُضف شيء إلى رصيدك.': 'Nothing was added to your balance.',
+    'طلبت الشحن': 'Top-up requested',
+    'حوّلت المبلغ وأرسلت الإيصال': 'Transfer sent with receipt',
+    'تأكّدنا من وصول المبلغ': 'Money received',
+    'أُضيف إلى رصيدك': 'Added to your balance',
+    'إلغاء طلب الشحن هذا؟': 'Cancel this top-up?',
+    'حوّل بالضبط': 'Send exactly',
+    'إلى': 'to',
+    'الوقت المتبقّي للتحويل:': 'Time left to transfer:',
+    'وصلتنا {n} صورة': '{n} image(s) received',
+    'اضغط لإضافة صورة أخرى': 'Tap to add another image',
+    'رجوع': 'Back',
+    'طلبت {a} وأُضيف {b} حسب ما وصلنا.': 'You asked for {a}; {b} was added, as received.',
+    'تصحيح بيانات التحويل أو إضافة إيصال': 'Correct the transfer or add a receipt',
+    'شحن المحفظة غير متاح حاليًا.': 'Wallet top-ups are not available right now.',
+    'لا يمكن شحن المحفظة بهذه العملة في بلدك.': 'Top-ups in this currency are not available in your country.',
+    'اختر إحدى وسائل التحويل المعروضة.': 'Choose one of the transfer methods shown.',
+    'طلب الشحن غير موجود.': 'Top-up not found.',
+    'بانتظار التحويل': 'Awaiting transfer',
+    'انتهت المهلة': 'Expired',
+  },
+};
+
+export default dict;

@@ -1,0 +1,50 @@
+name: Patron customer Android preview
+
+on:
+  pull_request:
+    paths:
+      - 'apps/mobile/**'
+      - '.github/workflows/mobile-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-preview:
+    name: Customer app · Android preview APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Generate Android preview project
+        run: |
+          flutter create --platforms=android --org mr.patron --project-name patron_mobile .
+          git diff --exit-code -- lib test
+          manifest=android/app/src/main/AndroidManifest.xml
+          if ! grep -q 'android.permission.INTERNET' "$manifest"; then
+            sed -i '/<application/i    <uses-permission android:name="android.permission.INTERNET" />' "$manifest"
+          fi
+          sed -i 's/android:label="patron_mobile"/android:label="PATRON"/' "$manifest"
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - name: Build debug-signed preview (not a production release)
+        run: flutter build apk --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patron-customer-preview-apk
+          path: apps/mobile/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
