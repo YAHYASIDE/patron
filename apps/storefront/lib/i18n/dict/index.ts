@@ -21,10 +21,11 @@ import wallet from './wallet';
 import wholesale from './wholesale';
 import deferred from './deferred';
 import paymentCards from './payment-cards';
+import privacy from './privacy';
 
 export type Dict = { fr: Record<string, string>; en: Record<string, string> };
 
-const parts: Dict[] = [common, catalog, checkout, account, pages, discovery, myaccount, feedback, auth2, usdt, referral, ui2, markets, airtime, wallet, wholesale, deferred, paymentCards];
+const parts: Dict[] = [common, catalog, checkout, account, pages, discovery, myaccount, feedback, auth2, usdt, referral, ui2, markets, airtime, wallet, wholesale, deferred, paymentCards, privacy];
 
 export const FR: Record<string, string> = Object.assign({}, ...parts.map((p) => p.fr));
 export const EN: Record<string, string> = Object.assign({}, ...parts.map((p) => p.en));

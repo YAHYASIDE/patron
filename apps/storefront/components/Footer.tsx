@@ -56,6 +56,9 @@ export default function Footer() {
             <Link href="/terms" className="hover:text-[rgb(var(--text))]">
               {t('الشروط والاسترجاع')}
             </Link>
+            <Link href="/privacy" className="hover:text-[rgb(var(--text))]">
+              {t('سياسة الخصوصية')}
+            </Link>
             <SuggestButton className="hover:text-[rgb(var(--text))]">{t('اقترح منتجًا')}</SuggestButton>
             <span>© {new Date().getFullYear()}</span>
           </div>
