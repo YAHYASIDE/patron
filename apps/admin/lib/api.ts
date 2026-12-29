@@ -8,6 +8,9 @@ const BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') ??
   'http://localhost:3000/api/v1';
 
+/** عنوان الخادم العلني: يُلصق في خدمات خارجية مثل Meta. */
+export const API_BASE = BASE;
+
 const ACCESS_KEY = 'patron.access';
 const REFRESH_KEY = 'patron.refresh';
 

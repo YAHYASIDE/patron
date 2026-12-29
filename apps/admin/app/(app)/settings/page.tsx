@@ -11,6 +11,7 @@ import Notice from '@/components/Notice';
 import WalletTopupSettings from '@/components/WalletTopupSettings';
 import TrialModeCard from '@/components/TrialModeCard';
 import WholesaleSettingsCard from '@/components/WholesaleSettingsCard';
+import WhatsappReplyCard from '@/components/WhatsappReplyCard';
 import TwoFactorCard from '@/components/TwoFactorCard';
 import PasskeysCard from '@/components/PasskeysCard';
 import StaffSecurityCard from '@/components/StaffSecurityCard';
@@ -37,7 +38,7 @@ export default function SettingsPage() {
     <div className="flex max-w-2xl flex-col gap-5">
       <div>
         <h1 className="text-2xl font-extrabold">الإعدادات</h1>
-        <p className="mt-1 text-sm text-muted">وضع التجربة، سعر الجملة للمندوبين، طرق استلام الدفع، شحن المحفظة، ردود واتساب، النسخ الاحتياطي، مساحة قاعدة البيانات، وحسابك.</p>
+        <p className="mt-1 text-sm text-muted">وضع التجربة، سعر الجملة للمندوبين، طرق استلام الدفع، شحن المحفظة، ردود واتساب والرد الآلي، النسخ الاحتياطي، مساحة قاعدة البيانات، وحسابك.</p>
       </div>
 
       <TrialModeCard />
@@ -45,6 +46,8 @@ export default function SettingsPage() {
       <WholesaleSettingsCard />
 
       <ShopWhatsapp />
+
+      <WhatsappReplyCard />
 
       <PaymentAccounts />
 
