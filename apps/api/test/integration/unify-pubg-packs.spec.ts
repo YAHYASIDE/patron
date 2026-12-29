@@ -6,6 +6,7 @@ import { DeliveryMode, PrismaClient, ProductType } from '@prisma/client';
 const sql = (name: string) => readFileSync(join(__dirname, '../../prisma/migrations', name, 'migration.sql'), 'utf8');
 const SQL = sql('20261229000000_unify_pubg_packs');
 const SQL2 = sql('20261229010000_unify_pubg_packs_reserve');
+const SQL3 = sql('20261229020000_unify_pubg_big_packs');
 
 describe('هجرة توحيد باقات ببجي', () => {
   const prisma = new PrismaClient();
@@ -117,5 +118,30 @@ describe('هجرة توحيد باقات ببجي', () => {
     await product('BF-TU-19FD18A99A', 11.36, 10.32, []);
     await prisma.$executeRawUnsafe(SQL2);
     expect((await read('TOP-PUBG-660')).isActive).toBe(true);
+  });
+
+  it('الباقات الكبيرة: يبقى الأرخص في صفحة ببجي، ويُخفى الأساسي وبطاقة الكود، والمجمَّد لا يُمسّ', async () => {
+    const game = await prisma.game.create({ data: { slug: 'pubg-mobile', nameAr: 'ببجي', nameEn: 'PUBG Mobile', categoryId } });
+    await product('TOP-PUBG-1800', 30.25, 27.5, ['gamesdrop'], { gameId: game.id });
+    await product('BF-TU-BC21987F2D', 28.4, 25.8, ['bulkepin']);
+    await product('GD-43', 29.4, 26.7, []);
+    await product('TOP-PUBG-3850', 60.5, 55, ['gamesdrop'], { metadata: { priceLocked: { at: 'x', by: null } } });
+    await product('BF-TU-CC02C58280', 56.7, 51.5, ['bulkepin']);
+    await product('GD-44', 58.8, 53.4, []);
+
+    await prisma.$executeRawUnsafe(SQL3);
+    await prisma.$executeRawUnsafe(SQL3);
+
+    const kept = await read('BF-TU-BC21987F2D');
+    expect(kept).toMatchObject({ isActive: true, gameId: game.id, nameAr: 'TOP-PUBG-1800' });
+    expect(Number(kept.sellPrice)).toBe(28.4);
+    for (const sku of ['TOP-PUBG-1800', 'GD-43']) {
+      const hidden = await read(sku);
+      expect(hidden.isActive).toBe(false);
+      expect(hidden.metadata).toMatchObject({ ownerHidden: true });
+    }
+    expect((await read('TOP-PUBG-3850')).isActive).toBe(true);
+    expect((await read('GD-44')).isActive).toBe(true);
+    expect(await prisma.auditLog.count({ where: { action: 'catalog.pubg_unify' } })).toBe(1);
   });
 });
