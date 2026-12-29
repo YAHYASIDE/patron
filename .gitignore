@@ -61,3 +61,7 @@ dump.rdb
 # Claude Code agent worktrees (local only)
 .claude/worktrees/
 .playwright-mcp/
+
+# ─── مهارة «مؤسس»: مجلد شغلها فيه أرقام المشروع، والمستودع عام ───
+founder/
+founder.zip
