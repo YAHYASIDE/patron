@@ -3,7 +3,9 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { DeliveryMode, PrismaClient, ProductType } from '@prisma/client';
 
-const SQL = readFileSync(join(__dirname, '../../prisma/migrations/20261229000000_unify_pubg_packs/migration.sql'), 'utf8');
+const sql = (name: string) => readFileSync(join(__dirname, '../../prisma/migrations', name, 'migration.sql'), 'utf8');
+const SQL = sql('20261229000000_unify_pubg_packs');
+const SQL2 = sql('20261229010000_unify_pubg_packs_reserve');
 
 describe('هجرة توحيد باقات ببجي', () => {
   const prisma = new PrismaClient();
@@ -75,5 +77,45 @@ describe('هجرة توحيد باقات ببجي', () => {
     const untouched = await read('TOP-PUBG-325');
     expect(Number(untouched.sellPrice)).toBe(6.06);
     expect(untouched.maxPerOrder).toBe(10);
+  });
+
+  it('حالة المتجر الحي: الأساسي مربوط بالمورّدين أنفسهم، فيبقى الأرخص في صفحة ببجي ويُخفى الأغلى', async () => {
+    const game = await prisma.game.create({ data: { slug: 'pubg-mobile', nameAr: 'ببجي', nameEn: 'PUBG Mobile', categoryId } });
+    const other = await prisma.game.create({ data: { slug: 'bf-reserve', nameAr: 'احتياطي', nameEn: 'Reserve', categoryId } });
+    const guide = { after: [] };
+    await product('TOP-PUBG-660', 11.83, 10.75, ['gamesdrop', 'bulkepin', 'fazercards'],
+      { gameId: game.id, isFeatured: true, sortOrder: 2, imageUrl: '/top.png', metadata: { guide } });
+    await product('TOP-PUBG-60', 1.26, 1.1, ['gamesdrop', 'bulkepin'], { gameId: game.id });
+    for (const [sku, sell] of [['BF-TU-19FD18A99A', 11.36], ['BF-TU-A6BC039280', 1.14]] as const) {
+      await prisma.product.create({
+        data: {
+          sku, nameAr: 'احتياطي', nameEn: 'PUBG Mobile (Reserve)', type: ProductType.GAME_TOPUP, delivery: DeliveryMode.AUTO_PROVIDER,
+          sellPrice: sell, costPrice: sell - 1, currency: 'USD', categoryId, gameId: other.id, maxPerOrder: 1,
+        },
+      });
+      const p = await prisma.product.findUniqueOrThrow({ where: { sku } });
+      // مزوّدان آخران لا يملك الأساسي رمزيهما، لكنه مربوط بالمورّد نفسه: لا ينتقل شيء
+      await prisma.productProvider.create({ data: { productId: p.id, providerId: providers.bulkepin, providerSku: `${sku}:b`, providerCost: sell - 0.05 } });
+    }
+
+    await prisma.$executeRawUnsafe(SQL);
+    await prisma.$executeRawUnsafe(SQL2);
+    await prisma.$executeRawUnsafe(SQL2);
+
+    const kept = await read('BF-TU-19FD18A99A');
+    expect(kept).toMatchObject({ isActive: true, gameId: game.id, nameAr: 'TOP-PUBG-660', imageUrl: '/top.png', isFeatured: true, sortOrder: 2 });
+    expect(kept.metadata).toMatchObject({ guide });
+    expect(Number(kept.sellPrice)).toBe(11.36);
+    expect((await read('TOP-PUBG-660')).isActive).toBe(false);
+    expect((await read('TOP-PUBG-660')).metadata).toMatchObject({ ownerHidden: true });
+    expect((await read('TOP-PUBG-60')).isActive).toBe(true);
+    expect((await read('BF-TU-A6BC039280')).isActive).toBe(false);
+  });
+
+  it('لا يُخفى الأساسي إن لم يكن للأرخص رابط يسلّم', async () => {
+    await product('TOP-PUBG-660', 11.83, 10.75, ['gamesdrop']);
+    await product('BF-TU-19FD18A99A', 11.36, 10.32, []);
+    await prisma.$executeRawUnsafe(SQL2);
+    expect((await read('TOP-PUBG-660')).isActive).toBe(true);
   });
 });
