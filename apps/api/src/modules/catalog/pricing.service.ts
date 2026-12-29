@@ -246,7 +246,9 @@ export class PricingService {
       : mode === 'DOWN' ? Prisma.Decimal.ROUND_DOWN
       : Prisma.Decimal.ROUND_HALF_UP;
 
-    let result = value.toDecimalPlaces(decimals, rounding);
+    // مع خطوة تقريب يُطبَّق الاتجاه على الخطوة وحدها: كسر التحويل الضئيل (2220.0002) لا يرفع السعر خطوة كاملة
+    const stepped = !!step && step.gt(0);
+    let result = value.toDecimalPlaces(decimals, stepped ? Prisma.Decimal.ROUND_HALF_UP : rounding);
     if (step && step.gt(0)) {
       result = result.div(step).toDecimalPlaces(0, rounding).mul(step);
     }

@@ -140,6 +140,17 @@ describe('PricingService', () => {
       expect(result.isOverride).toBe(true);
     });
 
+    it('خطوة 5 إلى الأعلى: 141 تصير 145، وكسر التحويل لا يرفع 2220 إلى 2225', async () => {
+      prisma.currency.findUnique.mockResolvedValue(currency({ code: 'MRU', roundingMode: 'UP', roundingStep: new Prisma.Decimal(5) }));
+      prisma.fxRate.findFirst.mockResolvedValue({ id: 'r1', rate: new Prisma.Decimal('39.8') });
+      const priceOf = async (usd: string) => {
+        prisma.product.findFirst.mockResolvedValue({ id: 'p1', sellPrice: new Prisma.Decimal(usd), discountPercent: null, prices: [] });
+        return (await pricing.priceProduct('p1', 'MRU')).amount.toNumber();
+      };
+      expect(await priceOf('3.5427')).toBe(145); // 140.999
+      expect(await priceOf('55.7789')).toBe(2220); // 2220.0002
+    });
+
     it('treats a missing discount as none', async () => {
       prisma.currency.findUnique.mockResolvedValue(currency());
       prisma.product.findFirst.mockResolvedValue({ id: 'p1', sellPrice: new Prisma.Decimal('5'), discountPercent: null, prices: [] });

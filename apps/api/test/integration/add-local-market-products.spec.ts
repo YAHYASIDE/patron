@@ -35,8 +35,8 @@ describe('هجرة منتجات السوق المحلي', () => {
   const read = (sku: string) => prisma.product.findUniqueOrThrow({ where: { sku } });
   const mru = async (sku: string) => Math.round(Number((await read(sku)).sellPrice) * RATE);
 
-  it('يعيد البطاقة المخفية بسعر مناسب، ويترك ما لم يُخفه التوحيد', async () => {
-    await product('GD-43', 1171, 1064, { isActive: false, metadata: { ownerHidden: true } }); // منافس 1123
+  it('يعيد البطاقة المخفية باسم واضح، ويترك ما لم يُخفه التوحيد', async () => {
+    await product('GD-43', 1171, 1064, { isActive: false, metadata: { ownerHidden: true } });
     await product('GD-44', 2342, 2000, { isActive: false }); // مطفأ دون علامة الإخفاء
 
     await prisma.$executeRawUnsafe(SQL);
@@ -46,7 +46,7 @@ describe('هجرة منتجات السوق المحلي', () => {
     expect(card.isActive).toBe(true);
     expect(card.nameAr).toBe('ببجي — بطاقة كود');
     expect(card.metadata).not.toHaveProperty('ownerHidden');
-    expect(await mru('GD-43')).toBe(1122);
+    expect(await mru('GD-43')).toBe(1171);
     expect((await read('GD-44')).isActive).toBe(false);
   });
 

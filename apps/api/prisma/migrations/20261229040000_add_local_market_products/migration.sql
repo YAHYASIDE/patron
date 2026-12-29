@@ -1,56 +1,32 @@
 -- قاعدة المالك (29 ديسمبر 2026): ما تبيعه المتاجر المحلية وليس عندنا يُضاف. هنا ما له مصدر تسليم:
--- (1) بطاقات أكواد ببجي الست كانت مخفية عند التوحيد: تعود باسم واضح «بطاقة كود»، بسعر يناسب أرخص منافس.
+-- (1) بطاقات أكواد ببجي الست كانت مخفية عند التوحيد: تعود باسم واضح «بطاقة كود».
 -- (2) مقادير فري فاير غير الموجودة: كل منها باقتان من الموجود، تسليم يدوي، بسعر مجموعهما.
--- لا خفض تحت التكلفة + أدنى هامش، ولا حذف.
+-- بلا حذف. أسعارها تُطابَق بأرخص منافس في الهجرة التالية.
 DO $$
 DECLARE
-  k numeric;
-  margin numeric;
   card record;
   item record;
-  cost numeric;
-  new_mru numeric;
   combo record;
   a record;
   b record;
   ff record;
   done jsonb := '[]'::jsonb;
 BEGIN
-  SELECT rate INTO k FROM fx_rates
-  WHERE "baseCurrency" = 'USD' AND "quoteCurrency" = 'MRU' AND "isActive" AND "effectiveAt" <= now()
-    AND ("expiresAt" IS NULL OR "expiresAt" > now())
-  ORDER BY "effectiveAt" DESC LIMIT 1;
-  k := k * (1 + COALESCE((SELECT (value #>> '{}')::numeric FROM system_settings
-    WHERE key = 'currency.fx_markup_percent' AND jsonb_typeof(value) = 'number'), 0) / 100);
-  margin := GREATEST(5, COALESCE((SELECT (value ->> 'minMarginPercent')::numeric FROM system_settings
-    WHERE key = 'supplier.price_watch' AND jsonb_typeof(value -> 'minMarginPercent') = 'number'), 5));
-
   FOR card IN
-    SELECT * FROM (VALUES ('GD-40', 45), ('GD-41', 225), ('GD-42', 449), ('GD-43', 1123), ('GD-44', 2245), ('GD-45', 4490))
-      AS t(sku, theirs)
+    SELECT * FROM (VALUES ('GD-40'), ('GD-41'), ('GD-42'), ('GD-43'), ('GD-44'), ('GD-45')) AS t(sku)
   LOOP
-    -- ما أخفاه التوحيد وحده، وله مورّد مفعّل
+    -- ما أخفاه التوحيد وحده، وله مورّد مفعّل. السعر يُضبط في هجرة مطابقة الأسعار التالية
     SELECT * INTO item FROM products
     WHERE sku = card.sku AND "deletedAt" IS NULL AND NOT "isActive" AND "nameEn" LIKE 'PUBG Mobile %'
       AND metadata ->> 'ownerHidden' = 'true' FOR UPDATE;
     CONTINUE WHEN NOT FOUND;
-    SELECT GREATEST(item."costPrice", MAX(pp."providerCost")) INTO cost
-    FROM product_providers pp JOIN providers p ON p.id = pp."providerId"
-    WHERE pp."productId" = item.id AND pp."isActive" AND p."isActive"
-    HAVING COUNT(*) > 0;
-    CONTINUE WHEN cost IS NULL;
-
+    CONTINUE WHEN NOT EXISTS (
+      SELECT 1 FROM product_providers pp JOIN providers p ON p.id = pp."providerId"
+      WHERE pp."productId" = item.id AND pp."isActive" AND p."isActive"
+    );
     UPDATE products SET "isActive" = true, metadata = metadata - 'ownerHidden',
       "nameAr" = "nameAr" || ' — بطاقة كود', "nameEn" = "nameEn" || ' — code card', "updatedAt" = now()
     WHERE id = item.id;
-
-    IF k IS NOT NULL AND cost > 0 AND COALESCE(item."discountPercent", 0) = 0
-      AND NOT item.metadata ?| ARRAY['priceLocked', 'marginPercent'] THEN
-      new_mru := GREATEST(card.theirs - 1, CEIL(cost * (1 + margin / 100) * k));
-      IF new_mru < ROUND(item."sellPrice" * k) THEN
-        UPDATE products SET "sellPrice" = ROUND(new_mru / k, 4) WHERE id = item.id;
-      END IF;
-    END IF;
     done := done || jsonb_build_array(item.sku);
   END LOOP;
 
