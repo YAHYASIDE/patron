@@ -2,8 +2,10 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { DeliveryMode, PrismaClient, ProductType } from '@prisma/client';
+import { isAvailable, NO_SOURCES } from '../../src/modules/catalog/availability';
 
 const SQL = readFileSync(join(__dirname, '../../prisma/migrations/20261229040000_add_local_market_products/migration.sql'), 'utf8');
+const SELF = readFileSync(join(__dirname, '../../prisma/migrations/20261229060000_ff_bundles_self_delivery/migration.sql'), 'utf8');
 const RATE = 39.8;
 
 describe('هجرة منتجات السوق المحلي', () => {
@@ -66,5 +68,10 @@ describe('هجرة منتجات السوق المحلي', () => {
     expect(Math.round(Number(combo.costPrice) * RATE)).toBe(130);
     expect(await mru('FF-MENA-462')).toBe(188);
     expect(await prisma.product.findUnique({ where: { sku: 'FF-MENA-814' } })).toBeNull();
+
+    // بلا «أسلّمه بنفسي» تظهر غير متوفّرة
+    expect(isAvailable(combo, NO_SOURCES)).toBe(false);
+    await prisma.$executeRawUnsafe(SELF);
+    expect(isAvailable(await read('FF-MENA-341'), NO_SOURCES)).toBe(true);
   });
 });
