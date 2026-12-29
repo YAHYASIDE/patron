@@ -29,7 +29,8 @@ const WIDTHS = [320, 390, 1280];
 const LANGS = ['ar', 'fr'];
 const PAGES = ['/', '/products', '/brands/g-pubg-mobile', '/brands/g-usdt-binance', '/login', '/cart', '/help', '/terms'];
 const PWA_FILES = ['/manifest.webmanifest', '/sw.js', '/offline.html', '/icons/icon-192.png'];
-// موريتانيا وحدها: فعّل المالك بنفسه BIM Bank وNita وOrange Money وأكّد أرقامها (17 ديسمبر 2026)، وKlic ما زال مجمّدًا
+// موريتانيا وحدها: فعّل المالك بنفسه BIM Bank وNita (17 ديسمبر 2026)، وKlic ما زال مجمّدًا.
+// Orange Money أُوقف مؤقتًا بطلب المالك (19 ديسمبر 2026)، فلا يُشترط ظهوره.
 const MANUAL_METHODS = {
   Bankily: null,
   Masrvi: null,
@@ -37,7 +38,6 @@ const MANUAL_METHODS = {
   Click: null,
   'BIM Bank': null,
   Nita: null,
-  'Orange Money': null,
 };
 const FROZEN_METHODS = ['Klic'];
 
@@ -237,6 +237,8 @@ function audit({ w, lang }) {
       const s = getComputedStyle(a);
       if ((s.overflowX === 'auto' || s.overflowX === 'scroll') && a.scrollWidth > a.clientWidth) { skip = true; break; }
       if (s.position === 'fixed') { skip = true; break; }
+      // نص مخفي لقارئ الشاشة وحده (مثل اسم الشعار على الهاتف): وعاؤه بعرض بكسل ويقصّه
+      if (s.overflow === 'hidden' && a.clientWidth <= 1) { skip = true; break; }
     }
     if (skip) continue;
     const range = document.createRange();
