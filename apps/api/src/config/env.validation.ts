@@ -59,6 +59,13 @@ class EnvVars {
   @ValidateIf((o) => o.EMAIL_PROVIDER === 'resend' || (!o.EMAIL_PROVIDER && !!o.RESEND_API_KEY))
   @IsString() @Matches(/@/, { message: 'EMAIL_FROM must be an address, e.g. patron <no-reply@your-domain>' })
   EMAIL_FROM?: string;
+
+  /** الرد الآلي على واتساب: كلها اختيارية، وغيابها يمنع تشغيله من اللوحة لا إقلاع الخادم. */
+  @IsOptional() @IsString() WHATSAPP_ACCESS_TOKEN?: string;
+  @IsOptional() @IsString() WHATSAPP_PHONE_NUMBER_ID?: string;
+  @IsOptional() @IsString() WHATSAPP_APP_SECRET?: string;
+  @IsOptional() @IsString() WHATSAPP_VERIFY_TOKEN?: string;
+  @IsOptional() @IsString() WHATSAPP_API_VERSION?: string;
 }
 
 export function validateEnv(config: Record<string, unknown>) {

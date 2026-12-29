@@ -31,6 +31,7 @@ import { CatalogModule } from './modules/catalog/catalog.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { ShopModule } from './modules/shop/shop.module';
+import { WhatsappModule } from './modules/whatsapp/whatsapp.module';
 import { BannersModule } from './modules/banners/banners.module';
 import { UploadsModule } from './modules/uploads/uploads.module';
 import { CustomerModule } from './modules/customer/customer.module';
@@ -94,6 +95,7 @@ import { optInTier } from './common/guards/throttle-tiers';
     RefundsModule,
     PaymentsModule,
     ShopModule,
+    WhatsappModule,
     BannersModule,
     UploadsModule,
     CustomerModule,

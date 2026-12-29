@@ -89,6 +89,14 @@ export default () => ({
     resendCooldownSeconds: 60,
     codeBudget: { ...CODE_BUDGET_DEFAULTS },
   },
+  /** الرد الآلي على واتساب (Meta Cloud API). القيم أسرار في الخادم، والتشغيل من لوحة الإدارة. */
+  whatsapp: {
+    accessToken: process.env.WHATSAPP_ACCESS_TOKEN || undefined,
+    phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || undefined,
+    appSecret: process.env.WHATSAPP_APP_SECRET || undefined,
+    verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || undefined,
+    apiVersion: process.env.WHATSAPP_API_VERSION || 'v27.0',
+  },
   auth: {
     /** owner_relay (default: the owner sends codes by WhatsApp) | twilio_verify | capture (tests) */
     otpProvider: process.env.OTP_PROVIDER || 'owner_relay',
